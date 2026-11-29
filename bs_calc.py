@@ -156,3 +156,97 @@ def view_stats(target, S, K, premium, T, sigma, opt=CE) -> dict:
 def scenario_grid(K, r, sigma, spots, times, opt=CE) -> list:
     """[[price at spot s with t years left for t in times] for s in spots]."""
     return [[price(s, K, t, r, sigma, opt) for t in times] for s in spots]
+
+
+# ---------------------------------------------------------------------------------------------- target move
+YEAR_SECONDS = 365 * 24 * 3600
+
+
+OPEN_TIME = dtime(9, 15)
+
+
+def _trading(is_trading_day):
+    return is_trading_day or (lambda d: d.weekday() < 5)
+
+
+def next_open(now: datetime, is_trading_day=None) -> datetime:
+    """`now` if the market is open (09:15-15:30 on a trading day), else the next 09:15 open."""
+    from datetime import timedelta
+    trading = _trading(is_trading_day)
+    now = now.replace(tzinfo=None)
+    if trading(now.date()) and OPEN_TIME <= now.time() < EXPIRY_TIME:
+        return now
+    d = now.date() if now.time() < OPEN_TIME else now.date() + timedelta(days=1)
+    while not trading(d):
+        d += timedelta(days=1)
+    return datetime.combine(d, OPEN_TIME)
+
+
+def last_market_time(t: datetime, is_trading_day=None) -> datetime:
+    """The latest moment at or before `t` when the market is open (a time after the close -> that day's 15:30)."""
+    from datetime import timedelta
+    trading = _trading(is_trading_day)
+    t = t.replace(tzinfo=None)
+    if trading(t.date()) and OPEN_TIME <= t.time() <= EXPIRY_TIME:
+        return t
+    d = t.date() if t.time() > EXPIRY_TIME else t.date() - timedelta(days=1)
+    while not trading(d):
+        d -= timedelta(days=1)
+    return datetime.combine(d, EXPIRY_TIME)
+
+
+def timeline_points(now: datetime, expiry_date, is_trading_day=None) -> list:
+    """When the target might be reached, as [(label, datetime)]: at once (or at the next open when the market is
+    closed), +30 min, +1 h, +2 h, each trading day's 15:30 close before expiry, and expiry itself. Points at /
+    after expiry are dropped (the expiry row covers them). is_trading_day(date) -> bool; default Monday-Friday."""
+    from datetime import timedelta
+    if isinstance(expiry_date, str):
+        expiry_date = datetime.strptime(expiry_date, "%Y-%m-%d").date()
+    now = now.replace(tzinfo=None)
+    end = datetime.combine(expiry_date, EXPIRY_TIME)
+    trading = _trading(is_trading_day)
+    start = next_open(now, trading)
+    pts = [("At once" if start == now else "At the open", start)]
+    for mins, label in ((30, "In 30 min"), (60, "In 1 hour"), (120, "In 2 hours")):
+        pts.append((label if start == now else label.replace("In ", "Open + "), start + timedelta(minutes=mins)))
+    d = start.date()
+    while d < expiry_date:
+        close = datetime.combine(d, EXPIRY_TIME)
+        if close > start + timedelta(minutes=120) and trading(d):
+            pts.append(("Today's close" if d == now.date() else close.strftime("%a %d %b close"), close))
+        d += timedelta(days=1)
+    pts = [(lab, t) for lab, t in pts if t < end]
+    pts.append(("At expiry", end))
+    return pts
+
+
+def target_row(S, target, K, T, dt, r, sigma, opt=CE) -> dict:
+    """The option if NIFTY moves from S to `target`, reached `dt` years from now (T = years left now).
+    change = move + decay: move = the jump at once (same time left), decay = the time value lost while waiting."""
+    now_px = price(S, K, T, r, sigma, opt)
+    at_once = price(target, K, T, r, sigma, opt)
+    left = T - dt
+    later = price(target, K, left, r, sigma, opt) if left > MIN_T else max(
+        target - K if opt == CE else K - target, 0.0)
+    return {"price": later, "change": later - now_px, "move": at_once - now_px, "decay": later - at_once}
+
+
+def must_reach_within(S, target, K, T, r, sigma, opt=CE):
+    """How long (years) NIFTY can take to reach `target` and the option still be worth at least today's price.
+    None = it loses even if reached at once; T = it still gains when reached at expiry."""
+    now_px = price(S, K, T, r, sigma, opt)
+
+    def worth(dt):
+        return target_row(S, target, K, T, dt, r, sigma, opt)["price"]
+    if worth(0.0) <= now_px:
+        return None
+    if worth(T) >= now_px:
+        return T
+    lo, hi = 0.0, T
+    for _ in range(60):
+        mid = (lo + hi) / 2.0
+        if worth(mid) >= now_px:
+            lo = mid
+        else:
+            hi = mid
+    return lo
