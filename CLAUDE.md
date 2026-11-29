@@ -1,9 +1,9 @@
 # CLAUDE.md: BEP Upstox project context (read at the start of every session)
 
-Repo: `ArunkumarEkambaram/BEP_Upstox` (default branch `master`, latest merge = PR #40 (notes; PR #39 = 10 s / 15 s / 30 s only for Auto order before 09:30, decision 26); updated together with each feature PR).
+Repo: `ArunkumarEkambaram/BEP_Upstox` (default branch `master`, latest merge = PR #41 (Black-Scholes pages, decision 27); updated together with each feature PR).
 Run: `python app.py` → http://localhost:**8084** (`config.APP_PORT`). Needs `nicegui>=3.1.0`, Python 3.14 on the user's PC. Cloud server: `deploy/README.md` (PR 5).
 **What it is:** a copy of `ArunkumarEkambaram/BEP-AlgoDelta` (`main` at its PR #49, full history kept) that will send orders **directly to Upstox** (with a registered static IP, later on a cloud server) instead of through AlgoDelta. The BEP logic (Support board, ⭐, Pair cross, Replay, Order Management triggers, exit rules, Order Details) stays the same; the order path is replaced.
-Related repos: `ArunkumarEkambaram/BEP-AlgoDelta` (the app in daily use until this one is proven live; port 8083; important BEP-logic fixes are ported to **both** apps until one is retired), `ArunkumarEkambaram/LTP_Crossing` (reference only, do not change).
+Related repos: `ArunkumarEkambaram/BEP-AlgoDelta` (port 8083; **frozen since 29 Nov 2026: no new changes there**, see the working rules), `ArunkumarEkambaram/LTP_Crossing` (reference only, do not change).
 **Since PR 3 there is no AlgoDelta code in this app:** every order goes through the broker layer (`brokers/`, `positions.py`) in the mode chosen on Setup › Broker orders: Dry run (default at every start) / Sandbox / Live. The BEP-AlgoDelta app is the safety backup.
 
 ## Working rules agreed with the user (same as BEP-AlgoDelta)
@@ -15,7 +15,7 @@ Related repos: `ArunkumarEkambaram/BEP-AlgoDelta` (the app in daily use until th
 - `__pycache__/`, `settings.json`, `upstox_token.json`, `sandbox_token.json`, `auth.json`, `.storage_secret`, `.nicegui/`, `.venv/`, `orders_*.csv` and `common_watch_*.json` are git-ignored. Never commit them.
 - The cloud session can't delete GitHub branches (proxy 403). The user deletes merged branches, or turns on "Automatically delete head branches".
 - This repo's default branch is `master` (created by the user on GitHub). PRs target `master`.
-- **New features and fixes go into BOTH projects** (BEP_Upstox and BEP-AlgoDelta) until one is retired (user, 24 Nov): one PR per repo, and remind the user to merge both. Examples: NIFTY change % (PR 6 here, BEP-AlgoDelta PR #50), max loss per day (PR 7 here, BEP-AlgoDelta PR #52).
+- **New features and fixes go into BEP_Upstox ONLY** (user, 29 Nov 2026: "Since BEP-Upstox is up, no need to add any new changes to AlgoDelta app"). Do not port, open PRs in or remind about BEP-AlgoDelta. (Replaces the 24 Nov rule "both projects, one PR per repo"; older decisions that mention BEP-AlgoDelta PRs are history.)
 
 ## BEP Upstox plan and status
 - **PR 1 (copy and rename):** this repo = BEP-AlgoDelta `main` with its history, title "BEP Upstox" (`config.APP_NAME`), port 8084 (`config.APP_PORT`). Settings, token, orders and Order Management files are kept next to `app.py`, so a separate folder gives this app its own `settings.json`, `upstox_token.json`, `orders_*.csv` and `common_watch_*.json`. The same Upstox token works in both apps.
