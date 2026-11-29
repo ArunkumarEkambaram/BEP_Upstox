@@ -1,0 +1,428 @@
+"""
+bs_pages.py - the "Black-Scholes" nav group (read-only; no orders): Strike calculator and Option chain.
+
+Live inputs come from Upstox through the engine's client (bs_market.snapshot: one option-chain call + one LTP call
+for NIFTY and India VIX), every config.BS_REFRESH_SECONDS while a page is open and the market is open; outside
+market hours the last prices are shown once. Every live input can be overridden for "what-if" checks (empty =
+live). The math is in bs_calc.py.
+"""
+from datetime import datetime
+
+from nicegui import run, ui
+
+import bs_calc as bs
+import bs_market
+import config
+import market_utils
+import settings_store
+from engine import engine
+
+SIGMA_SOURCES = {"vix": "India VIX", "iv": "Option IV", "manual": "Manual"}
+
+
+# ---------------------------------------------------------------------------------------------- formatting
+def f2(v, sign=False):
+    if v is None:
+        return "--"
+    if abs(v) < 0.005:
+        v = 0.0                                           # no "-0.00"
+    return f"{v:+,.2f}" if sign else f"{v:,.2f}"
+
+
+def pct(v, digits=1):
+    return "--" if v is None else f"{v * 100:.{digits}f}%"
+
+
+def left_text(T):
+    """Years -> '2 d 7 h' / '5 h 12 m'."""
+    mins = int(round(T * 365 * 24 * 60))
+    d, rem = divmod(mins, 24 * 60)
+    h, m = divmod(rem, 60)
+    return f"{d} d {h} h" if d else f"{h} h {m} m"
+
+
+def now_ist():
+    return datetime.now(market_utils.IST)
+
+
+def title(text, icon=None):
+    with ui.row().classes("items-center gap-2"):
+        if icon:
+            ui.icon(icon).classes("text-xl text-blue-5")
+        ui.label(text).classes("text-md font-bold")
+
+
+def stat(label, value, sub=""):
+    with ui.card().classes("flex-1 min-w-[150px] gap-0"):
+        ui.label(label).classes("stat-label")
+        ui.label(value).classes("text-xl font-bold whitespace-nowrap")
+        if sub:
+            ui.label(sub).classes("text-xs opacity-60")
+
+
+def table(columns, rows):
+    cols = [{"name": c, "label": c, "field": c, "align": "right" if i else "left"} for i, c in enumerate(columns)]
+    ui.table(columns=cols, rows=[dict(zip(columns, r)) for r in rows]).props("dense flat bordered") \
+        .classes("w-full mono")
+
+
+# ---------------------------------------------------------------------------------------------- shared state
+class Inputs:
+    """The page's inputs + the last Upstox snapshot; `resolve()` gives the numbers the math uses."""
+
+    def __init__(self):
+        self.expiries = []
+        self.expiry = None
+        self.snap = None
+        self.busy = False
+        self.msg = ""
+        self.spot_override = None
+        self.sigma_source = "vix"
+        self.sigma_manual = 15.0
+
+    async def load_expiries(self):
+        if not engine.connected:
+            return
+        lst, err = await run.io_bound(bs_market.expiries, engine.client)
+        if lst:
+            self.expiries = lst
+            if self.expiry not in lst:
+                self.expiry = lst[0]
+        elif err:
+            self.msg = f"Expiries not loaded: {err}"
+
+    async def refresh(self):
+        """Fetch a new snapshot (skipped when not connected, no expiry, or a fetch is still running)."""
+        if self.busy:
+            return
+        if not engine.connected:
+            self.msg = "Not connected to Upstox (Setup): type Spot, LTPs and Volatility below for a what-if."
+            return
+        if not self.expiries:
+            await self.load_expiries()
+        if not self.expiry:
+            return
+        self.busy = True
+        try:
+            self.snap = await run.io_bound(bs_market.snapshot, engine.client, self.expiry)
+            when = datetime.fromtimestamp(self.snap["time"], market_utils.IST).strftime("%H:%M:%S")
+            closed = "" if market_utils.is_market_open() else " · market closed: last prices"
+            errs = "; ".join(self.snap["errors"])
+            self.msg = f"Upstox data at {when}{closed}" + (f" · {errs}" if errs else "")
+        finally:
+            self.busy = False
+
+    def spot(self):
+        if self.spot_override:
+            return float(self.spot_override)
+        live = (self.snap or {}).get("spot")
+        return live or engine.ltp.get("NIFTY")
+
+    def vix(self):
+        return (self.snap or {}).get("vix")
+
+    def row(self, strike):
+        return ((self.snap or {}).get("rows") or {}).get(int(strike)) if strike else None
+
+    def T(self):
+        if not self.expiry:
+            return None
+        try:
+            return bs.years_to_expiry(now_ist(), self.expiry)
+        except ValueError:
+            return None
+
+    @staticmethod
+    def r():
+        return config.BS_RISK_FREE_PCT / 100.0
+
+    def sigma(self, own_iv=None):
+        """The volatility for fair prices / probabilities: India VIX, the option's own IV, or the manual value."""
+        if self.sigma_source == "manual":
+            return (self.sigma_manual or 0) / 100.0 or None
+        if self.sigma_source == "iv" and own_iv:
+            return own_iv
+        return self.vix() or ((self.sigma_manual or 0) / 100.0 or None)
+
+
+def common_controls(st: Inputs, redraw, with_spot=True):
+    """Expiry, refresh, spot override, volatility source, risk-free rate. Returns the status label."""
+    with ui.row().classes("w-full items-end gap-3"):
+        exp_sel = ui.select(st.expiries or ([st.expiry] if st.expiry else []), value=st.expiry, label="Expiry",
+                            new_value_mode="add-unique").classes("w-40")
+
+        async def on_expiry(e):
+            st.expiry = e.value
+            await st.refresh()
+            redraw()
+        exp_sel.on_value_change(on_expiry)
+
+        async def manual_refresh():
+            await st.load_expiries()
+            exp_sel.set_options(st.expiries or ([st.expiry] if st.expiry else []), value=st.expiry)
+            await st.refresh()
+            redraw()
+        ui.button(icon="refresh", on_click=manual_refresh).props("dense flat").tooltip("Refresh from Upstox now")
+        if with_spot:
+            ui.number("Spot (empty = live)", value=st.spot_override, step=1, format="%.2f",
+                      on_change=lambda e: (setattr(st, "spot_override", e.value), redraw())).classes("w-40")
+        ui.select(SIGMA_SOURCES, value=st.sigma_source, label="Volatility for fair price",
+                  on_change=lambda e: (setattr(st, "sigma_source", e.value), redraw())).classes("w-48") \
+            .tooltip("India VIX = the market's 30-day NIFTY volatility. Option IV = each option's own implied "
+                     "volatility (fair price = LTP). Manual = the % on the right (also used when VIX is missing).")
+        ui.number("Manual vol %", value=st.sigma_manual, min=0.5, max=200, step=0.5,
+                  on_change=lambda e: (setattr(st, "sigma_manual", e.value), redraw())).classes("w-32")
+
+        def set_rate(e):
+            if e.value is None or not 0 <= e.value <= 25:
+                return
+            config.BS_RISK_FREE_PCT = float(e.value)
+            settings_store.save()
+            redraw()
+        ui.number("Risk-free rate %", value=config.BS_RISK_FREE_PCT, min=0, max=25, step=0.01, format="%.2f",
+                  on_change=set_rate).classes("w-36").tooltip("91-day T-bill yield; saved for the next start")
+    status = ui.label("").classes("text-xs opacity-70")
+    return exp_sel, status
+
+
+def start(st: Inputs, exp_sel, status, redraw):
+    """First load, then refresh every BS_REFRESH_SECONDS while the page is open and the market is open."""
+    async def first():
+        await st.load_expiries()
+        exp_sel.set_options(st.expiries or ([st.expiry] if st.expiry else []), value=st.expiry)
+        await st.refresh()
+        redraw()
+
+    async def tick():
+        if engine.connected and market_utils.is_market_open():
+            await st.refresh()
+            redraw()
+        else:
+            status.set_text(st.msg)
+    ui.timer(0.1, first, once=True)
+    ui.timer(config.BS_REFRESH_SECONDS, tick)
+
+
+# ---------------------------------------------------------------------------------------------- Strike calculator
+def strike_page():
+    st = Inputs()
+    view = {"strike": None, "ce": None, "pe": None, "target": None}
+    with ui.row().classes("w-full items-center justify-between"):
+        ui.label("Black-Scholes — Strike calculator").classes("text-2xl font-bold")
+        ui.label("Read-only: no orders from this page").classes("text-xs opacity-60")
+    body = None
+
+    def redraw():
+        status.set_text(st.msg)
+        if body is not None:
+            draw(body)
+
+    exp_sel, status = common_controls(st, redraw)
+    with ui.row().classes("w-full items-end gap-3"):
+        ui.number("Strike (empty = ATM)", value=None, step=config.STRIKE_INTERVAL, format="%d",
+                  on_change=lambda e: (view.update(strike=e.value), redraw())).classes("w-40")
+        ui.number("CE LTP (empty = live)", value=None, step=0.05, format="%.2f",
+                  on_change=lambda e: (view.update(ce=e.value), redraw())).classes("w-40")
+        ui.number("PE LTP (empty = live)", value=None, step=0.05, format="%.2f",
+                  on_change=lambda e: (view.update(pe=e.value), redraw())).classes("w-40")
+        ui.number("Your view: NIFTY at expiry", value=None, step=config.STRIKE_INTERVAL, format="%.0f",
+                  on_change=lambda e: (view.update(target=e.value), redraw())).classes("w-48") \
+            .tooltip("Where you expect NIFTY to end. Shows your chance and expected value next to the market's.")
+    body = ui.column().classes("w-full gap-4")
+
+    def draw(box):
+        box.clear()
+        with box:
+            S, T, r = st.spot(), st.T(), st.r()
+            if not S or not T:
+                ui.label("Waiting for NIFTY spot and an expiry (connect on Setup, or type Spot and pick an "
+                         "expiry date).").classes("opacity-70")
+                return
+            K = int(view["strike"]) if view["strike"] else market_utils.nearest_strike(S)
+            row = st.row(K) or {"CE": {}, "PE": {}}
+            ltp = {"CE": view["ce"] or row["CE"].get("ltp"), "PE": view["pe"] or row["PE"].get("ltp")}
+            legs = {}
+            for o in (bs.CE, bs.PE):
+                iv = bs.implied_vol(ltp[o], S, K, T, r, o) if ltp[o] else None
+                sig = st.sigma(iv)
+                g = bs.greeks(S, K, T, r, sig, o) if sig else None
+                legs[o] = {"ltp": ltp[o], "iv": iv, "sigma": sig, "g": g, "up": row[o],
+                           "fair": bs.price(S, K, T, r, sig, o) if sig else None}
+            idx_sig = st.sigma(None) if st.sigma_source != "iv" else \
+                (legs["CE"]["iv"] or legs["PE"]["iv"] or st.vix())
+            if not idx_sig:
+                ui.label("No volatility: India VIX not loaded; choose Manual.").classes("text-orange-6")
+                return
+            sd = bs.one_sd_points(S, T, idx_sig)
+
+            with ui.row().classes("w-full gap-3"):
+                stat("NIFTY spot", f2(S), "override" if st.spot_override else "live")
+                stat("Strike", f"{K}", "ATM" if K == market_utils.nearest_strike(S) else f"{K - S:+,.0f} vs spot")
+                stat("India VIX", pct(st.vix(), 2), f"vol used: {pct(idx_sig, 2)} ({SIGMA_SOURCES[st.sigma_source]})")
+                stat("Time to expiry", left_text(T), f"{st.expiry} 15:30 · T = {T:.5f} y")
+                stat("1σ move by expiry", f"±{sd:,.0f} pts", f"r = {config.BS_RISK_FREE_PCT:.2f}%")
+
+            # ---- CE / PE side by side
+            with ui.card().classes("w-full"):
+                title(f"NIFTY {K} CE / PE", "functions")
+                ce, pe = legs["CE"], legs["PE"]
+
+                def both(fn):
+                    return [fn(ce), fn(pe)]
+
+                def g(leg, key):
+                    return leg["g"][key] if leg["g"] else None
+
+                def up(leg, key):
+                    return leg["up"].get(key) if leg["up"] else None
+                rows = [
+                    ["LTP", *both(lambda l: f2(l["ltp"]))],
+                    ["Fair price (BS)", *both(lambda l: f2(l["fair"]))],
+                    ["LTP − fair", *both(lambda l: f2(l["ltp"] - l["fair"], True)
+                                         if l["ltp"] is not None and l["fair"] is not None else "--")],
+                    ["Implied vol (from LTP)", *both(lambda l: pct(l["iv"], 2))],
+                    ["Implied vol (Upstox)", *both(lambda l: pct(up(l, "iv"), 2))],
+                    ["Vol used", *both(lambda l: pct(l["sigma"], 2))],
+                    ["d1", *both(lambda l: f"{g(l, 'd1'):+.3f}" if l["g"] else "--")],
+                    ["d2", *both(lambda l: f"{g(l, 'd2'):+.3f}" if l["g"] else "--")],
+                    ["Chance in the money", *both(lambda l: pct(g(l, "prob_itm")))],
+                    ["Break-even at expiry", *both(lambda l: f2(bs.breakeven(K, l["ltp"], "CE" if l is ce else "PE"))
+                                                  if l["ltp"] else "--")],
+                    ["Chance of profit (buyer)", *both(lambda l: pct(bs.chance_of_profit(
+                        S, K, l["ltp"], T, r, l["sigma"], "CE" if l is ce else "PE")) if l["ltp"] and l["sigma"]
+                        else "--")],
+                    ["Upstox chance of profit", *both(lambda l: pct(up(l, "pop")))],
+                    ["Delta (BS / Upstox)", *both(lambda l: f"{f2(g(l, 'delta'))} / {f2(up(l, 'delta'))}")],
+                    ["Gamma", *both(lambda l: f"{g(l, 'gamma'):.5f}" if l["g"] else "--")],
+                    ["Theta ₹/day (BS / Upstox)", *both(lambda l: f"{f2(g(l, 'theta'))} / {f2(up(l, 'theta'))}")],
+                    ["Vega ₹ per 1% (BS / Upstox)", *both(lambda l: f"{f2(g(l, 'vega'))} / {f2(up(l, 'vega'))}")],
+                ]
+                table(["", f"{K} CE", f"{K} PE"], rows)
+                ui.label("Chance in the money = N(d2) for CE, N(−d2) for PE (risk-neutral: the market's odds, "
+                         "not a forecast). Delta CE = N(d1). Theta per calendar day.").classes("text-xs opacity-60")
+
+            # ---- your view
+            if view["target"]:
+                Y = float(view["target"])
+                with ui.card().classes("w-full"):
+                    title(f"Your view: NIFTY ends near {Y:,.0f} ({Y - S:+,.0f} pts)", "insights")
+                    rows = []
+                    for o in (bs.CE, bs.PE):
+                        leg = legs[o]
+                        if not leg["ltp"] or not leg["sigma"]:
+                            rows.append([f"{K} {o}", "--", "--", "--", "--", "--"])
+                            continue
+                        mine = bs.view_stats(Y, S, K, leg["ltp"], T, leg["sigma"], o)
+                        mkt = bs.chance_of_profit(S, K, leg["ltp"], T, r, leg["sigma"], o)
+                        rows.append([f"{K} {o}", pct(mkt), pct(mine["prob_profit"]), f2(leg["ltp"]), f2(mine["ev"]),
+                                     f2(mine["edge"], True)])
+                    table(["Option", "Market: chance of profit", "Your view: chance of profit", "Price paid",
+                           "Your expected value at expiry", "Expected gain per unit"], rows)
+                    ui.label("Same uncertainty (vol used), centre moved to your level. Positive gain = cheap for "
+                             "your view (buy); negative = expensive (selling fits better). Only an edge if your "
+                             "view is better than the market's.").classes("text-xs opacity-60")
+
+            # ---- probability bands
+            with ui.row().classes("w-full gap-4"):
+                with ui.card().classes("flex-1 min-w-[360px]"):
+                    title("Probability bands by expiry", "stacked_bar_chart")
+                    table(["Range", "NIFTY between", "Inside", "Outside"],
+                          [[f"±{b['k']}σ", f"{b['low']:,.0f} – {b['high']:,.0f}", pct(b["inside"]),
+                            pct(1 - b["inside"])] for b in bs.bands(S, T, r, idx_sig)])
+                with ui.card().classes("flex-1 min-w-[360px]"):
+                    title("Chance of moving at least …", "swap_vert")
+                    table(["Move", "Up", "Down", "Stay within ±"],
+                          [[f"{m['move']} pts", pct(m["up"]), pct(m["down"]), pct(m["within"])]
+                           for m in bs.move_table(S, T, r, idx_sig)])
+            ui.label("Real NIFTY has fatter tails than the model: big moves (3σ) happen more often, falls are "
+                     "sharper than rises.").classes("text-xs opacity-60")
+
+            # ---- scenarios
+            step = max(config.STRIKE_INTERVAL, round(sd / 2 / config.STRIKE_INTERVAL) * config.STRIKE_INTERVAL)
+            base = market_utils.nearest_strike(S)
+            spots = [base + k * step for k in (3, 2, 1, 0, -1, -2, -3)]
+            times = [T, T * 2 / 3, T / 3, 0.0]
+            heads = ["now"] + [left_text(t) + " left" for t in times[1:3]] + ["at expiry"]
+            with ui.row().classes("w-full gap-4"):
+                for o in (bs.CE, bs.PE):
+                    sig = legs[o]["sigma"]
+                    if not sig:
+                        continue
+                    grid = bs.scenario_grid(K, r, sig, spots, times, o)
+                    with ui.card().classes("flex-1 min-w-[420px]"):
+                        title(f"{K} {o}: price if NIFTY is at … (vol {pct(sig, 1)} held)", "grid_on")
+                        table(["NIFTY"] + heads,
+                              [[f"{s:,}" + (" ← ATM" if s == base else "")] + [f2(v) for v in vals]
+                               for s, vals in zip(spots, grid)])
+
+    start(st, exp_sel, status, redraw)
+
+
+# ---------------------------------------------------------------------------------------------- Option chain
+def chain_page():
+    st = Inputs()
+    opts = {"n": config.BS_STRIKES_EACH_SIDE}
+    with ui.row().classes("w-full items-center justify-between"):
+        ui.label("Black-Scholes — Option chain").classes("text-2xl font-bold")
+        ui.label("Read-only: no orders from this page").classes("text-xs opacity-60")
+    body = None
+
+    def redraw():
+        status.set_text(st.msg)
+        if body is not None:
+            draw(body)
+
+    exp_sel, status = common_controls(st, redraw)
+    ui.number("Strikes each side of ATM", value=opts["n"], min=1, max=20, step=1, format="%d",
+              on_change=lambda e: (opts.update(n=int(e.value or 5)), redraw())).classes("w-48")
+    body = ui.column().classes("w-full gap-4")
+
+    def draw(box):
+        box.clear()
+        with box:
+            S, T, r = st.spot(), st.T(), st.r()
+            if not S or not T or not st.snap:
+                ui.label("Waiting for Upstox data (connect on Setup).").classes("opacity-70")
+                return
+            atm = market_utils.nearest_strike(S)
+            idx_sig = st.sigma(None)
+            with ui.row().classes("w-full gap-3"):
+                stat("NIFTY spot", f2(S))
+                stat("ATM strike", f"{atm}")
+                stat("India VIX", pct(st.vix(), 2))
+                stat("Time to expiry", left_text(T), f"{st.expiry} 15:30")
+                if idx_sig:
+                    stat("1σ move by expiry", f"±{bs.one_sd_points(S, T, idx_sig):,.0f} pts",
+                         f"vol {pct(idx_sig, 2)}")
+            rows = []
+            for k in range(atm - opts["n"] * config.STRIKE_INTERVAL, atm + (opts["n"] + 1) * config.STRIKE_INTERVAL,
+                           config.STRIKE_INTERVAL):
+                rw = st.row(k)
+                if not rw:
+                    continue
+                cells = {}
+                for o in (bs.CE, bs.PE):
+                    ltp = rw[o].get("ltp")
+                    iv = bs.implied_vol(ltp, S, k, T, r, o) if ltp else None
+                    sig = st.sigma(iv)
+                    g = bs.greeks(S, k, T, r, sig, o) if sig else None
+                    cells[o] = [f2(ltp), f2(bs.price(S, k, T, r, sig, o)) if sig else "--", pct(iv, 1),
+                                pct(rw[o].get("iv"), 1), f2(g["delta"]) if g else "--",
+                                pct(g["prob_itm"]) if g else "--"]
+                ce, pe = cells["CE"], cells["PE"]
+                strike_txt = f"{k}" + (" ATM" if k == atm else "")
+                rows.append([ce[5], ce[4], ce[3], ce[2], ce[1], ce[0], strike_txt,
+                             pe[0], pe[1], pe[2], pe[3], pe[4], pe[5]])
+            cols = ["CE ITM %", "CE Δ", "CE IV Upstox", "CE IV (BS)", "CE fair", "CE LTP", "Strike",
+                    "PE LTP", "PE fair", "PE IV (BS)", "PE IV Upstox", "PE Δ", "PE ITM %"]
+            with ui.card().classes("w-full"):
+                title(f"NIFTY {st.expiry} · fair price at {SIGMA_SOURCES[st.sigma_source]}", "table_chart")
+                if rows:
+                    table(cols, rows)
+                else:
+                    ui.label("No strikes near ATM in the option chain.").classes("opacity-70")
+                ui.label("IV (BS) = implied volatility solved from the LTP with this app's inputs; IV Upstox = "
+                         "Upstox's own figure. ITM % = risk-neutral chance of ending in the money (N(d2)). "
+                         "Higher PE IV below ATM = the volatility skew.").classes("text-xs opacity-60")
+
+    start(st, exp_sel, status, redraw)
