@@ -8,7 +8,7 @@ live). The math is in bs_calc.py.
 """
 from datetime import datetime, timedelta
 
-from nicegui import run, ui
+from nicegui import app, run, ui
 
 import bs_calc as bs
 import bs_market
@@ -241,6 +241,18 @@ def start(st: Inputs, exp_sel, status, redraw):
 # ---------------------------------------------------------------------------------------------- Strike calculator
 def strike_page():
     st = Inputs()
+    prefs = {"details_open": False}
+    try:
+        prefs["details_open"] = bool(app.storage.user.get("bs_details_open", False))
+    except Exception:                                    # no browser storage (e.g. tests): closed
+        pass
+
+    def save_pref(key, value):
+        prefs[key] = bool(value)
+        try:
+            app.storage.user["bs_" + key] = bool(value)
+        except Exception:
+            pass
     view = {"strike": None, "ce": None, "pe": None, "target": None}
     with ui.row().classes("w-full items-center justify-between"):
         ui.label("Black-Scholes — Strike calculator").classes("text-2xl font-bold")
@@ -292,16 +304,25 @@ def strike_page():
                 return
             sd = bs.one_sd_points(S, T, idx_sig)
 
+            def fair_sub(leg):
+                if leg["ltp"] is None or leg["fair"] is None:
+                    return "LTP --"
+                return f"LTP {f2(leg['ltp'])} ({f2(leg['ltp'] - leg['fair'], True)})"
             with ui.row().classes("w-full gap-3"):
-                stat("NIFTY spot", f2(S), "override" if st.spot_override else "live")
-                stat("Strike", f"{K}", "ATM" if K == market_utils.nearest_strike(S) else f"{K - S:+,.0f} vs spot")
-                stat("India VIX", pct(st.vix(), 2), f"vol used: {pct(idx_sig, 2)} ({SIGMA_SOURCES[st.sigma_source]})")
-                stat("Time to expiry", left_text(T), f"{st.expiry} 15:30 · T = {T:.5f} y")
-                stat("1σ move by expiry", f"±{sd:,.0f} pts", f"r = {config.BS_RISK_FREE_PCT:.2f}%")
+                stat("NIFTY spot", f2(S), ("override" if st.spot_override else "live") + f" · VIX {pct(st.vix(), 2)}")
+                stat("Strike", f"{K}", ("ATM" if K == market_utils.nearest_strike(S) else f"{K - S:+,.0f} vs spot")
+                     + f" · {left_text(T)} to expiry")
+                stat("CE fair price", f2(legs["CE"]["fair"]), fair_sub(legs["CE"]))
+                stat("PE fair price", f2(legs["PE"]["fair"]), fair_sub(legs["PE"]))
+                stat("1σ move by expiry", f"±{sd:,.0f} pts",
+                     f"vol {pct(idx_sig, 2)} ({SIGMA_SOURCES[st.sigma_source]}) · r {config.BS_RISK_FREE_PCT:.2f}%")
 
-            # ---- CE / PE side by side
+            # ---- CE / PE side by side (collapsible; closed by default, remembered in this browser)
             with ui.card().classes("w-full"):
-                title(f"NIFTY {K} CE / PE", "functions")
+                details = ui.expansion(f"NIFTY {K} CE / PE details", icon="functions", value=prefs["details_open"]) \
+                    .classes("w-full").props('dense header-class="font-bold"')
+                details.on_value_change(lambda e: save_pref("details_open", e.value))
+            with details:
                 ce, pe = legs["CE"], legs["PE"]
 
                 def both(fn):
@@ -362,21 +383,6 @@ def strike_page():
                     ui.label("Same uncertainty (vol used), centre moved to your level. Positive gain = cheap for "
                              "your view (buy); negative = expensive (selling fits better). Only an edge if your "
                              "view is better than the market's.").classes("text-xs opacity-60")
-
-            # ---- probability bands
-            with ui.row().classes("w-full gap-4"):
-                with ui.card().classes("flex-1 min-w-[360px]"):
-                    title("Probability bands by expiry", "stacked_bar_chart")
-                    table(["Range", "NIFTY between", "Inside", "Outside"],
-                          [[f"±{b['k']}σ", f"{b['low']:,.0f} – {b['high']:,.0f}", pct(b["inside"]),
-                            pct(1 - b["inside"])] for b in bs.bands(S, T, r, idx_sig)])
-                with ui.card().classes("flex-1 min-w-[360px]"):
-                    title("Chance of moving at least …", "swap_vert")
-                    table(["Move", "Up", "Down", "Stay within ±"],
-                          [[f"{m['move']} pts", pct(m["up"]), pct(m["down"]), pct(m["within"])]
-                           for m in bs.move_table(S, T, r, idx_sig)])
-            ui.label("Real NIFTY has fatter tails than the model: big moves (3σ) happen more often, falls are "
-                     "sharper than rises.").classes("text-xs opacity-60")
 
             # ---- scenarios
             step = max(config.STRIKE_INTERVAL, round(sd / 2 / config.STRIKE_INTERVAL) * config.STRIKE_INTERVAL)
