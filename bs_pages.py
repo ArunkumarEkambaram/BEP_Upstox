@@ -13,6 +13,7 @@ from nicegui import app, run, ui
 import bs_calc as bs
 import bs_market
 import config
+import export_utils
 import market_utils
 import settings_store
 from engine import engine
@@ -454,6 +455,65 @@ def target_card(S, Y, K, T, r, legs, expiry):
 
 
 # ---------------------------------------------------------------------------------------------- Option chain
+def _r(v, digits=2):
+    return None if v is None else round(v, digits)
+
+
+def _frac(v):
+    """Percent number back to a fraction for pct() (None stays None)."""
+    return None if v is None else v / 100.0
+
+
+CHAIN_LEG_FIELDS = ("LTP", "fair", "IV (BS) %", "IV Upstox %", "delta", "ITM %", "vol used %")
+
+
+def chain_data(st, n):
+    """The option chain as plain numbers (one dict per strike, ATM +- n strikes) from the last snapshot; the
+    table and the CSV both use it. Empty when there is no spot / time / snapshot."""
+    S, T, r = st.spot(), st.T(), st.r()
+    if not S or not T or not st.snap:
+        return []
+    atm = market_utils.nearest_strike(S)
+    out = []
+    for k in range(atm - n * config.STRIKE_INTERVAL, atm + (n + 1) * config.STRIKE_INTERVAL, config.STRIKE_INTERVAL):
+        rw = st.row(k)
+        if not rw:
+            continue
+        d = {"Strike": k, "ATM": "Y" if k == atm else ""}
+        for o in (bs.CE, bs.PE):
+            ltp = rw[o].get("ltp")
+            iv = bs.implied_vol(ltp, S, k, T, r, o) if ltp else None
+            sig = st.sigma(iv)
+            g = bs.greeks(S, k, T, r, sig, o) if sig else None
+            up_iv = rw[o].get("iv")
+            d.update({f"{o} LTP": _r(ltp), f"{o} fair": _r(bs.price(S, k, T, r, sig, o)) if sig else None,
+                      f"{o} IV (BS) %": _r(iv * 100) if iv else None,
+                      f"{o} IV Upstox %": _r(up_iv * 100) if up_iv else None,
+                      f"{o} delta": _r(g["delta"], 4) if g else None,
+                      f"{o} ITM %": _r(g["prob_itm"] * 100) if g else None,
+                      f"{o} vol used %": _r(sig * 100) if sig else None})
+        out.append(d)
+    return out
+
+
+def chain_csv(st, n, when=None):
+    """CSV bytes of chain_data plus the inputs on every row (saved time, expiry, spot, VIX, vol source, rate)."""
+    when = when or now_ist()
+    vix = st.vix()
+    ctx = {"Saved at": when.strftime("%Y-%m-%d %H:%M:%S"), "Expiry": st.expiry, "NIFTY spot": _r(st.spot()),
+           "India VIX %": _r(vix * 100) if vix else None, "Vol source": SIGMA_SOURCES[st.sigma_source],
+           "Rate %": config.BS_RISK_FREE_PCT}
+    rows = [{**ctx, **d} for d in chain_data(st, n)]
+    keys = (list(ctx) + ["Strike", "ATM"]
+            + [f"{o} {f}" for o in (bs.CE, bs.PE) for f in CHAIN_LEG_FIELDS])
+    return export_utils.build_csv([{k: ("" if v is None else v) for k, v in r.items()} for r in rows],
+                                  [(k, k) for k in keys])
+
+
+def chain_csv_name(expiry, when=None):
+    return f"bs_option_chain_{expiry}_{(when or now_ist()).strftime('%Y-%m-%d_%H%M')}.csv"
+
+
 def chain_page():
     st = Inputs()
     opts = {"n": config.BS_STRIKES_EACH_SIDE}
@@ -489,29 +549,24 @@ def chain_page():
                 if idx_sig:
                     stat("1σ move by expiry", f"±{bs.one_sd_points(S, T, idx_sig):,.0f} pts",
                          f"vol {pct(idx_sig, 2)}")
+            data = chain_data(st, opts["n"])
             rows = []
-            for k in range(atm - opts["n"] * config.STRIKE_INTERVAL, atm + (opts["n"] + 1) * config.STRIKE_INTERVAL,
-                           config.STRIKE_INTERVAL):
-                rw = st.row(k)
-                if not rw:
-                    continue
-                cells = {}
-                for o in (bs.CE, bs.PE):
-                    ltp = rw[o].get("ltp")
-                    iv = bs.implied_vol(ltp, S, k, T, r, o) if ltp else None
-                    sig = st.sigma(iv)
-                    g = bs.greeks(S, k, T, r, sig, o) if sig else None
-                    cells[o] = [f2(ltp), f2(bs.price(S, k, T, r, sig, o)) if sig else "--", pct(iv, 1),
-                                pct(rw[o].get("iv"), 1), f2(g["delta"]) if g else "--",
-                                pct(g["prob_itm"]) if g else "--"]
-                ce, pe = cells["CE"], cells["PE"]
-                strike_txt = f"{k}" + (" ATM" if k == atm else "")
+            for d in data:
+                ce, pe = (([f2(d[f"{o} LTP"]), f2(d[f"{o} fair"]), pct(_frac(d[f"{o} IV (BS) %"]), 1),
+                            pct(_frac(d[f"{o} IV Upstox %"]), 1), f2(d[f"{o} delta"]),
+                            pct(_frac(d[f"{o} ITM %"]))]) for o in (bs.CE, bs.PE))
+                strike_txt = f"{d['Strike']}" + (" ATM" if d["ATM"] == "Y" else "")
                 rows.append([ce[5], ce[4], ce[3], ce[2], ce[1], ce[0], strike_txt,
                              pe[0], pe[1], pe[2], pe[3], pe[4], pe[5]])
             cols = ["CE ITM %", "CE Δ", "CE IV Upstox", "CE IV (BS)", "CE fair", "CE LTP", "Strike",
                     "PE LTP", "PE fair", "PE IV (BS)", "PE IV Upstox", "PE Δ", "PE ITM %"]
             with ui.card().classes("w-full"):
-                title(f"NIFTY {st.expiry} · fair price at {SIGMA_SOURCES[st.sigma_source]}", "table_chart")
+                with ui.row().classes("w-full items-center justify-between"):
+                    title(f"NIFTY {st.expiry} · fair price at {SIGMA_SOURCES[st.sigma_source]}", "table_chart")
+                    if data:
+                        ui.button("CSV", icon="download", on_click=lambda: ui.download(
+                            chain_csv(st, opts["n"]), chain_csv_name(st.expiry))) \
+                            .props("dense outline").tooltip("Download this table (the prices of the last refresh)")
                 if rows:
                     table(cols, rows)
                 else:
