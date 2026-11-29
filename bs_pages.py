@@ -78,7 +78,27 @@ class Inputs:
         self.msg = ""
         self.spot_override = None
         self.sigma_source = "vix"
-        self.sigma_manual = 15.0
+        self.sigma_manual = None                          # %: follows India VIX until "Manual" is chosen
+        self.manual_box = None
+        self._syncing = False
+
+    def sync_manual(self):
+        """Manual vol % box: while the source is not Manual it shows today's India VIX and is greyed out; choosing
+        Manual keeps that value and makes it editable. Editable too when VIX is missing (it is the fallback)."""
+        vix = self.vix()
+        if self.sigma_source != "manual" and vix:
+            self.sigma_manual = round(vix * 100, 2)
+            if self.manual_box is not None and self.manual_box.value != self.sigma_manual:
+                self._syncing = True
+                try:
+                    self.manual_box.set_value(self.sigma_manual)
+                finally:
+                    self._syncing = False
+        if self.manual_box is not None:
+            if self.sigma_source == "manual" or not vix:
+                self.manual_box.enable()
+            else:
+                self.manual_box.disable()
 
     async def load_expiries(self):
         if not engine.connected:
@@ -107,6 +127,7 @@ class Inputs:
             self.snap = await run.io_bound(bs_market.snapshot, engine.client, self.expiry)
             when = datetime.fromtimestamp(self.snap["time"], market_utils.IST).strftime("%H:%M:%S")
             closed = "" if market_utils.is_market_open() else " · market closed: last prices"
+            self.sync_manual()
             errs = "; ".join(self.snap["errors"])
             self.msg = f"Upstox data at {when}{closed}" + (f" · {errs}" if errs else "")
         finally:
@@ -166,12 +187,26 @@ def common_controls(st: Inputs, redraw, with_spot=True):
         if with_spot:
             ui.number("Spot (empty = live)", value=st.spot_override, step=1, format="%.2f",
                       on_change=lambda e: (setattr(st, "spot_override", e.value), redraw())).classes("w-40")
+        def set_source(e):
+            st.sigma_source = e.value
+            st.sync_manual()
+            redraw()
         ui.select(SIGMA_SOURCES, value=st.sigma_source, label="Volatility for fair price",
-                  on_change=lambda e: (setattr(st, "sigma_source", e.value), redraw())).classes("w-48") \
+                  on_change=set_source).classes("w-48") \
             .tooltip("India VIX = the market's 30-day NIFTY volatility. Option IV = each option's own implied "
-                     "volatility (fair price = LTP). Manual = the % on the right (also used when VIX is missing).")
-        ui.number("Manual vol %", value=st.sigma_manual, min=0.5, max=200, step=0.5,
-                  on_change=lambda e: (setattr(st, "sigma_manual", e.value), redraw())).classes("w-32")
+                     "volatility (fair price = LTP). Manual = your own σ in the box on the right (also used when "
+                     "VIX is missing).")
+
+        def set_manual(e):
+            if st._syncing:
+                return
+            st.sigma_manual = e.value
+            redraw()
+        st.manual_box = ui.number("Manual vol %", value=st.sigma_manual, min=0.5, max=200, step=0.5,
+                                  on_change=set_manual).classes("w-32") \
+            .tooltip("Starts at today's India VIX and follows it (greyed out). Choose Manual under 'Volatility for "
+                     "fair price' to type your own σ: Shiller's way to judge whether an option is cheap or dear.")
+        st.sync_manual()
 
         def set_rate(e):
             if e.value is None or not 0 <= e.value <= 25:
