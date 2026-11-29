@@ -123,6 +123,68 @@ class TestTime(unittest.TestCase):
         self.assertEqual(bs.years_to_expiry(datetime(2026, 12, 2, 10, 0), "2026-12-01"), bs.MIN_T)
 
 
+class TestTargetMove(unittest.TestCase):
+    """The user's example (29 Nov): NIFTY 25610 -> target 25527, 25600 strike, 2 days left, VIX 16.55 %."""
+    S, Y, K = 25610, 25527, 25600
+
+    def test_at_once_is_only_the_move(self):
+        ce = bs.target_row(self.S, self.Y, self.K, T2, 0.0, R, VIX, bs.CE)
+        pe = bs.target_row(self.S, self.Y, self.K, T2, 0.0, R, VIX, bs.PE)
+        self.assertAlmostEqual(ce["price"], 95.21, places=1)
+        self.assertAlmostEqual(pe["price"], 159.95, places=1)
+        self.assertAlmostEqual(ce["decay"], 0.0, places=9)
+        self.assertAlmostEqual(pe["change"], pe["move"], places=9)
+
+    def test_one_day_later_move_plus_decay(self):
+        pe = bs.target_row(self.S, self.Y, self.K, T2, 1 / 365, R, VIX, bs.PE)
+        self.assertAlmostEqual(pe["price"], 127.01, places=1)
+        self.assertAlmostEqual(pe["move"] + pe["decay"], pe["change"], places=9)
+        self.assertLess(pe["decay"], -30)
+
+    def test_at_expiry_is_intrinsic(self):
+        pe = bs.target_row(self.S, self.Y, self.K, T2, T2, R, VIX, bs.PE)
+        ce = bs.target_row(self.S, self.Y, self.K, T2, T2, R, VIX, bs.CE)
+        self.assertAlmostEqual(pe["price"], 73.0, places=6)
+        self.assertEqual(ce["price"], 0.0)
+
+    def test_must_reach_within(self):
+        self.assertIsNone(bs.must_reach_within(self.S, self.Y, self.K, T2, R, VIX, bs.CE))   # CE loses anyway
+        w = bs.must_reach_within(self.S, self.Y, self.K, T2, R, VIX, bs.PE)
+        self.assertAlmostEqual(w * 365 * 24, 30.1, delta=0.5)                               # about 30 hours
+        # a deep move: PE still ahead even if reached only at expiry
+        self.assertEqual(bs.must_reach_within(self.S, 25300, self.K, T2, R, VIX, bs.PE), T2)
+
+    def test_timeline_points(self):
+        pts = bs.timeline_points(datetime(2026, 11, 30, 10, 0), "2026-12-01")
+        labels = [p[0] for p in pts]
+        self.assertEqual(labels[:4], ["At once", "In 30 min", "In 1 hour", "In 2 hours"])
+        self.assertIn("Today's close", labels)
+        self.assertEqual(labels[-1], "At expiry")
+        self.assertEqual(pts[-1][1], datetime(2026, 12, 1, 15, 30))
+        # Friday: the weekend has no close rows, Monday's close is listed before a Tuesday expiry
+        fri = [p[0] for p in bs.timeline_points(datetime(2026, 11, 27, 10, 0), "2026-12-01")]
+        self.assertIn("Mon 30 Nov close", fri)
+        self.assertFalse(any(x.startswith(("Sat", "Sun")) for x in fri))
+        # market closed (Sunday evening): the timeline starts at Monday's open
+        sun = bs.timeline_points(datetime(2026, 11, 29, 18, 0), "2026-12-01")
+        self.assertEqual(sun[0], ("At the open", datetime(2026, 11, 30, 9, 15)))
+        self.assertEqual(sun[1][0], "Open + 30 min")
+        self.assertEqual(sun[4][0], "Mon 30 Nov close")
+
+    def test_market_time_helpers(self):
+        self.assertEqual(bs.next_open(datetime(2026, 11, 30, 10, 0)), datetime(2026, 11, 30, 10, 0))
+        self.assertEqual(bs.next_open(datetime(2026, 11, 30, 8, 0)), datetime(2026, 11, 30, 9, 15))
+        self.assertEqual(bs.next_open(datetime(2026, 11, 27, 16, 0)), datetime(2026, 11, 30, 9, 15))  # Fri -> Mon
+        self.assertEqual(bs.last_market_time(datetime(2026, 11, 30, 23, 19)), datetime(2026, 11, 30, 15, 30))
+        self.assertEqual(bs.last_market_time(datetime(2026, 11, 30, 8, 0)), datetime(2026, 11, 27, 15, 30))
+        self.assertEqual(bs.last_market_time(datetime(2026, 11, 30, 11, 0)), datetime(2026, 11, 30, 11, 0))
+
+    def test_near_expiry_points(self):
+        # near expiry: points past it are dropped
+        late = bs.timeline_points(datetime(2026, 12, 1, 15, 0), "2026-12-01")
+        self.assertEqual([p[0] for p in late], ["At once", "At expiry"])
+
+
 class FakeClient:
     def __init__(self):
         self.chain = [

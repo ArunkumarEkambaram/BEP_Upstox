@@ -6,7 +6,7 @@ for NIFTY and India VIX), every config.BS_REFRESH_SECONDS while a page is open a
 market hours the last prices are shown once. Every live input can be overridden for "what-if" checks (empty =
 live). The math is in bs_calc.py.
 """
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from nicegui import run, ui
 
@@ -260,9 +260,11 @@ def strike_page():
                   on_change=lambda e: (view.update(ce=e.value), redraw())).classes("w-40")
         ui.number("PE LTP (empty = live)", value=None, step=0.05, format="%.2f",
                   on_change=lambda e: (view.update(pe=e.value), redraw())).classes("w-40")
-        ui.number("Your view: NIFTY at expiry", value=None, step=config.STRIKE_INTERVAL, format="%.0f",
+        ui.number("Target NIFTY", value=None, step=config.STRIKE_INTERVAL, format="%.0f",
                   on_change=lambda e: (view.update(target=e.value), redraw())).classes("w-48") \
-            .tooltip("Where you expect NIFTY to end. Shows your chance and expected value next to the market's.")
+            .tooltip("A level you expect NIFTY to reach (e.g. a support / resistance). Shows the strike's CE / PE "
+                     "value if it gets there at once, later today, on later days or at expiry, and your chance "
+                     "and expected value if it ends there.")
     body = ui.column().classes("w-full gap-4")
 
     def draw(box):
@@ -336,6 +338,10 @@ def strike_page():
                 ui.label("Chance in the money = N(d2) for CE, N(−d2) for PE (risk-neutral: the market's odds, "
                          "not a forecast). Delta CE = N(d1). Theta per calendar day.").classes("text-xs opacity-60")
 
+            # ---- target move: the strike's value if NIFTY reaches the target, by when
+            if view["target"]:
+                target_card(S, float(view["target"]), K, T, r, legs, st.expiry)
+
             # ---- your view
             if view["target"]:
                 Y = float(view["target"])
@@ -391,6 +397,54 @@ def strike_page():
                                for s, vals in zip(spots, grid)])
 
     start(st, exp_sel, status, redraw)
+
+
+def target_card(S, Y, K, T, r, legs, expiry):
+    """"If NIFTY reaches Y": CE / PE price at each point in time (move + decay), and how long the gaining side
+    can wait before decay wipes out the move's gain. Vol held at each leg's vol used."""
+    now = now_ist().replace(tzinfo=None)
+    trading = lambda d: market_utils.is_trading_day(datetime.combine(d, bs.EXPIRY_TIME))   # noqa: E731
+    points = bs.timeline_points(now, expiry, trading)
+    with ui.card().classes("w-full"):
+        title(f"Target NIFTY {Y:,.0f} ({Y - S:+,.0f} pts from {S:,.0f}): {K} CE / PE if it gets there …", "flag")
+        sig = {o: legs[o]["sigma"] for o in (bs.CE, bs.PE)}
+        if not all(sig.values()):
+            ui.label("No volatility for one of the legs.").classes("text-orange-6")
+            return
+        now_px = {o: bs.price(S, K, T, r, sig[o], o) for o in sig}
+        rows = [["Now (NIFTY " + f"{S:,.0f})", f2(now_px["CE"]), "", f2(now_px["PE"]), ""]]
+
+        def cell(t):
+            return f"{t['change']:+,.2f}  (move {t['move']:+,.2f}, decay {t['decay']:+,.2f})"
+        for label, when in points:
+            dt = min((when - now).total_seconds() / bs.YEAR_SECONDS, T)
+            clock = when.strftime("%H:%M") if when.date() == now.date() else when.strftime("%a %d %b %H:%M")
+            tr = {o: bs.target_row(S, Y, K, T, dt, r, sig[o], o) for o in sig}
+            rows.append([f"{label} ({clock})" if label.startswith(("At once", "At the open", "In ", "Open +"))
+                         else label,
+                         f2(tr["CE"]["price"]), cell(tr["CE"]), f2(tr["PE"]["price"]), cell(tr["PE"])])
+        table(["NIFTY reaches the target …", f"{K} CE", "CE change", f"{K} PE", "PE change"], rows)
+        for o in (bs.CE, bs.PE):
+            w = bs.must_reach_within(S, Y, K, T, r, sig[o], o)
+            if w is None:
+                txt, cls = f"{K} {o}: loses even if NIFTY reaches {Y:,.0f} at once; the later, the bigger the loss.", \
+                    "text-red-5"
+            elif w >= T:
+                txt, cls = f"{K} {o}: still worth more than now even if NIFTY reaches {Y:,.0f} only at expiry.", \
+                    "text-green-5"
+            else:
+                by = bs.last_market_time(now + timedelta(seconds=w * bs.YEAR_SECONDS), trading)
+                if by < bs.next_open(now, trading):
+                    txt, cls = (f"{K} {o}: decay overtakes the move before the market even opens: it gains only if "
+                                f"NIFTY opens at or beyond {Y:,.0f}."), "text-orange-5"
+                else:
+                    txt, cls = (f"{K} {o}: gains only if NIFTY reaches {Y:,.0f} by {by.strftime('%a %d %b %H:%M')} "
+                                f"(market time); after that, decay eats more than the move gives."), "text-green-5"
+            ui.label(txt).classes(f"text-sm {cls}")
+        ui.label("Change = move (the jump if NIFTY got there at once) + decay (time value lost while waiting). Prices "
+                 "at each leg's vol used (India VIX by default; choose Option IV to start from the LTP). Calendar "
+                 "time: nights and weekends decay too. On sharp falls IV usually rises (puts most), so real PE "
+                 "prices often beat these.").classes("text-xs opacity-60")
 
 
 # ---------------------------------------------------------------------------------------------- Option chain
