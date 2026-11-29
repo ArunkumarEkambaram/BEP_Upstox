@@ -1,6 +1,6 @@
 # CLAUDE.md: BEP Upstox project context (read at the start of every session)
 
-Repo: `ArunkumarEkambaram/BEP_Upstox` (default branch `master`, latest merge = PR #45 (Black-Scholes layout: fair-price cards, collapsible details; PRs #41–#45 = decision 27); updated together with each feature PR).
+Repo: `ArunkumarEkambaram/BEP_Upstox` (default branch `master`, latest merge = PR #47 (Black-Scholes option chain CSV download; PRs #41–#45, #47 = decision 27); updated together with each feature PR).
 Run: `python app.py` → http://localhost:**8084** (`config.APP_PORT`). Needs `nicegui>=3.1.0`, Python 3.14 on the user's PC. Cloud server: `deploy/README.md` (PR 5).
 **What it is:** a copy of `ArunkumarEkambaram/BEP-AlgoDelta` (`main` at its PR #49, full history kept) that will send orders **directly to Upstox** (with a registered static IP, later on a cloud server) instead of through AlgoDelta. The BEP logic (Support board, ⭐, Pair cross, Replay, Order Management triggers, exit rules, Order Details) stays the same; the order path is replaced.
 Related repos: `ArunkumarEkambaram/BEP-AlgoDelta` (port 8083; **frozen since 29 Nov 2026: no new changes there**, see the working rules), `ArunkumarEkambaram/LTP_Crossing` (reference only, do not change).
