@@ -3,7 +3,7 @@ app.py - NiceGUI screens for the BEP Support monitor (single-page app).
 
 Layout: a fixed header (NIFTY LTP, status, connection, Dry run / LIVE, Pause buttons, theme) and a left navigation
 drawer with pages served by ui.sub_pages (no full page reloads):
-  Dashboard . BEP Support . Order Management (group: Pair & \u2b50 . Manual Entry) . Order Details
+  Dashboard . BEP Support . Black-Scholes (Strike calculator . Option chain) . Order Management (group: Pair & \u2b50 . Manual Entry) . Order Details
   . Setup (once a day) . Logs
 All trading logic runs once in the background engine (engine.py); pages only read its state and redraw when the
 matching version number changes.
@@ -20,6 +20,7 @@ from starlette.middleware.base import BaseHTTPMiddleware
 import auth
 import bep
 import brokers
+import bs_pages
 import config
 import exit_rules
 import export_utils
@@ -95,9 +96,16 @@ SUPPORT_SUB = [
     (SUPPORT_ROOT + "/board", "stacked_line_chart", "Support board", "board"),
     (SUPPORT_ROOT + "/pair-cross", "call_split", "BEP Pair cross", "cross"),
 ]
+BS_ROOT = "/black-scholes"
+# Black-Scholes sub-pages (read-only calculator, bs_pages.py): (path, icon, label, badge key; None = no badge).
+BS_SUB = [
+    (BS_ROOT + "/strike", "calculate", "Strike calculator", None),
+    (BS_ROOT + "/chain", "table_chart", "Option chain", None),
+]
 NAV = [
     ("/", "space_dashboard", "Dashboard"),
     (SUPPORT_ROOT, "stacked_line_chart", "BEP Support"),    # expandable group of SUPPORT_SUB
+    (BS_ROOT, "functions", "Black-Scholes"),                # expandable group of BS_SUB
     (OM_ROOT, "tune", "Order Management"),             # expandable group of OM_SUB
     ("/order-details", "receipt_long", "Order Details"),
     ("/setup", "settings", "Setup"),
@@ -334,9 +342,10 @@ def root():
 
     with ui.left_drawer(value=True, bordered=True).props("width=270").classes("pt-4") as drawer:
         om_badges, support_badges = {}, {}
+        group_subs = {OM_ROOT: (OM_SUB, om_badges), SUPPORT_ROOT: (SUPPORT_SUB, support_badges), BS_ROOT: (BS_SUB, {})}
         for path, icon, label in NAV:
-            if path in (OM_ROOT, SUPPORT_ROOT):
-                subs, badges = (OM_SUB, om_badges) if path == OM_ROOT else (SUPPORT_SUB, support_badges)
+            if path in group_subs:
+                subs, badges = group_subs[path]
                 exp = ui.expansion(label, icon=icon).classes("nav-item").props("dense-toggle")
                 groups[path] = exp
 
@@ -352,8 +361,9 @@ def root():
                                 ui.icon(sub_icon).classes("text-lg")
                             with ui.item_section():
                                 ui.label(sub_label).classes("text-sm")
-                            with ui.item_section().props("side"):
-                                badges[kind] = ui.badge("0").props("rounded color=grey-7")
+                            if kind:
+                                with ui.item_section().props("side"):
+                                    badges[kind] = ui.badge("0").props("rounded color=grey-7")
                         nav_items[sub_path] = item
                 continue
             with ui.item(on_click=lambda p=path: ui.navigate.to(p)).classes("nav-item cursor-pointer") as item:
@@ -409,11 +419,13 @@ def root():
 
     routes = {path: page(path, b) for path, b in (
         ("/", dashboard_page), (SUPPORT_SUB[0][0], support_page), (SUPPORT_SUB[1][0], pair_cross_page),
+        (BS_SUB[0][0], bs_pages.strike_page), (BS_SUB[1][0], bs_pages.chain_page),
         (OM_SUB[0][0], pair_star_page), (OM_SUB[1][0], manual_page),
         ("/order-details", orders_page), ("/setup", setup_page), ("/logs", logs_page))}
     for old in ("", "/pair", "/bep-star", "/same-strike"):        # old links (Same strike was removed): Pair & \u2b50
         routes[OM_ROOT + old] = page(OM_SUB[0][0], pair_star_page)
     routes[SUPPORT_ROOT] = page(SUPPORT_SUB[0][0], support_page)  # old link: opens the Support board
+    routes[BS_ROOT] = page(BS_SUB[0][0], bs_pages.strike_page)    # the group link opens the Strike calculator
     ui.sub_pages(routes).classes("w-full")
 
 

@@ -64,6 +64,12 @@ BROKER = {
     "algo_name": "",             # X-Algo-Name header, empty until Upstox gives one (saved)
 }
 
+# Black-Scholes pages (read-only calculator). The risk-free rate (91-day T-bill yield, %) is editable there and
+# saved in settings.json ("bs_rate"); the pages refresh every BS_REFRESH_SECONDS while open, in market hours.
+BS_RISK_FREE_PCT = 5.88
+BS_STRIKES_EACH_SIDE = 5
+BS_REFRESH_SECONDS = 5
+
 # Market hours (IST).
 MARKET_OPEN = "09:15"
 MARKET_CLOSE = "15:40"
