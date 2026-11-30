@@ -6,6 +6,12 @@ European options on an index (NIFTY options are European), no dividends, continu
     d1 = [ln(S/K) + (r + sigma^2/2)*T] / (sigma*sqrt(T)),   d2 = d1 - sigma*sqrt(T)
 S = spot, K = strike, T = years to expiry (calendar days / 365), r and sigma as decimals (0.0588, 0.1655).
 N(d2) = the risk-neutral chance the option ends in the money; N(d1) = the call delta (the hedge ratio).
+
+Black-76 (on a forward F, e.g. implied from the option chain by put-call parity) gives the same prices as
+Black-Scholes on the "spot equivalent" S' = F * e^(-rT) (`spot_equiv`), so every function below serves both models:
+pass S' instead of the spot. Time can be calendar (`years_to_expiry`, /365) or trading time (`trading_years`:
+market minutes only, TRADING_DAYS a year); with trading time pass year_days=TRADING_DAYS to greeks() so theta is
+per trading day.
 """
 from datetime import datetime, time as dtime
 from math import erf, exp, log, pi, sqrt
@@ -51,8 +57,8 @@ def price(S, K, T, r, sigma, opt=CE) -> float:
     return disc * norm_cdf(-d2) - S * norm_cdf(-d1)
 
 
-def greeks(S, K, T, r, sigma, opt=CE) -> dict:
-    """delta, gamma, theta (₹ per calendar day), vega (₹ per 1 volatility point, i.e. 1 %), d1, d2,
+def greeks(S, K, T, r, sigma, opt=CE, year_days=365) -> dict:
+    """delta, gamma, theta (₹ per day: calendar day with year_days 365, trading day with 252), vega (₹ per 1 volatility point, i.e. 1 %), d1, d2,
     prob_itm (risk-neutral N(d2) for CE, N(-d2) for PE)."""
     d1, d2 = d1_d2(S, K, T, r, sigma)
     sq = sqrt(T)
@@ -69,7 +75,7 @@ def greeks(S, K, T, r, sigma, opt=CE) -> dict:
         theta = common + r * K * disc * norm_cdf(-d2)
         prob_itm = norm_cdf(-d2)
     return {"d1": d1, "d2": d2, "nd1": norm_cdf(d1), "nd2": norm_cdf(d2), "delta": delta, "gamma": gamma,
-            "theta": theta / 365.0, "vega": vega, "prob_itm": prob_itm}
+            "theta": theta / year_days, "vega": vega, "prob_itm": prob_itm}
 
 
 def implied_vol(market_price, S, K, T, r, opt=CE, lo=1e-4, hi=5.0, tol=1e-6):
@@ -220,24 +226,25 @@ def timeline_points(now: datetime, expiry_date, is_trading_day=None) -> list:
     return pts
 
 
-def target_row(S, target, K, T, dt, r, sigma, opt=CE) -> dict:
+def target_row(S, target, K, T, dt, r, sigma, opt=CE, basis=0.0) -> dict:
     """The option if NIFTY moves from S to `target`, reached `dt` years from now (T = years left now).
-    change = move + decay: move = the jump at once (same time left), decay = the time value lost while waiting."""
-    now_px = price(S, K, T, r, sigma, opt)
-    at_once = price(target, K, T, r, sigma, opt)
+    change = move + decay: move = the jump at once (same time left), decay = the time value lost while waiting.
+    basis (Black-76): spot equivalent - spot now; it shrinks in step with the time left (0 at expiry)."""
+    now_px = price(S + basis, K, T, r, sigma, opt)
+    at_once = price(target + basis, K, T, r, sigma, opt)
     left = T - dt
-    later = price(target, K, left, r, sigma, opt) if left > MIN_T else max(
+    later = price(target + basis * left / T, K, left, r, sigma, opt) if left > MIN_T else max(
         target - K if opt == CE else K - target, 0.0)
     return {"price": later, "change": later - now_px, "move": at_once - now_px, "decay": later - at_once}
 
 
-def must_reach_within(S, target, K, T, r, sigma, opt=CE):
+def must_reach_within(S, target, K, T, r, sigma, opt=CE, basis=0.0):
     """How long (years) NIFTY can take to reach `target` and the option still be worth at least today's price.
     None = it loses even if reached at once; T = it still gains when reached at expiry."""
-    now_px = price(S, K, T, r, sigma, opt)
+    now_px = price(S + basis, K, T, r, sigma, opt)
 
     def worth(dt):
-        return target_row(S, target, K, T, dt, r, sigma, opt)["price"]
+        return target_row(S, target, K, T, dt, r, sigma, opt, basis)["price"]
     if worth(0.0) <= now_px:
         return None
     if worth(T) >= now_px:
@@ -250,3 +257,78 @@ def must_reach_within(S, target, K, T, r, sigma, opt=CE):
         else:
             hi = mid
     return lo
+
+
+# ---------------------------------------------------------------------------------------------- Black-76 / time
+TRADING_DAYS = 252
+SESSION_MINUTES = 375                  # 09:15-15:30
+
+
+def black76_price(F, K, T, r, sigma, opt=CE) -> float:
+    """Black-76 on the forward F (discounted at r). Equals price(spot_equiv(F, T, r), ...)."""
+    v = sigma * sqrt(T)
+    d1 = (log(F / K) + v * v / 2.0) / v
+    d2 = d1 - v
+    disc = exp(-r * T)
+    if opt == CE:
+        return disc * (F * norm_cdf(d1) - K * norm_cdf(d2))
+    return disc * (K * norm_cdf(-d2) - F * norm_cdf(-d1))
+
+
+def spot_equiv(F, T, r) -> float:
+    """The spot that Black-Scholes (no dividends) needs to price like Black-76 on F."""
+    return F * exp(-r * T)
+
+
+def implied_forward(rows: dict, S, T, r, n=3):
+    """The forward the option chain prices in, by put-call parity: F = K + (C - P) * e^(rT), averaged over the n
+    strikes nearest S that have both LTPs. rows: {strike: {"CE": {"ltp"}, "PE": {"ltp"}}}. None if none has both."""
+    fs = []
+    for k in sorted(rows or {}, key=lambda k: abs(k - S)):
+        c, p = (rows[k].get(CE) or {}).get("ltp"), (rows[k].get(PE) or {}).get("ltp")
+        if c and p:
+            fs.append(k + (c - p) * exp(r * T))
+            if len(fs) >= n:
+                break
+    return sum(fs) / len(fs) if fs else None
+
+
+def trading_minutes(start: datetime, end: datetime, is_trading_day=None) -> float:
+    """Market minutes (09:15-15:30 on trading days) between start and end (naive or aware, IST wall clock)."""
+    from datetime import timedelta
+    trading = _trading(is_trading_day)
+    start, end = start.replace(tzinfo=None), end.replace(tzinfo=None)
+    total = 0.0
+    d = start.date()
+    while d <= end.date():
+        if trading(d):
+            a = max(start, datetime.combine(d, OPEN_TIME))
+            b = min(end, datetime.combine(d, EXPIRY_TIME))
+            if b > a:
+                total += (b - a).total_seconds() / 60.0
+        d += timedelta(days=1)
+    return total
+
+
+def trading_years(now: datetime, expiry_date, is_trading_day=None) -> float:
+    """Trading time to expiry 15:30 in years (TRADING_DAYS x 375 market minutes); never below MIN_T."""
+    if isinstance(expiry_date, str):
+        expiry_date = datetime.strptime(expiry_date, "%Y-%m-%d").date()
+    mins = trading_minutes(now, datetime.combine(expiry_date, EXPIRY_TIME), is_trading_day)
+    return max(mins / (TRADING_DAYS * SESSION_MINUTES), MIN_T)
+
+
+def add_trading_years(start: datetime, years: float, is_trading_day=None) -> datetime:
+    """The moment `years` of trading time after start (only market minutes count); the inverse of trading_years.
+    A result exactly at a close stays at that 15:30."""
+    from datetime import timedelta
+    trading = _trading(is_trading_day)
+    left = years * TRADING_DAYS * SESSION_MINUTES
+    t = next_open(start, trading)
+    while True:
+        close = datetime.combine(t.date(), EXPIRY_TIME)
+        avail = (close - t).total_seconds() / 60.0
+        if left <= avail:
+            return t + timedelta(minutes=left)
+        left -= avail
+        t = next_open(close, trading)

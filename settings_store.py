@@ -2,7 +2,7 @@
 settings_store.py - keeps the "once a day" settings in settings.json next to the app, so a restart does
 not ask for them again: strike count, scan interval, max orders/day and each index's order defaults
 (target / SL / trail, quantity, per-type targets, 09:15 values, max SL for candle-SL cards) and the Black-Scholes
-risk-free rate ("bs_rate", %).
+risk-free rate ("bs_rate", %), model ("bs_model") and time ("bs_time").
 
 The Upstox token is saved separately in upstox_token.json with today's date and is only reused on that same
 date (Upstox tokens expire daily). Deliberately NOT saved: the order mode (the app always starts in Dry run),
@@ -46,6 +46,10 @@ def load() -> str:
     rate = data.get("bs_rate")
     if isinstance(rate, (int, float)) and 0 <= rate <= 25:
         config.BS_RISK_FREE_PCT = float(rate)
+    if data.get("bs_model") in ("bs", "b76"):
+        config.BS_MODEL = data["bs_model"]
+    if data.get("bs_time") in ("cal", "trade"):
+        config.BS_TIME = data["bs_time"]
     saved_broker = data.get("broker") or {}
     if isinstance(saved_broker, dict):
         config.BROKER.update({k: v for k, v in saved_broker.items() if k in _BROKER_KEYS})
@@ -60,6 +64,8 @@ def save() -> str:
         "auto_order": {n: {k: v for k, v in cfg.items() if k in _AUTO_KEYS} for n, cfg in config.AUTO_ORDER.items()},
         "broker": {k: v for k, v in config.BROKER.items() if k in _BROKER_KEYS},
         "bs_rate": config.BS_RISK_FREE_PCT,
+        "bs_model": config.BS_MODEL,
+        "bs_time": config.BS_TIME,
     }
     try:
         tmp = PATH + ".tmp"

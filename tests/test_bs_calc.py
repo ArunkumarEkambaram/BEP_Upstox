@@ -234,3 +234,55 @@ class TestMarket(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestBlack76AndTradingTime(unittest.TestCase):
+    S, K, T, r, sig = 25610.0, 25600, 2 / 365, 0.0588, 0.1655
+
+    def test_black76_equals_bs_on_spot_equivalent(self):
+        F = 25690.0
+        for o in (bs.CE, bs.PE):
+            self.assertAlmostEqual(bs.black76_price(F, self.K, self.T, self.r, self.sig, o),
+                                   bs.price(bs.spot_equiv(F, self.T, self.r), self.K, self.T, self.r, self.sig, o), 8)
+
+    def test_black76_on_carry_forward_is_plain_bs(self):
+        from math import exp
+        F = self.S * exp(self.r * self.T)
+        self.assertAlmostEqual(bs.black76_price(F, self.K, self.T, self.r, self.sig),
+                               bs.price(self.S, self.K, self.T, self.r, self.sig), 8)
+
+    def test_implied_forward_from_parity(self):
+        from math import exp
+        rows = {k: {o: {"ltp": bs.price(self.S, k, self.T, self.r, self.sig, o)} for o in (bs.CE, bs.PE)}
+                for k in range(25400, 25850, 50)}
+        rows[25800][bs.PE]["ltp"] = None                  # a strike without both LTPs is skipped
+        F = bs.implied_forward(rows, self.S, self.T, self.r, 3)
+        self.assertAlmostEqual(F, self.S * exp(self.r * self.T), 6)
+        self.assertIsNone(bs.implied_forward({25600: {"CE": {"ltp": 100}, "PE": {}}}, self.S, self.T, self.r))
+
+    def test_trading_minutes_skip_nights_weekends_holidays(self):
+        sat = datetime(2026, 11, 28, 12, 0)
+        self.assertEqual(bs.trading_minutes(sat, datetime(2026, 12, 1, 15, 30)), 750)        # Mon + Tue
+        self.assertEqual(bs.trading_minutes(datetime(2026, 11, 30, 10, 0), datetime(2026, 12, 1, 15, 30)), 705)
+        hol = lambda d: d.weekday() < 5 and d != date(2026, 11, 30)                             # noqa: E731
+        self.assertEqual(bs.trading_minutes(sat, datetime(2026, 12, 1, 15, 30), hol), 375)
+        self.assertAlmostEqual(bs.trading_years(sat, "2026-12-01") * bs.TRADING_DAYS, 2.0)
+
+    def test_add_trading_years_is_the_inverse(self):
+        fri = datetime(2026, 11, 27, 15, 0)
+        self.assertEqual(bs.add_trading_years(fri, 60 / (bs.TRADING_DAYS * bs.SESSION_MINUTES)),
+                         datetime(2026, 11, 30, 9, 45))
+        mon = datetime(2026, 11, 30, 10, 0)
+        self.assertEqual(bs.add_trading_years(mon, bs.trading_years(mon, "2026-12-01")), datetime(2026, 12, 1, 15, 30))
+
+    def test_theta_per_trading_day(self):
+        g365 = bs.greeks(self.S, self.K, self.T, self.r, self.sig, bs.CE)
+        g252 = bs.greeks(self.S, self.K, self.T, self.r, self.sig, bs.CE, 252)
+        self.assertAlmostEqual(g252["theta"], g365["theta"] * 365 / 252, 8)
+
+    def test_target_row_basis(self):
+        b = 40.0
+        tr = bs.target_row(self.S, 25700, self.K, self.T, 0.0, self.r, self.sig, bs.CE, b)
+        self.assertAlmostEqual(tr["price"], bs.price(25740, self.K, self.T, self.r, self.sig), 8)
+        end = bs.target_row(self.S, 25700, self.K, self.T, self.T, self.r, self.sig, bs.CE, b)
+        self.assertAlmostEqual(end["price"], 100.0)                                             # intrinsic, no basis
