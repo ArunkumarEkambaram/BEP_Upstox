@@ -104,6 +104,59 @@ def safe_draw(draw, box):
             ui.label(f"Cannot calculate with these inputs: {ex}").classes("text-orange-6")
 
 
+def stale_reasons(st, strikes=None, ltp_override=None, now=None) -> list:
+    """Why the page's numbers may not be trustworthy right now (empty list = fine):
+    market closed; Upstox data older than BS_STALE_DATA_SEC in market hours; an option LTP below its intrinsic
+    value by more than BS_STALE_INTRINSIC (strikes to check; skipped with a spot override); Black-76 forward more
+    than BS_STALE_FWD_PTS from NIFTY. ltp_override = {"CE": x, "PE": y} typed on the page (those are skipped)."""
+    now = now or now_ist()
+    out = []
+    t = now.replace(tzinfo=None)
+    open_now = trading_day(t.date()) and bs.OPEN_TIME <= t.time() < bs.EXPIRY_TIME
+    if not open_now:
+        out.append("Market closed: these are the last session's prices, while time to expiry keeps running, so the "
+                   "results are rough. Use the page between 09:15 and 15:30.")
+    elif st.snap and now.timestamp() - st.snap.get("time", 0) > config.BS_STALE_DATA_SEC:
+        age = int(now.timestamp() - st.snap.get("time", 0))
+        out.append(f"Upstox data is {age} s old (it should refresh every {config.BS_REFRESH_SECONDS} s): press ↻ or "
+                   "check the Upstox connection.")
+    S = st.spot()
+    if S and not st.spot_override:
+        bad = []
+        for k in strikes or []:
+            rw = st.row(k) or {}
+            for o in (bs.CE, bs.PE):
+                if (ltp_override or {}).get(o):
+                    continue
+                ltp = (rw.get(o) or {}).get("ltp")
+                intrinsic = (S - k) if o == bs.CE else (k - S)
+                if ltp is not None and intrinsic > 0 and ltp < intrinsic - config.BS_STALE_INTRINSIC:
+                    bad.append((k, o, ltp, intrinsic))
+        for k, o, ltp, intr in bad[:3]:
+            out.append(f"{k} {o} LTP ₹{ltp:,.2f} is below its intrinsic value ₹{intr:,.2f} (NIFTY {S:,.2f}): this "
+                       "price is stale or does not match NIFTY.")
+        if len(bad) > 3:
+            out.append(f"... and {len(bad) - 3} more option(s) below their intrinsic value.")
+    if config.BS_MODEL == "b76" and S:
+        F, src = st.forward()
+        if F and src == "option chain" and abs(F - S) > config.BS_STALE_FWD_PTS:
+            out.append(f"Black-76 forward {F:,.2f} is {abs(F - S):,.0f} points {'below' if F < S else 'above'} NIFTY: "
+                       "the option prices look stale. Black-Scholes (spot) is safer now.")
+    return out
+
+
+def stale_box(reasons):
+    """Yellow warning box listing why the numbers may not be reliable (nothing when the list is empty)."""
+    if not reasons:
+        return
+    with ui.card().classes("w-full bg-amber-1 text-black border border-amber-6"):
+        with ui.row().classes("items-center gap-2"):
+            ui.icon("warning").classes("text-xl text-amber-9")
+            ui.label("Check before you trust these numbers").classes("font-bold")
+        for txt in reasons:
+            ui.label("• " + txt).classes("text-sm")
+
+
 # ---------------------------------------------------------------------------------------------- shared state
 class Inputs:
     """The page's inputs + the last Upstox snapshot; `resolve()` gives the numbers the math uses."""
@@ -481,6 +534,7 @@ def strike_page():
                 ui.label(f"Strike {view['strike']:g} is too far from NIFTY {S:,.0f}: type a full strike such as "
                          f"{market_utils.nearest_strike(S)} (empty = ATM).").classes("text-orange-6")
                 return
+            stale_box(stale_reasons(st, [K], {"CE": view["ce"], "PE": view["pe"]}))
             row = st.row(K) or {"CE": {}, "PE": {}}
             ltp = {"CE": view["ce"] or row["CE"].get("ltp"), "PE": view["pe"] or row["PE"].get("ltp")}
             legs = {}
@@ -884,6 +938,8 @@ def chain_page():
                 ui.label("Waiting for Upstox data (connect on Setup).").classes("opacity-70")
                 return
             atm = market_utils.nearest_strike(S)
+            stale_box(stale_reasons(st, [atm + i * config.STRIKE_INTERVAL
+                                         for i in range(-opts["n"], opts["n"] + 1)]))
             idx_sig = st.sigma(None)
             with ui.row().classes("w-full gap-3"):
                 stat("NIFTY spot", f2(S), st.fwd_text())
