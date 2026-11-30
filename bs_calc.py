@@ -332,3 +332,27 @@ def add_trading_years(start: datetime, years: float, is_trading_day=None) -> dat
             return t + timedelta(minutes=left)
         left -= avail
         t = next_open(close, trading)
+
+
+# ---------------------------------------------------------- expected move (points / day) and historical volatility
+def points_to_sigma(points, S) -> float:
+    """A daily move of `points` (one trading day, one standard deviation) at index level S -> yearly sigma
+    (decimal): points / S * sqrt(252)."""
+    return points / S * sqrt(TRADING_DAYS)
+
+
+def sigma_to_points(sigma, S) -> float:
+    """Yearly sigma (decimal) -> the one-trading-day move in points at index level S."""
+    return sigma * S / sqrt(TRADING_DAYS)
+
+
+def hist_vol(closes, n):
+    """Close-to-close historical volatility over the last n daily returns (needs n + 1 closes), annualised with
+    sqrt(252); sample standard deviation of ln(close / previous close). None if there are too few closes."""
+    closes = [c for c in (closes or []) if c and c > 0]
+    if n < 2 or len(closes) < n + 1:
+        return None
+    rets = [log(b / a) for a, b in zip(closes[-n - 1:-1], closes[-n:])]
+    mean = sum(rets) / n
+    var = sum((x - mean) ** 2 for x in rets) / (n - 1)
+    return sqrt(var) * sqrt(TRADING_DAYS)

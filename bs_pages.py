@@ -108,25 +108,90 @@ class Inputs:
         self.sigma_source = "vix"
         self.sigma_manual = None                          # %: follows India VIX until "Manual" is chosen
         self.manual_box = None
+        self.points_box = None                            # "Expected move (pts/day)"
+        self.points_manual = None                         # points typed by the user (kept fixed; sigma follows spot)
+        self.source_sel = None
+        self.hv = None                                    # bs_market.hist_vols result
+        self.hv_box = None
+        self.redraw = None
         self._syncing = False
+
+    def _set_box(self, box, value):
+        if box is not None and box.value != value:
+            self._syncing = True
+            try:
+                box.set_value(value)
+            finally:
+                self._syncing = False
 
     def sync_manual(self):
         """Manual vol % box: while the source is not Manual it shows today's India VIX and is greyed out; choosing
         Manual keeps that value and makes it editable. Editable too when VIX is missing (it is the fallback)."""
-        vix = self.vix()
+        vix, S = self.vix(), self.spot()
+        if self.sigma_source != "manual":
+            self.points_manual = None
         if self.sigma_source != "manual" and vix:
             self.sigma_manual = round(vix * 100, 2)
-            if self.manual_box is not None and self.manual_box.value != self.sigma_manual:
-                self._syncing = True
-                try:
-                    self.manual_box.set_value(self.sigma_manual)
-                finally:
-                    self._syncing = False
+        elif self.sigma_source == "manual" and self.points_manual and S:
+            self.sigma_manual = round(bs.points_to_sigma(self.points_manual, S) * 100, 2)   # points fixed, σ follows
+        self._set_box(self.manual_box, self.sigma_manual)
+        if self.points_box is not None:
+            pts = self.points_manual or (round(bs.sigma_to_points(self.sigma_manual / 100.0, S))
+                                         if self.sigma_manual and S else None)
+            self._set_box(self.points_box, pts)
+            yours = self.sigma_source == "manual" or not vix
+            self.points_box.props(f'suffix="{"yours" if yours else "= VIX"}"')
+            self.points_box.classes(remove="opacity-60" if yours else "", add="" if yours else "opacity-60")
         if self.manual_box is not None:
             if self.sigma_source == "manual" or not vix:
                 self.manual_box.enable()
             else:
                 self.manual_box.disable()
+
+    def use_manual(self, sigma_pct=None, points=None):
+        """Switch to Manual with this σ (%) or this daily move (points); updates the boxes and redraws."""
+        self.points_manual = points
+        if sigma_pct is not None:
+            self.sigma_manual = round(sigma_pct, 2)
+        self.sigma_source = "manual"
+        self._set_box(self.source_sel, "manual")
+        self.sync_manual()
+        if self.redraw:
+            self.redraw()
+
+    def draw_hv(self):
+        """HV 10 / 20 / 30 chips (click = use as Manual vol), with the daily move in points and India VIX."""
+        if self.hv_box is None:
+            return
+        self.hv_box.clear()
+        S, hv = self.spot(), self.hv or {}
+        with self.hv_box:
+            ui.label("NIFTY moved (historical vol):").classes("text-xs opacity-70")
+            if hv.get("err"):
+                ui.label(f"HV not loaded: {hv['err']}").classes("text-xs text-orange-6")
+            elif not hv.get("hv"):
+                ui.label("HV loads with the Upstox data.").classes("text-xs opacity-60")
+            for n, sig in (hv.get("hv") or {}).items():
+                if not sig:
+                    continue
+                txt = f"HV {n} {sig * 100:.1f}%" + (f" · {bs.sigma_to_points(sig, S):,.0f} pts/day" if S else "")
+                ui.button(txt, on_click=lambda _e, v=sig: self.use_manual(sigma_pct=v * 100)) \
+                    .props("dense outline no-caps size=sm").classes("text-xs") \
+                    .tooltip(f"How much NIFTY actually moved over the last {n} trading days (close to close, "
+                             f"× √252), up to the {hv.get('last')} close. Click to use it as Manual vol.")
+            vix = self.vix()
+            if vix:
+                ui.label(f"India VIX {vix * 100:.1f}%" + (f" · {bs.sigma_to_points(vix, S):,.0f} pts/day" if S else "")
+                         + " (expected)").classes("text-xs opacity-70")
+
+    async def load_hv(self):
+        if not engine.connected:
+            return
+        today = now_ist().strftime("%Y-%m-%d")
+        if self.hv and self.hv.get("day") == today and not self.hv.get("err"):
+            return
+        data = await run.io_bound(bs_market.hist_vols, engine.client, today)
+        self.hv = {**data, "day": today}
 
     async def load_expiries(self):
         if not engine.connected:
@@ -156,6 +221,8 @@ class Inputs:
             when = datetime.fromtimestamp(self.snap["time"], market_utils.IST).strftime("%H:%M:%S")
             closed = "" if market_utils.is_market_open() else " · market closed: last prices"
             self.sync_manual()
+            await self.load_hv()
+            self.draw_hv()
             errs = "; ".join(self.snap["errors"])
             self.msg = f"Upstox data at {when}{closed}" + (f" · {errs}" if errs else "")
         finally:
@@ -262,13 +329,15 @@ def common_controls(st: Inputs, redraw, with_spot=True):
         ui.button(icon="refresh", on_click=manual_refresh).props("dense flat").tooltip("Refresh from Upstox now")
         if with_spot:
             ui.number("Spot (empty = live)", value=st.spot_override, step=1, format="%.2f",
-                      on_change=lambda e: (setattr(st, "spot_override", e.value), redraw())).classes("w-40")
+                      on_change=lambda e: (setattr(st, "spot_override", e.value), st.sync_manual(), st.draw_hv(),
+                                           redraw())).classes("w-40")
         def set_source(e):
             st.sigma_source = e.value
             st.sync_manual()
             redraw()
-        ui.select(SIGMA_SOURCES, value=st.sigma_source, label="Volatility for fair price",
-                  on_change=set_source).classes("w-48") \
+        st.redraw = redraw
+        st.source_sel = ui.select(SIGMA_SOURCES, value=st.sigma_source, label="Volatility for fair price",
+                                  on_change=lambda e: None if st._syncing else set_source(e)).classes("w-48") \
             .tooltip("India VIX = the market's 30-day NIFTY volatility. Option IV = each option's own implied "
                      "volatility (fair price = LTP). Manual = your own σ in the box on the right (also used when "
                      "VIX is missing).")
@@ -277,11 +346,25 @@ def common_controls(st: Inputs, redraw, with_spot=True):
             if st._syncing:
                 return
             st.sigma_manual = e.value
+            st.points_manual = None                       # typed σ: the points box follows it
+            st.sync_manual()
             redraw()
         st.manual_box = ui.number("Manual vol %", value=st.sigma_manual, min=0.5, max=200, step=0.5,
                                   on_change=set_manual).classes("w-32") \
             .tooltip("Starts at today's India VIX and follows it (greyed out). Choose Manual under 'Volatility for "
                      "fair price' to type your own σ: Shiller's way to judge whether an option is cheap or dear.")
+
+        def set_points(e):
+            if st._syncing or not e.value or e.value <= 0:
+                return
+            st.use_manual(points=float(e.value))
+        st.points_box = ui.number("Expected move (pts/day)", value=None, min=1, max=5000, step=10, format="%.0f",
+                                  on_change=set_points).classes("w-40") \
+            .tooltip("Your expected NIFTY move in one trading day, in points (one standard deviation: about 2 days "
+                     "in 3 stay inside it). Typing here switches to Manual: σ = points ÷ NIFTY × √252 (300 at "
+                     "25,600 → 18.6 %). The points stay fixed; σ follows the spot. Shows India VIX in points "
+                     "('= VIX') until you type. With Time = Calendar the '1σ move' card shows a bit less, as the "
+                     "move is spread over calendar days.")
         st.sync_manual()
 
         def set_rate(e):
@@ -308,6 +391,8 @@ def common_controls(st: Inputs, redraw, with_spot=True):
                      "(09:15–15:30 on trading days, 252 a year; holidays from config.MARKET_HOLIDAYS); theta is "
                      "then per trading day. Saved for the next start.")
     status = ui.label("").classes("text-xs opacity-70")
+    st.hv_box = ui.row().classes("w-full items-center gap-2")
+    st.draw_hv()
     return exp_sel, status
 
 
