@@ -1,4 +1,4 @@
-"""A 2nd (3rd ...) support on a strike: alert every time; the star card is replaced if never ordered, ignored if
+"""A 2nd support on a strike alerts too (the 3rd and later don't); the star card is replaced if never ordered, ignored if
 ordered (user, 30 Nov: 25750CE took support again at 10:25 with no alert)."""
 import os
 import sys
@@ -27,11 +27,13 @@ class RepeatAlertTest(unittest.TestCase):
         m = BepMonitor("NIFTY")
         t1 = IST.localize(datetime(2026, 11, 30, 9, 20))
         t2 = IST.localize(datetime(2026, 11, 30, 10, 20))
+        t3 = IST.localize(datetime(2026, 11, 30, 10, 50))
         with unittest.mock.patch.object(market_utils, "is_market_open", lambda now=None: True):
             m._add_support(25750, "CE", t1, "09:25", 164.73, 166.95, 160.0, 2, t1 + timedelta(minutes=5, seconds=5))
             m._add_support(25750, "CE", t2, "10:25", 164.73, 167.80, 162.0, 2, t2 + timedelta(minutes=5, seconds=5))
-        self.assertEqual([e["nth"] for e in m.new_support], [1, 2])
-        self.assertEqual([r["star"] for r in m.support["CE"]], [True, False])     # board mark unchanged
+            m._add_support(25750, "CE", t3, "10:55", 164.73, 166.20, 162.0, 2, t3 + timedelta(minutes=5, seconds=5))
+        self.assertEqual([e["nth"] for e in m.new_support], [1, 2])               # no alert for the 3rd
+        self.assertEqual([r["star"] for r in m.support["CE"]], [True, False, False])     # board mark unchanged
 
     def test_texts(self):
         self.assertEqual(notifier.nth_text(2), "2nd today")
@@ -60,8 +62,8 @@ class UpsertStarTest(unittest.TestCase):
         self.assertIn("POINT", r2["c_sl"])
         self.assertEqual(len([x for x in self.cw.rows if x.get("source") == "star"]), 1)
         self.assertEqual(self.cw.upsert_star(_ev("10:25", 167.80, 2), self.now), (None, "same"))
-        r2.update(order_status="DRY RUN", order_id=3)                            # ordered: later supports ignored
-        self.assertEqual(self.cw.upsert_star(_ev("10:55", 166.20, 3), self.now), (None, "ordered"))
+        r2.update(order_status="DRY RUN", order_id=3)                            # ordered: ignored
+        self.assertEqual(self.cw.upsert_star(_ev("10:55", 166.20, 2), self.now), (None, "ordered"))
 
     def test_failed_card_never_ordered_is_replaced(self):
         r, _ = self.cw.upsert_star(_ev("09:25", 166.95), self.now)

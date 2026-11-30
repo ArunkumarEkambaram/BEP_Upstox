@@ -320,8 +320,10 @@ class BepMonitor:
             "resolved": False, "active_flush_low": fail_low, "rule": rule, "close": close, "star": is_first,
         }
         self.support[opt].append(row)
-        # every support alerts (user, 30 Nov: a 2nd support on a strike too); the board's star mark is unchanged
-        self._queue_support_alert(row, start, now, nth)
+        # only a strike's 1st and 2nd support of the day alert (and reach Order Management); the 3rd and later
+        # don't (user, 30 Nov). The board's star mark is unchanged.
+        if nth <= 2:
+            self._queue_support_alert(row, start, now, nth)
 
     def star_window(self, start) -> set:
         """Strikes whose first support gets a ⭐ Order Management card: that candle's ATM +- the Setup
