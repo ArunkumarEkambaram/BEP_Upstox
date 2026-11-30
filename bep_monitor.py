@@ -322,6 +322,17 @@ class BepMonitor:
         if is_first:
             self._queue_support_alert(row, start, now)
 
+    def star_window(self, start) -> set:
+        """Strikes whose first support gets a ⭐ Order Management card: that candle's ATM +- the Setup
+        "⭐ cards: strikes each side of ATM" (star_window, 4), wider than the board's own window (user, 30 Nov).
+        Without the candle's ATM: the board's window."""
+        atm = self.candle_atm.get(start)
+        if atm is None:
+            return self.candle_windows.get(start) or set(self.strikes or [])
+        n = int(config.AUTO_ORDER.get(self.name, {}).get("star_window", 4) or 0)
+        step = self.cfg["strike_interval"]
+        return {atm + i * step for i in range(-n, n + 1)}
+
     def _queue_support_alert(self, row, start, now):
         if self.replay:
             return
@@ -334,7 +345,7 @@ class BepMonitor:
                 return
             if key not in self._notified:
                 self._notified.add(key)
-                window = self.candle_windows.get(start) or set(self.strikes or [])
+                window = self.star_window(start)
                 self.new_support.append({
                     "index": self.name, "strike": row["strike"], "opt": row["opt"], "bep": row["bep"], "close": row["ltp"],
                     "time": row["time"], "rule": row["rule"], "day": start.strftime("%Y-%m-%d"),

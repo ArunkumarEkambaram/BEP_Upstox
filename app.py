@@ -3100,6 +3100,12 @@ def order_defaults_card(name):
                     .tooltip("09:15 rule of Pair cards with Auto order ON: the order goes only while the LTP is at "
                              f"most this many points above the leg's price (a leg that opened above waits up to "
                              f"{config.PAIR_OPEN_WAIT_MIN} min for it)")
+                ad_star_win = ui.number("\u2b50 cards: strikes each side of ATM",
+                                        value=ad_cfg.get("star_window", 4), min=0, max=20, step=1,
+                                        precision=0).classes("w-full") \
+                    .tooltip("A BEP Support first support gets a \u2b50 Order Management card when its strike is within "
+                             "that candle's ATM \u00b1 this many strikes (4 \u00d7 50 = \u00b1200 points). The Support "
+                             "board's own window stays as it is.")
                 ad_max_loss = ui.number("Max loss per day ₹ (0 = off)",
                                         value=ad_cfg.get("max_loss_day", 2000), min=0, step=100).classes("w-full") \
                     .tooltip("Today's closed + open P&L of the Dry run orders. Once the loss reaches this: \u26a1 / "
@@ -3130,6 +3136,9 @@ def order_defaults_card(name):
         pair_open = num(ad_pair_open.value)
         if pair_open is None or pair_open < 0:
             return None, "09:15 Pair max points must be a number of 0 or more (0 = no limit)."
+        star_win = num(ad_star_win.value)
+        if star_win is None or star_win < 0 or star_win != int(star_win):
+            return None, "\u2b50 cards: strikes each side must be a whole number of 0 or more."
         max_loss = num(ad_max_loss.value)
         if max_loss is None or max_loss < 0:
             return None, "Max loss per day must be a number of 0 or more (0 = off)."
@@ -3146,6 +3155,7 @@ def order_defaults_card(name):
         return {"tgt": tgt, "sl": sl, "qty": int(qty), "tgt_type": ad_tgt_type.value, "sl_type": ad_sl_type.value,
                 "trail": trail, **defaults, "candle_max_sl": candle_max, "warn_above_bep": warn_bep,
                 "pair_open_max": pair_open,
+                "star_window": int(star_win),
                 "max_loss_day": max_loss,
                 "trail_trigger": t_trig if t_trig is not None else ad_cfg.get("trail_trigger", 20),
                 "trail_point": t_point if t_point is not None else ad_cfg.get("trail_point", 1),

@@ -1229,7 +1229,9 @@ class Engine:
         cw, added = self.watches[name], False
         for e in events or []:
             if not e.get("in_window"):
-                self.log(f"{name} ⭐ {e['strike']}{e['opt']} at {e['time']} not added to Order Management (outside ATM window).")
+                n = config.AUTO_ORDER.get(name, {}).get("star_window", 4)
+                self.log(f"{name} ⭐ {e['strike']}{e['opt']} at {e['time']} not added to Order Management "
+                         f"(outside the ⭐ window: ATM \u00b1 {n} strikes, Setup).")
                 continue
             if cw.cross_twin(e["strike"], e["opt"], e["time"]):
                 self.log(f"{name} \u2b50 {e['strike']}{e['opt']} at {e['time']} not added to Order Management "
