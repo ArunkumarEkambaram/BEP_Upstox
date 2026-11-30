@@ -4,10 +4,20 @@ and a browser notification (see app.py).
 """
 
 
+def nth_text(n) -> str:
+    """2 -> '2nd today' (a repeat support on the same strike); '' for the first."""
+    n = int(n or 1)
+    if n <= 1:
+        return ""
+    suf = "th" if 10 <= n % 100 <= 20 else {1: "st", 2: "nd", 3: "rd"}.get(n % 10, "th")
+    return f"{n}{suf} today"
+
+
 def support_label(e: dict) -> str:
     how = "failed breakdown" if e.get("rule") == 1 else "touch and go"
+    rep = f" | {nth_text(e.get('nth'))} on this strike" if nth_text(e.get("nth")) else ""
     return (f"{e.get('index', 'NIFTY')} BEP Support {e['opt']}: {e['strike']} | BEP {e['bep']:.2f} | "
-            f"close {e['close']:.2f} | {e['time']} ({how})")
+            f"close {e['close']:.2f} | {e['time']} ({how}){rep}")
 
 
 def cross_label(e: dict) -> str:
@@ -31,10 +41,13 @@ def support_short(alerts: list) -> list:
         if not es:
             continue
         rules = {_RULE.get(e.get("rule"), "touch and go") for e in es}
+        def name(e):
+            return f"{e['strike']}" + (f" ({nth_text(e.get('nth'))})" if nth_text(e.get("nth")) else "")
         if len(es) == 1:
-            out.append(f"⭐ Support {es[0]['strike']}{opt} · {rules.pop()}")
+            rep = f" · {nth_text(es[0].get('nth'))}" if nth_text(es[0].get("nth")) else ""
+            out.append(f"⭐ Support {es[0]['strike']}{opt} · {rules.pop()}{rep}")
         elif len(rules) == 1:
-            out.append(f"⭐ Support {opt}: {', '.join(str(e['strike']) for e in es)} · {rules.pop()}")
+            out.append(f"⭐ Support {opt}: {', '.join(name(e) for e in es)} · {rules.pop()}")
         else:
             out.append(f"⭐ Support {opt}: " + ", ".join(
                 f"{e['strike']} ({_RULE.get(e.get('rule'), 'touch and go')})" for e in es))

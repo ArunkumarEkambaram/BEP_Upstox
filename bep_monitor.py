@@ -313,14 +313,15 @@ class BepMonitor:
         self._support_seq += 1
         # alert (and a \u2b50 row) for the first support of a strike, and again once every earlier row on it failed
         is_first = not any(r["strike"] == strike and r["state"] == "green" for r in self.support[opt])
+        nth = 1 + sum(1 for r in self.support[opt] if r["strike"] == strike)      # its support number today
         row = {
             "id": self._support_seq, "strike": strike, "opt": opt, "bep": level,
             "time": label, "start": start, "fail_time": None, "state": "green", "ltp": close,
             "resolved": False, "active_flush_low": fail_low, "rule": rule, "close": close, "star": is_first,
         }
         self.support[opt].append(row)
-        if is_first:
-            self._queue_support_alert(row, start, now)
+        # every support alerts (user, 30 Nov: a 2nd support on a strike too); the board's star mark is unchanged
+        self._queue_support_alert(row, start, now, nth)
 
     def star_window(self, start) -> set:
         """Strikes whose first support gets a ⭐ Order Management card: that candle's ATM +- the Setup
@@ -333,7 +334,7 @@ class BepMonitor:
         step = self.cfg["strike_interval"]
         return {atm + i * step for i in range(-n, n + 1)}
 
-    def _queue_support_alert(self, row, start, now):
+    def _queue_support_alert(self, row, start, now, nth=1):
         if self.replay:
             return
         try:
@@ -349,7 +350,7 @@ class BepMonitor:
                 self.new_support.append({
                     "index": self.name, "strike": row["strike"], "opt": row["opt"], "bep": row["bep"], "close": row["ltp"],
                     "time": row["time"], "rule": row["rule"], "day": start.strftime("%Y-%m-%d"),
-                    "in_window": row["strike"] in window,
+                    "in_window": row["strike"] in window, "nth": nth,
                 })
         except Exception:
             pass
