@@ -10,6 +10,8 @@ import config
 VIX_KEY = "NSE_INDEX|India VIX"
 EXPIRY_CACHE_SECONDS = 600
 _expiry_cache = {"t": 0.0, "list": None}
+HV_DAYS = (10, 20, 30)
+_hv_cache = {"day": None, "data": None}
 
 
 def _num(v):
@@ -77,3 +79,18 @@ def snapshot(client, expiry):
     vix = pick(VIX_KEY, "INDIAVIX")
     return {"spot": spot, "vix": vix / 100.0 if vix else None, "rows": rows,
             "time": time.time(), "errors": errors}
+
+
+def hist_vols(client, today: str, force=False):
+    """{"hv": {10: sigma, 20: ..., 30: ...}, "last": 'YYYY-MM-DD' of the last close used, "err": None} from NIFTY's
+    completed daily closes (one Upstox call; cached for the day: the closes only change after the close)."""
+    if not force and _hv_cache["day"] == today and _hv_cache["data"]:
+        return _hv_cache["data"]
+    import bs_calc
+    rows, err = client.fetch_daily_closes(config.NIFTY_INDEX_KEY)
+    if err or not rows:
+        return {"hv": {}, "last": None, "err": err or "no daily candles"}
+    closes = [_num(c) for _, c in rows]
+    data = {"hv": {n: bs_calc.hist_vol(closes, n) for n in HV_DAYS}, "last": rows[-1][0], "err": None}
+    _hv_cache.update(day=today, data=data)
+    return data

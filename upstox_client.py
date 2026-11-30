@@ -279,6 +279,26 @@ class UpstoxClient:
         except Exception as e:
             return None, str(e)
 
+    def fetch_daily_closes(self, instrument_key: str, days_back: int = 70):
+        """
+        [(date 'YYYY-MM-DD', close), ...] oldest first, COMPLETED daily candles only (dated before today), over
+        the last `days_back` calendar days. Returns (list, None) or (None, error).
+        """
+        encoded_key = quote(instrument_key, safe="")
+        now = datetime.now(IST)
+        to_date = now.strftime("%Y-%m-%d")
+        from_date = (now - timedelta(days=days_back)).strftime("%Y-%m-%d")
+        url = f"{BASE_V3}/historical-candle/{encoded_key}/days/1/{to_date}/{from_date}"
+        try:
+            resp = requests.get(url, headers=self.headers, timeout=15)
+            if resp.status_code != 200:
+                return None, f"HTTP {resp.status_code}: {resp.text[:200]}"
+            candles = resp.json().get("data", {}).get("candles", [])
+            out = sorted((c[0][:10], c[4]) for c in candles if c[0][:10] < to_date)
+            return out, None
+        except Exception as e:
+            return None, str(e)
+
     # ---------------------------------------------------------- OHLC quote (open / low / LTP in one call)
     def fetch_ohlc(self, instrument_keys: list, interval: str = "1d"):
         """Today's open/high/low and last price for several instruments in ONE call.
