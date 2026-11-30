@@ -186,10 +186,33 @@ class PaperTests(unittest.TestCase):
         p = brokers.PaperBroker()
         r = p.place(bk.OrderRequest(KEY, bk.BUY, 65, bk.SL, price=141, trigger_price=140, ref_price=135))
         self.assertEqual(p.status(r.order_id).status, bk.TRIGGER_PENDING)
-        p.on_ltp(KEY, 145)                                 # triggers, but 145 is above the limit: stays open
-        self.assertEqual(p.status(r.order_id).status, bk.OPEN)
-        self.assertEqual(p.on_ltp(KEY, 140.5), [r.order_id])
+        p.on_ltp(KEY, 140.5)                               # triggers inside the band: fills at the LTP
         self.assertEqual(p.status(r.order_id).avg_price, 140.5)
+
+    def test_stop_limit_pass_through_fills_at_the_limit(self):
+        """30 Nov: 135 -> 145 between two reads went through the 140-141 band: the exchange would have filled it."""
+        p = brokers.PaperBroker()
+        r = p.place(bk.OrderRequest(KEY, bk.BUY, 65, bk.SL, price=141, trigger_price=140, ref_price=135))
+        self.assertEqual(p.on_ltp(KEY, 145), [r.order_id])
+        st = p.status(r.order_id)
+        self.assertEqual((st.status, st.avg_price), (bk.COMPLETE, 141.0))
+        self.assertIn("assumed filled at the limit 141.00", st.message)
+
+    def test_stop_limit_never_seen_below_waits(self):
+        """No read below the trigger since the order was placed (e.g. placed again after a restart while the price
+        is already above): nothing passed through, it waits as a limit."""
+        p = brokers.PaperBroker()
+        r = p.place(bk.OrderRequest(KEY, bk.BUY, 65, bk.SL, price=141, trigger_price=140))
+        p.on_ltp(KEY, 145)
+        self.assertEqual(p.status(r.order_id).status, bk.OPEN)
+        self.assertEqual(p.on_ltp(KEY, 140.8), [r.order_id])
+        self.assertEqual(p.status(r.order_id).avg_price, 140.8)
+
+    def test_sell_stop_limit_pass_through(self):
+        p = brokers.PaperBroker()
+        r = p.place(bk.OrderRequest(KEY, bk.SELL, 65, bk.SL, price=129, trigger_price=130, ref_price=135))
+        self.assertEqual(p.on_ltp(KEY, 125), [r.order_id])
+        self.assertEqual(p.status(r.order_id).avg_price, 129.0)
 
     def test_limit_buy_fills_at_min(self):
         p = brokers.PaperBroker()

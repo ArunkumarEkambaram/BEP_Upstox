@@ -304,6 +304,8 @@ class PositionManager:
                     st["triggered"] = True
                 if s.filled_qty and s.filled_qty != st.get("fill_qty"):
                     self._fill_update(st, s.avg_price, s.filled_qty, now_text, events, key)
+                    if (s.message or "").startswith("dry run: assumed"):
+                        self._ev(events, key, "log", text=s.message)
                 if s.status in (bk.REJECTED, bk.CANCELLED) and st.get("fill") is None:
                     st["closed"] = f"entry {s.status.lower()}"
                     kind = "cancelled" if s.status == bk.CANCELLED else "failed"

@@ -5,6 +5,9 @@ Orders live in memory:
   MARKET  -> COMPLETE at once at `ref_price` (the LTP when sent; the caller passes it).
   LIMIT   -> OPEN; fills on `on_ltp`: BUY once LTP <= price (at min(price, LTP)), SELL once LTP >= price.
   SL      -> TRIGGER_PENDING; triggers when a BUY sees LTP >= trigger (SELL: LTP <= trigger), then it is a limit.
+             Pass-through (user, 30 Nov): when the read that triggers it is already past the limit and an earlier
+             read was on the other side of the trigger, the price went through the trigger-limit band between two
+             reads (2 s apart), where the exchange would have filled it: filled at the limit price.
   SL-M    -> TRIGGER_PENDING; triggers the same way, then fills at the LTP.
 `on_ltp(instrument_key, ltp)` moves them on; the engine will call it with the 2 s LTP batch (PR 3).
 `exit_by_tag` sells (or buys back) the net filled quantity of that tag's orders at the last LTP.
@@ -46,7 +49,7 @@ class PaperBroker:
              "order_type": req.order_type, "price": base.round_tick(req.price) if req.price else 0.0,
              "trigger_price": base.round_tick(req.trigger_price) if req.trigger_price else 0.0, "tag": req.tag,
              "status": base.OPEN, "filled_qty": 0, "pending_qty": req.quantity, "avg_price": 0.0,
-             "triggered": False}
+             "triggered": False, "seen_before": False, "message": "dry run"}
         ltp = req.ref_price if req.ref_price is not None else self.last_ltp.get(req.instrument_key)
         if req.order_type == base.MARKET:
             if ltp is None:
@@ -103,7 +106,7 @@ class PaperBroker:
             return base.OrderStatus(order_id, base.UNKNOWN, message="dry run: order not found")
         return base.OrderStatus(order_id, o["status"], o["order_type"], o["side"], o["quantity"], o["filled_qty"],
                                 o["pending_qty"], o["avg_price"], o["price"], o["trigger_price"], o["tag"],
-                                "dry run")
+                                o.get("message") or "dry run")
 
     def order_book(self):
         return [self.status(oid) for oid in self.orders]
@@ -145,6 +148,7 @@ class PaperBroker:
             if o["status"] == base.TRIGGER_PENDING:
                 hit = ltp >= o["trigger_price"] if buy else ltp <= o["trigger_price"]
                 if not hit:
+                    o["seen_before"] = True                 # a read on the waiting side of the trigger
                     continue
                 o["triggered"] = True
                 if o["order_type"] == base.SLM:
@@ -152,6 +156,13 @@ class PaperBroker:
                     filled.append(o["order_id"])
                     continue
                 o["status"] = base.OPEN                     # SL: now a limit at its price
+                past = ltp > o["price"] if buy else ltp < o["price"]
+                if past and o["seen_before"]:               # jumped through trigger..limit between two reads
+                    self._fill(o, o["price"])
+                    o["message"] = (f"dry run: assumed filled at the limit {o['price']:.2f} (the price passed "
+                                    f"{o['trigger_price']:.2f}-{o['price']:.2f} between two LTP reads; now {ltp:.2f})")
+                    filled.append(o["order_id"])
+                    continue
             if o["status"] == base.OPEN and o["order_type"] in (base.LIMIT, base.SL):
                 if buy and ltp <= o["price"]:
                     self._fill(o, min(o["price"], ltp))
