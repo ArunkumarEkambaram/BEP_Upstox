@@ -427,9 +427,10 @@ def start(st: Inputs, exp_sel, status, redraw):
 # ---------------------------------------------------------------------------------------------- Strike calculator
 def strike_page():
     st = Inputs()
-    prefs = {"details_open": False}
+    prefs = {"details_open": False, "advanced": False}
     try:
         prefs["details_open"] = bool(app.storage.user.get("bs_details_open", False))
+        prefs["advanced"] = bool(app.storage.user.get("bs_advanced", False))
     except Exception:                                    # no browser storage (e.g. tests): closed
         pass
 
@@ -511,95 +512,232 @@ def strike_page():
                      f"vol {pct(idx_sig, 2)} ({SIGMA_SOURCES[st.sigma_source]}) · r {config.BS_RISK_FREE_PCT:.2f}% · "
                      f"{MODELS[config.BS_MODEL]}, {TIMES[config.BS_TIME].lower()} time")
 
-            # ---- CE / PE side by side (collapsible; closed by default, remembered in this browser)
-            with ui.card().classes("w-full"):
-                details = ui.expansion(f"NIFTY {K} CE / PE details", icon="functions", value=prefs["details_open"]) \
-                    .classes("w-full").props('dense header-class="font-bold"')
-                details.on_value_change(lambda e: save_pref("details_open", e.value))
-            with details:
-                ce, pe = legs["CE"], legs["PE"]
-
-                def both(fn):
-                    return [fn(ce), fn(pe)]
-
-                def g(leg, key):
-                    return leg["g"][key] if leg["g"] else None
-
-                def up(leg, key):
-                    return leg["up"].get(key) if leg["up"] else None
-                rows = [
-                    ["LTP", *both(lambda l: f2(l["ltp"]))],
-                    [f"Fair price ({ms})", *both(lambda l: f2(l["fair"]))],
-                    ["LTP − fair", *both(lambda l: f2(l["ltp"] - l["fair"], True)
-                                         if l["ltp"] is not None and l["fair"] is not None else "--")],
-                    ["Implied vol (from LTP)", *both(lambda l: pct(l["iv"], 2))],
-                    ["Implied vol (Upstox)", *both(lambda l: pct(up(l, "iv"), 2))],
-                    ["Vol used", *both(lambda l: pct(l["sigma"], 2))],
-                    ["d1", *both(lambda l: f"{g(l, 'd1'):+.3f}" if l["g"] else "--")],
-                    ["d2", *both(lambda l: f"{g(l, 'd2'):+.3f}" if l["g"] else "--")],
-                    ["Chance in the money", *both(lambda l: pct(g(l, "prob_itm")))],
-                    ["Break-even at expiry", *both(lambda l: f2(bs.breakeven(K, l["ltp"], "CE" if l is ce else "PE"))
-                                                  if l["ltp"] else "--")],
-                    ["Chance of profit (buyer)", *both(lambda l: pct(bs.chance_of_profit(
-                        Sm, K, l["ltp"], T, r, l["sigma"], "CE" if l is ce else "PE")) if l["ltp"] and l["sigma"]
-                        else "--")],
-                    ["Upstox chance of profit", *both(lambda l: pct(up(l, "pop")))],
-                    [f"Delta ({ms} / Upstox)", *both(lambda l: f"{f2(g(l, 'delta'))} / {f2(up(l, 'delta'))}")],
-                    ["Gamma", *both(lambda l: f"{g(l, 'gamma'):.5f}" if l["g"] else "--")],
-                    [f"Theta ₹/{theta_unit()} ({ms} / Upstox)", *both(lambda l: f"{f2(g(l, 'theta'))} / {f2(up(l, 'theta'))}")],
-                    [f"Vega ₹ per 1% ({ms} / Upstox)", *both(lambda l: f"{f2(g(l, 'vega'))} / {f2(up(l, 'vega'))}")],
-                ]
-                table(["", f"{K} CE", f"{K} PE"], rows)
-                ui.label("Chance in the money = N(d2) for CE, N(−d2) for PE (risk-neutral: the market's odds, "
-                         f"not a forecast). Delta CE = N(d1). Theta per {theta_unit()}. "
-                         + ("Black-76: priced on the forward (its spot equivalent F·e^(−rT)); delta is per point "
-                            "of NIFTY with the forward–spot gap held." if config.BS_MODEL == "b76" else "")) \
-                    .classes("text-xs opacity-60")
-
-            # ---- target move: the strike's value if NIFTY reaches the target, by when
-            if view["target"]:
-                target_card(S, float(view["target"]), K, T, r, legs, st.expiry, basis)
-
-            # ---- your view
-            if view["target"]:
-                Y = float(view["target"])
+            # ---- beginner view: what if NIFTY goes to X? + time decay
+            simple_view(S, K, T, r, legs, view, st.expiry, basis)
+            adv = ui.switch("Show advanced details (Greeks, scenarios, your view)", value=prefs["advanced"])
+            adv.on_value_change(lambda e: (save_pref("advanced", e.value), redraw()))
+            if not prefs["advanced"]:
+                return
+            if True:                                          # advanced (hidden by default)
+                # ---- CE / PE side by side (collapsible; closed by default, remembered in this browser)
                 with ui.card().classes("w-full"):
-                    title(f"Your view: NIFTY ends near {Y:,.0f} ({Y - S:+,.0f} pts)", "insights")
-                    rows = []
-                    for o in (bs.CE, bs.PE):
-                        leg = legs[o]
-                        if not leg["ltp"] or not leg["sigma"]:
-                            rows.append([f"{K} {o}", "--", "--", "--", "--", "--"])
-                            continue
-                        mine = bs.view_stats(Y, S, K, leg["ltp"], T, leg["sigma"], o)
-                        mkt = bs.chance_of_profit(Sm, K, leg["ltp"], T, r, leg["sigma"], o)
-                        rows.append([f"{K} {o}", pct(mkt), pct(mine["prob_profit"]), f2(leg["ltp"]), f2(mine["ev"]),
-                                     f2(mine["edge"], True)])
-                    table(["Option", "Market: chance of profit", "Your view: chance of profit", "Price paid",
-                           "Your expected value at expiry", "Expected gain per unit"], rows)
-                    ui.label("Same uncertainty (vol used), centre moved to your level. Positive gain = cheap for "
-                             "your view (buy); negative = expensive (selling fits better). Only an edge if your "
-                             "view is better than the market's.").classes("text-xs opacity-60")
+                    details = ui.expansion(f"NIFTY {K} CE / PE details", icon="functions", value=prefs["details_open"]) \
+                        .classes("w-full").props('dense header-class="font-bold"')
+                    details.on_value_change(lambda e: save_pref("details_open", e.value))
+                with details:
+                    ce, pe = legs["CE"], legs["PE"]
 
-            # ---- scenarios
-            step = max(config.STRIKE_INTERVAL, round(sd / 2 / config.STRIKE_INTERVAL) * config.STRIKE_INTERVAL)
-            base = market_utils.nearest_strike(S)
-            spots = [base + k * step for k in (3, 2, 1, 0, -1, -2, -3)]
-            times = [T, T * 2 / 3, T / 3, 0.0]
-            heads = ["now"] + [time_text(t) + " left" for t in times[1:3]] + ["at expiry"]
-            with ui.row().classes("w-full gap-4"):
-                for o in (bs.CE, bs.PE):
-                    sig = legs[o]["sigma"]
-                    if not sig:
-                        continue
-                    grid = [[bs.price(sp + basis * t / T, K, t, r, sig, o) for t in times] for sp in spots]
-                    with ui.card().classes("flex-1 min-w-[420px]"):
-                        title(f"{K} {o}: price if NIFTY is at … (vol {pct(sig, 1)} held)", "grid_on")
-                        table(["NIFTY"] + heads,
-                              [[f"{s:,}" + (" ← ATM" if s == base else "")] + [f2(v) for v in vals]
-                               for s, vals in zip(spots, grid)])
+                    def both(fn):
+                        return [fn(ce), fn(pe)]
+
+                    def g(leg, key):
+                        return leg["g"][key] if leg["g"] else None
+
+                    def up(leg, key):
+                        return leg["up"].get(key) if leg["up"] else None
+                    rows = [
+                        ["LTP", *both(lambda l: f2(l["ltp"]))],
+                        [f"Fair price ({ms})", *both(lambda l: f2(l["fair"]))],
+                        ["LTP − fair", *both(lambda l: f2(l["ltp"] - l["fair"], True)
+                                             if l["ltp"] is not None and l["fair"] is not None else "--")],
+                        ["Implied vol (from LTP)", *both(lambda l: pct(l["iv"], 2))],
+                        ["Implied vol (Upstox)", *both(lambda l: pct(up(l, "iv"), 2))],
+                        ["Vol used", *both(lambda l: pct(l["sigma"], 2))],
+                        ["d1", *both(lambda l: f"{g(l, 'd1'):+.3f}" if l["g"] else "--")],
+                        ["d2", *both(lambda l: f"{g(l, 'd2'):+.3f}" if l["g"] else "--")],
+                        ["Chance in the money", *both(lambda l: pct(g(l, "prob_itm")))],
+                        ["Break-even at expiry", *both(lambda l: f2(bs.breakeven(K, l["ltp"], "CE" if l is ce else "PE"))
+                                                      if l["ltp"] else "--")],
+                        ["Chance of profit (buyer)", *both(lambda l: pct(bs.chance_of_profit(
+                            Sm, K, l["ltp"], T, r, l["sigma"], "CE" if l is ce else "PE")) if l["ltp"] and l["sigma"]
+                            else "--")],
+                        ["Upstox chance of profit", *both(lambda l: pct(up(l, "pop")))],
+                        [f"Delta ({ms} / Upstox)", *both(lambda l: f"{f2(g(l, 'delta'))} / {f2(up(l, 'delta'))}")],
+                        ["Gamma", *both(lambda l: f"{g(l, 'gamma'):.5f}" if l["g"] else "--")],
+                        [f"Theta ₹/{theta_unit()} ({ms} / Upstox)", *both(lambda l: f"{f2(g(l, 'theta'))} / {f2(up(l, 'theta'))}")],
+                        [f"Vega ₹ per 1% ({ms} / Upstox)", *both(lambda l: f"{f2(g(l, 'vega'))} / {f2(up(l, 'vega'))}")],
+                    ]
+                    table(["", f"{K} CE", f"{K} PE"], rows)
+                    ui.label("Chance in the money = N(d2) for CE, N(−d2) for PE (risk-neutral: the market's odds, "
+                             f"not a forecast). Delta CE = N(d1). Theta per {theta_unit()}. "
+                             + ("Black-76: priced on the forward (its spot equivalent F·e^(−rT)); delta is per point "
+                                "of NIFTY with the forward–spot gap held." if config.BS_MODEL == "b76" else "")) \
+                        .classes("text-xs opacity-60")
+
+                # ---- target move: the strike's value if NIFTY reaches the target, by when
+                if view["target"]:
+                    target_card(S, float(view["target"]), K, T, r, legs, st.expiry, basis)
+
+                # ---- your view
+                if view["target"]:
+                    Y = float(view["target"])
+                    with ui.card().classes("w-full"):
+                        title(f"Your view: NIFTY ends near {Y:,.0f} ({Y - S:+,.0f} pts)", "insights")
+                        rows = []
+                        for o in (bs.CE, bs.PE):
+                            leg = legs[o]
+                            if not leg["ltp"] or not leg["sigma"]:
+                                rows.append([f"{K} {o}", "--", "--", "--", "--", "--"])
+                                continue
+                            mine = bs.view_stats(Y, S, K, leg["ltp"], T, leg["sigma"], o)
+                            mkt = bs.chance_of_profit(Sm, K, leg["ltp"], T, r, leg["sigma"], o)
+                            rows.append([f"{K} {o}", pct(mkt), pct(mine["prob_profit"]), f2(leg["ltp"]), f2(mine["ev"]),
+                                         f2(mine["edge"], True)])
+                        table(["Option", "Market: chance of profit", "Your view: chance of profit", "Price paid",
+                               "Your expected value at expiry", "Expected gain per unit"], rows)
+                        ui.label("Same uncertainty (vol used), centre moved to your level. Positive gain = cheap for "
+                                 "your view (buy); negative = expensive (selling fits better). Only an edge if your "
+                                 "view is better than the market's.").classes("text-xs opacity-60")
+
+                # ---- scenarios
+                step = max(config.STRIKE_INTERVAL, round(sd / 2 / config.STRIKE_INTERVAL) * config.STRIKE_INTERVAL)
+                base = market_utils.nearest_strike(S)
+                spots = [base + k * step for k in (3, 2, 1, 0, -1, -2, -3)]
+                times = [T, T * 2 / 3, T / 3, 0.0]
+                heads = ["now"] + [time_text(t) + " left" for t in times[1:3]] + ["at expiry"]
+                with ui.row().classes("w-full gap-4"):
+                    for o in (bs.CE, bs.PE):
+                        sig = legs[o]["sigma"]
+                        if not sig:
+                            continue
+                        grid = [[bs.price(sp + basis * t / T, K, t, r, sig, o) for t in times] for sp in spots]
+                        with ui.card().classes("flex-1 min-w-[420px]"):
+                            title(f"{K} {o}: price if NIFTY is at … (vol {pct(sig, 1)} held)", "grid_on")
+                            table(["NIFTY"] + heads,
+                                  [[f"{s:,}" + (" ← ATM" if s == base else "")] + [f2(v) for v in vals]
+                                   for s, vals in zip(spots, grid)])
 
     start(st, exp_sel, status, redraw)
+
+
+def _years_between(now, when, T):
+    """Time from now to `when` in the page's time (calendar or trading), never more than T."""
+    if config.BS_TIME == "trade":
+        y = bs.trading_minutes(now, when, trading_day) / (bs.TRADING_DAYS * bs.SESSION_MINUTES)
+    else:
+        y = (when - now).total_seconds() / bs.YEAR_SECONDS
+    return max(0.0, min(y, T))
+
+
+def _by_time(now, years):
+    """The moment `years` (page time) after now, pulled back into market hours."""
+    t = bs.add_trading_years(now, years, trading_day) if config.BS_TIME == "trade" \
+        else now + timedelta(seconds=years * bs.YEAR_SECONDS)
+    return bs.last_market_time(t, trading_day)
+
+
+def _when_text(label, when, now):
+    clock = when.strftime("%H:%M") if when.date() == now.date() else when.strftime("%a %d %b %H:%M")
+    nice = {"At once": "Right now", "At the open": "At the next open", "Today's close": "At today's close",
+            "At expiry": "At expiry"}.get(label)
+    if nice:
+        return f"{nice} ({clock})"
+    if label.startswith(("In ", "Open + ")):
+        return label.replace("Open + ", "Open + ") + f" ({clock})"
+    return label.replace(" close", f" close ({clock})") if "close" in label else f"{label} ({clock})"
+
+
+def _money(v):
+    return f"{'+' if v >= 0 else '−'}₹{abs(v):,.0f}"
+
+
+def simple_view(S, K, T, r, legs, view, expiry, basis):
+    """Beginner view: 'What if NIFTY goes to X?' (price and profit / loss per lot by when it gets there) and
+    'Time decay' (what the option loses if NIFTY does not move). Each option is priced from its own LTP (its
+    implied volatility), so 'Right now' starts from today's real price."""
+    now = now_ist().replace(tzinfo=None)
+    lot = int(config.INDEXES.get("NIFTY", {}).get("lot_size", 1) or 1)
+    sig = {o: legs[o]["iv"] or legs[o]["sigma"] for o in (bs.CE, bs.PE)}
+    base = {o: legs[o]["ltp"] if legs[o]["ltp"] else (bs.price(S + basis, K, T, r, sig[o], o) if sig[o] else None)
+            for o in (bs.CE, bs.PE)}
+    if not all(sig.values()):
+        ui.label("Waiting for the CE / PE prices (connect on Setup, or type the LTPs above).").classes("opacity-70")
+        return
+    unit = "trading day" if config.BS_TIME == "trade" else "day"
+    points = bs.timeline_points(now, expiry, trading_day)
+
+    def cell(price, o):
+        pl = (price - base[o]) * lot
+        colour = "text-green-5" if pl > 0.5 else "text-red-5" if pl < -0.5 else "opacity-70"
+        with ui.column().classes("gap-0 items-end"):
+            ui.label(f"₹{price:,.2f}").classes("font-bold")
+            ui.label(f"{_money(pl)} per lot").classes(f"text-xs {colour}")
+
+    def table_rows(target):
+        cols = ["When NIFTY gets there", f"{K} CE", f"{K} PE"]
+        with ui.grid(columns=3).classes("w-full max-w-3xl gap-x-8 gap-y-1 items-center"):
+            for c in cols:
+                ui.label(c).classes("text-xs opacity-60 font-bold" + ("" if c == cols[0] else " text-right"))
+            for label, when in points:
+                dt = _years_between(now, when, T)
+                ui.label(_when_text(label, when, now)).classes("text-sm")
+                for o in (bs.CE, bs.PE):
+                    cell(bs.target_row(S, target, K, T, dt, r, sig[o], o, basis)["price"], o)
+
+    # ---- 1. What if NIFTY goes to ...?
+    Y = float(view["target"]) if view["target"] else None
+    with ui.card().classes("w-full"):
+        if not Y:
+            title("What if NIFTY goes to …?", "help_outline")
+            ui.label("Type a Target NIFTY above (the level you think NIFTY is heading to). This card then shows what "
+                     f"the {K} CE and PE would be worth if NIFTY gets there now, in 30 minutes, later today, on later "
+                     "days or at expiry - and your profit or loss per lot.").classes("text-sm opacity-80")
+        else:
+            move = Y - S
+            up = move >= 0
+            title(f"What if NIFTY goes to {Y:,.0f}?  ({move:+,.0f} points from {S:,.0f})", "flag")
+            ui.label(("NIFTY going UP helps the CE and hurts the PE." if up else
+                      "NIFTY going DOWN helps the PE and hurts the CE")
+                     + f" Profit / loss is per lot ({lot} units), compared with buying now at the LTP "
+                     f"(CE ₹{base['CE']:,.2f}, PE ₹{base['PE']:,.2f}).").classes("text-sm opacity-80")
+            table_rows(Y)
+            win = bs.CE if up else bs.PE
+            w = bs.must_reach_within(S + 0.0, Y, K, T, r, sig[win], win, basis)
+            if w is None:
+                txt, cls = (f"✗ The {K} {win} would LOSE money even if NIFTY reached {Y:,.0f} right now "
+                            f"(the move is too small for its price)."), "text-red-5"
+            elif w >= T:
+                txt, cls = f"✓ The {K} {win} is still in profit even if NIFTY reaches {Y:,.0f} only at expiry.", \
+                    "text-green-5"
+            else:
+                by = _by_time(now, w)
+                if by < bs.next_open(now, trading_day):
+                    txt, cls = (f"⏱ Time decay before the next open already eats the gain: the {K} {win} makes "
+                                f"money only if NIFTY OPENS at or beyond {Y:,.0f}."), "text-amber-5"
+                else:
+                    txt, cls = (f"⏱ The {K} {win} makes money only if NIFTY reaches {Y:,.0f} before "
+                                f"{by.strftime('%a %d %b %H:%M')}. After that, time decay eats more than the move "
+                                f"gives."), "text-amber-5"
+            ui.label(txt).classes(f"text-md font-bold {cls}")
+
+    # ---- 2. Time decay: if NIFTY does not move
+    with ui.card().classes("w-full"):
+        title(f"Time decay: what the options lose if NIFTY stays at {S:,.0f}", "hourglass_bottom")
+        with ui.grid(columns=3).classes("w-full max-w-3xl gap-x-8 gap-y-1 items-center"):
+            for c in ("If NIFTY doesn't move …", f"{K} CE", f"{K} PE"):
+                ui.label(c).classes("text-xs opacity-60 font-bold" + ("" if c.startswith("If") else " text-right"))
+            for label, when in points:
+                if label.startswith(("In ", "Open + ")):
+                    continue                               # keep it short: now, closes, expiry
+                dt = _years_between(now, when, T)
+                ui.label(_when_text(label, when, now)).classes("text-sm")
+                for o in (bs.CE, bs.PE):
+                    cell(bs.target_row(S, S, K, T, dt, r, sig[o], o, basis)["price"], o)
+        for o in (bs.CE, bs.PE):
+            g = bs.greeks(S + basis, K, T, r, sig[o], o, st_year_days())
+            ui.label(f"{K} {o}: each 1-point NIFTY move changes it by about ₹{abs(g['delta']):.2f} "
+                     f"(₹{abs(g['delta']) * lot:,.0f} per lot, {'up' if o == bs.CE else 'down'} with NIFTY "
+                     f"{'up' if o == bs.CE else 'down'}) · time decay about ₹{abs(g['theta']):,.2f} per {unit} "
+                     f"(₹{abs(g['theta']) * lot:,.0f} per lot)").classes("text-sm")
+        ui.label("Why the price falls while you wait: part of an option's price is 'time value' - the chance NIFTY "
+                 "still moves before expiry. Every minute that passes, that chance shrinks, so the option loses "
+                 "value even if NIFTY stands still. It speeds up near expiry. Priced from each option's own LTP; "
+                 "real prices also move with the market's mood (volatility), so treat these as estimates.") \
+            .classes("text-xs opacity-60")
+
+
+def st_year_days():
+    return bs.TRADING_DAYS if config.BS_TIME == "trade" else 365
 
 
 def target_card(S, Y, K, T, r, legs, expiry, basis=0.0):
