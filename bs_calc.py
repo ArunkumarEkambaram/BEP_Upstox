@@ -40,6 +40,9 @@ def years_to_expiry(now: datetime, expiry_date, close: dtime = EXPIRY_TIME) -> f
 
 
 def d1_d2(S: float, K: float, T: float, r: float, sigma: float):
+    if S <= 0 or K <= 0 or T <= 0 or sigma <= 0:
+        raise ValueError(f"Black-Scholes needs spot, strike, time and volatility above 0 (S={S}, K={K}, T={T}, "
+                         f"sigma={sigma})")
     v = sigma * sqrt(T)
     d1 = (log(S / K) + (r + sigma * sigma / 2.0) * T) / v
     return d1, d1 - v
