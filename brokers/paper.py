@@ -77,7 +77,8 @@ class PaperBroker:
         if trigger_price is not None:
             o["trigger_price"] = base.round_tick(trigger_price)
         if quantity:
-            o["quantity"] = o["pending_qty"] = int(quantity)
+            o["quantity"] = int(quantity)
+            o["pending_qty"] = max(0, int(quantity) - int(o.get("filled_qty") or 0))
         if o["order_type"] in (base.MARKET, base.LIMIT):
             o["status"] = base.OPEN
         elif not o["triggered"]:
