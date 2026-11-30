@@ -286,3 +286,10 @@ class TestBlack76AndTradingTime(unittest.TestCase):
         self.assertAlmostEqual(tr["price"], bs.price(25740, self.K, self.T, self.r, self.sig), 8)
         end = bs.target_row(self.S, 25700, self.K, self.T, self.T, self.r, self.sig, bs.CE, b)
         self.assertAlmostEqual(end["price"], 100.0)                                             # intrinsic, no basis
+
+
+class TestBadInputs(unittest.TestCase):
+    def test_zero_strike_or_spot_raise_value_error(self):
+        for args in ((25600, 0, 0.01, 0.06, 0.16), (0, 25600, 0.01, 0.06, 0.16), (25600, 25600, 0.01, 0.06, 0)):
+            with self.assertRaises(ValueError):
+                bs.d1_d2(*args)

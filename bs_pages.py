@@ -94,6 +94,16 @@ def table(columns, rows):
         .classes("w-full mono")
 
 
+def safe_draw(draw, box):
+    """Draws a page body; a bad input (e.g. a half-typed number) shows a message instead of breaking the page."""
+    try:
+        draw(box)
+    except (ValueError, ZeroDivisionError, OverflowError) as ex:
+        box.clear()
+        with box:
+            ui.label(f"Cannot calculate with these inputs: {ex}").classes("text-orange-6")
+
+
 # ---------------------------------------------------------------------------------------------- shared state
 class Inputs:
     """The page's inputs + the last Upstox snapshot; `resolve()` gives the numbers the math uses."""
@@ -438,7 +448,7 @@ def strike_page():
     def redraw():
         status.set_text(st.msg)
         if body is not None:
-            draw(body)
+            safe_draw(draw, body)
 
     exp_sel, status = common_controls(st, redraw)
     with ui.row().classes("w-full items-end gap-3"):
@@ -466,6 +476,10 @@ def strike_page():
             Sm, yd, ms = st.S_model(), st.year_days(), MODEL_SHORT[config.BS_MODEL]
             basis = Sm - S                                # Black-76: forward's spot equivalent - spot (else 0)
             K = int(view["strike"]) if view["strike"] else market_utils.nearest_strike(S)
+            if not S * 0.5 <= K <= S * 1.5:                # a half-typed / wrong strike (e.g. 0, 25, 2565)
+                ui.label(f"Strike {view['strike']:g} is too far from NIFTY {S:,.0f}: type a full strike such as "
+                         f"{market_utils.nearest_strike(S)} (empty = ATM).").classes("text-orange-6")
+                return
             row = st.row(K) or {"CE": {}, "PE": {}}
             ltp = {"CE": view["ce"] or row["CE"].get("ltp"), "PE": view["pe"] or row["PE"].get("ltp")}
             legs = {}
@@ -717,7 +731,7 @@ def chain_page():
     def redraw():
         status.set_text(st.msg)
         if body is not None:
-            draw(body)
+            safe_draw(draw, body)
 
     exp_sel, status = common_controls(st, redraw)
     ui.number("Strikes each side of ATM", value=opts["n"], min=1, max=20, step=1, format="%d",
