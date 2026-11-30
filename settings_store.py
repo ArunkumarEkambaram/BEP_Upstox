@@ -7,6 +7,8 @@ risk-free rate ("bs_rate", %), model ("bs_model") and time ("bs_time").
 The Upstox token is saved separately in upstox_token.json with today's date and is only reused on that same
 date (Upstox tokens expire daily). Deliberately NOT saved: the order mode (the app always starts in Dry run),
 Pause alerts and Pause algo trade. settings.json and upstox_token.json are in .gitignore.
+The uploaded BEP CSV is kept as bep_upload_<index>.csv + bep_upload.json (date, file name, time) and reloaded at a
+restart on the same day only (git-ignored too).
 Broker orders (PR 2): Market protection and Algo name are saved in settings.json ("broker"); the broker mode is not
 (the app starts in Dry run). The 30-day Upstox sandbox token is kept in sandbox_token.json (also git-ignored).
 """
@@ -98,6 +100,43 @@ def load_token(day: str):
     except (OSError, ValueError):
         return None
     return data.get("token") if data.get("date") == day and data.get("token") else None
+
+
+BEP_UPLOAD_INFO = os.path.join(os.path.dirname(os.path.abspath(__file__)), "bep_upload.json")
+
+
+def _bep_upload_path(index: str) -> str:
+    return os.path.join(os.path.dirname(os.path.abspath(__file__)), f"bep_upload_{index}.csv")
+
+
+def save_bep_upload(index: str, data: bytes, filename: str, day: str, time_text: str):
+    """Keeps the uploaded BEP CSV (bytes as uploaded) with its date, so a restart the same day reloads it."""
+    try:
+        with open(_bep_upload_path(index), "wb") as f:
+            f.write(data)
+        try:
+            with open(BEP_UPLOAD_INFO, encoding="utf-8") as f:
+                info = json.load(f)
+        except (OSError, ValueError):
+            info = {}
+        info[index] = {"date": day, "filename": filename, "time": time_text}
+        with open(BEP_UPLOAD_INFO, "w", encoding="utf-8") as f:
+            json.dump(info, f)
+    except OSError:
+        pass
+
+
+def load_bep_upload(index: str, day: str):
+    """(bytes, filename, time 'HH:MM') of the BEP CSV uploaded on `day`, or None (none / another date / unreadable)."""
+    try:
+        with open(BEP_UPLOAD_INFO, encoding="utf-8") as f:
+            meta = (json.load(f) or {}).get(index) or {}
+        if meta.get("date") != day:
+            return None
+        with open(_bep_upload_path(index), "rb") as f:
+            return f.read(), meta.get("filename", ""), meta.get("time", "")
+    except (OSError, ValueError, AttributeError):
+        return None
 
 
 def save_sandbox_token(token: str, day: str):
