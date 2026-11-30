@@ -860,10 +860,13 @@ class CommonWatch:
             elif r["status"] == "failed":
                 text += (f" \u2192 failed: opponent {oname} closed {r['fail_close']:.2f}{oline}, "
                          f"{CommonWatch.candle_span(r, r['fail_time'])}")
-            elif r["status"] == "exited":
+            elif r["status"] == "exited" and r.get("opp_close") is not None:
                 text += (f" \u2192 opponent SL: {oname} closed {r['opp_close']:.2f}{oline}, "
                          f"{CommonWatch.candle_span(r, r['fail_time'])}"
                          + (f"; square-off {r['squareoff']}" if r.get("squareoff") else ""))
+            elif r["status"] == "exited":         # the order exited by its own SL / Target / trail / 15:15 / manual
+                text += " \u2192 order exited (see the chip / Order Details)" \
+                    + (f"; square-off {r['squareoff']}" if r.get("squareoff") else "")
             return text
 
         if r.get("source") == "manual":
