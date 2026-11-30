@@ -1992,7 +1992,7 @@ class Engine:
         st = self._bk(o)
         if st:                                           # broker position: replaces its trail (moves the exchange SL)
             on = bool(trail and trail.get("on"))
-            st["plan"]["trail"] = {"trigger": float(trail["trigger"]), "gap": float(trail["gap"]),
+            st.setdefault("plan", {})["trail"] = {"trigger": float(trail["trigger"]), "gap": float(trail["gap"]),
                                    "step": float(trail.get("point") or 1)} if on else None
             self.log(f"{o['index']} {o['strike']}{o['opt']} #{o['id']}: trailing SL " + (
                 f"set (trigger {trail['trigger']:g}, gap {trail['gap']:g}, point {trail.get('point', 1):g}); it "
