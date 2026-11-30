@@ -11,7 +11,7 @@ every open tab shows once.
 import csv
 import json
 import os
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from nicegui import background_tasks, run
 
@@ -71,6 +71,7 @@ class Engine:
         self._gift_busy = False
         self.option_ltp = {}                                 # (index, strike, opt) -> live LTP for Order Management cards
         self._opt_ltp_busy = False
+        self._fast_busy = False                              # check_candle_rules_fast running
         self.log_lines = []
         self.events = []                                     # (seq, {"msg", "type", "title"})
         self.event_seq = 0
@@ -1043,6 +1044,7 @@ class Engine:
             await self.check_pending_entries()
             await self.check_limits()
             await self.check_app_trails()
+            await self.check_candle_rules_fast()             # CANDLE SL / Target right after the candle close
             await self.broker_tick()
 
     async def place_watch_order(self, name, row_id, fill_ltp=None, entry_note="", entry=None):
@@ -1349,19 +1351,93 @@ class Engine:
             for r in new_exits:
                 self.log(f"DRY RUN {r['index']} {r['opt']} {r['strike']}: simulated exit {r['exit_reason']} at "
                          f"{r['exit_time']}, price {r['exit']} -> {r['points']} points, P&L {r['pnl']}")
-            for r, (price, at, reason) in custom_exits:
-                ok = self._request_exit(r, reason)
-                r["c_done"] = f"{at} {reason} " + ("EXIT REQUESTED" if ok else "NOT MANAGED")
-                r["detail"] = f"{r.get('detail', '')} | {reason} {at} ({price}): " + (
-                    "exit requested" if ok else "not managed in this mode").strip(" |")
-                self.log(f"{r['index']} {r['strike']}{r['opt']}: {reason} at {at} ({price}) - "
-                         + ("exit requested." if ok else "order placed in another mode: not managed now."))
-                self.notify(f"{r['index']} {r['strike']}{r['opt']}: {reason} at {at} - "
-                            + ("exiting" if ok else "NOT managed (other mode)"),
-                            "warning" if ok else "negative", f"{r['index']} exit {r['strike']}{r['opt']}")
+            for r, hit in custom_exits:
+                if not r.get("c_done"):                   # the fast check may have done it meanwhile
+                    self._apply_custom_exit(r, hit)
             if new_exits or custom_exits:
                 self._rewrite_orders_file()
             self.bump("orders")
+
+    def _apply_custom_exit(self, r, hit, how=""):
+        """An app CANDLE (or other custom) rule hit on an order: ask its position to exit, once (c_done)."""
+        price, at, reason = hit
+        ok = self._request_exit(r, reason)
+        r["c_done"] = f"{at} {reason} " + ("EXIT REQUESTED" if ok else "NOT MANAGED")
+        r["detail"] = f"{r.get('detail', '')} | {reason} {at} ({price}){how}: " + (
+            "exit requested" if ok else "not managed in this mode").strip(" |")
+        self.log(f"{r['index']} {r['strike']}{r['opt']}: {reason} at {at} ({price}){how} - "
+                 + ("exit requested." if ok else "order placed in another mode: not managed now."))
+        self.notify(f"{r['index']} {r['strike']}{r['opt']}: {reason} at {at} - "
+                    + ("exiting" if ok else "NOT managed (other mode)"),
+                    "warning" if ok else "negative", f"{r['index']} exit {r['strike']}{r['opt']}")
+
+    FAST_CANDLE_FROM = 3          # s after a candle boundary before the first look (Upstox finishes the minute)
+    FAST_CANDLE_UNTIL = 90        # s after the boundary: give up (the normal tracking still checks)
+
+    async def check_candle_rules_fast(self):
+        """Every 2 s (option tick): open broker positions with a CANDLE SL / Target are checked right after each
+        of their candle closes, on their own (not after the board scan): from FAST_CANDLE_FROM s after the
+        boundary, the option's 1-min Upstox candles are read until the closing minute is there, then the same
+        rule check as the normal tracking (exit_rules.evaluate). One look per order and candle once it is found."""
+        if self._fast_busy or not self.connected:
+            return
+        now = _now()
+        session0 = now.replace(hour=exit_rules.SESSION_START.hour, minute=exit_rules.SESSION_START.minute,
+                               second=0, microsecond=0)
+        due = []
+        for o in self.order_log:
+            st = self._bk(o)
+            if not st or not positions.is_open(st) or st.get("exit_req") or o.get("c_done") \
+                    or self.squared_off(o) or st.get("mode") != config.BROKER_MODE:
+                continue
+            rules = [x for x in trade_tracker.custom_rules(o) if x.get("type") == "CANDLE"]
+            mins = int((now - session0).total_seconds() // 60)
+            for tf in sorted({int(x.get("tf") or 5) for x in rules}):
+                if mins < tf:
+                    continue
+                b = session0 + timedelta(minutes=(mins // tf) * tf)
+                age = (now - b).total_seconds()
+                if self.FAST_CANDLE_FROM <= age <= self.FAST_CANDLE_UNTIL and \
+                        o.setdefault("_fast", {}).get(tf) != b.isoformat():
+                    due.append((o, st, rules, tf, b))
+        if not due:
+            return
+        self._fast_busy = True
+        try:
+            expiries = {n: self.monitors[n].expiry for n in self.monitors}
+            for o, st, rules, tf, b in due:
+                if o.get("c_done") or st.get("exit_req"):
+                    continue
+                ik = await run.io_bound(trade_tracker._instrument_key, self.client, o, expiries)
+                if not ik:
+                    continue
+                candles, _err = await run.io_bound(self.client.fetch_intraday_candles, ik, 1)
+                if not self._has_candle(candles, b - timedelta(minutes=1)):   # the minute closing this bucket
+                    continue                               # not published yet: look again on the next tick
+                o["_fast"][tf] = b.isoformat()
+                hit = exit_rules.evaluate(st.get("fill"), (st.get("fill_time") or o.get("time", ""))[:8],
+                                          candles, rules, _now(), eod=False)
+                if hit and not o.get("c_done") and not st.get("exit_req"):
+                    lag = (_now() - b).total_seconds()
+                    self._apply_custom_exit(o, hit, how=f" [{lag:.0f} s after the close]")
+                    self._rewrite_orders_file()
+                    self.bump("orders", "watch")
+        except Exception as ex:
+            self.log(f"Fast candle-rule check error: {ex}")
+        finally:
+            self._fast_busy = False
+
+    @staticmethod
+    def _has_candle(candles, start) -> bool:
+        for c in candles or []:
+            try:
+                t = datetime.fromisoformat(c[0])
+            except (TypeError, ValueError, IndexError):
+                continue
+            t = t.astimezone(market_utils.IST) if t.tzinfo else market_utils.IST.localize(t)
+            if t == start:
+                return True
+        return False
 
     # ------------------------------------------------------------------ broker orders: entry + position (PR 3)
     def _bk(self, o):
