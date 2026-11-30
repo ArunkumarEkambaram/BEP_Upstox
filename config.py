@@ -80,7 +80,9 @@ BS_FORWARD_STRIKES = 3           # strikes nearest the spot averaged for the imp
 # Market hours (IST).
 MARKET_OPEN = "09:15"
 MARKET_CLOSE = "15:40"
-MARKET_HOLIDAYS = []         # "YYYY-MM-DD" NSE trading holidays (also used by Black-Scholes Trading time)
+MARKET_HOLIDAYS = [           # "YYYY-MM-DD" NSE trading holidays (also used by Black-Scholes Trading time).
+    "2026-12-25",               # Christmas. Add 2027 from the official NSE circular (not yet published, 30 Nov 2026).
+]
 
 # Alert pause switch. While True, BEP Support rows are still found and tabled, but NO toast or 
 # browser notification is sent.
