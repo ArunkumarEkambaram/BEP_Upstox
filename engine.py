@@ -316,6 +316,7 @@ class Engine:
 
     async def auto_connect(self):
         """At start: reconnect with today's saved token, if there is one."""
+        self.restore_bep()                                # today's BEP CSV first: the first scan uses it
         token = settings_store.load_token(_now().strftime("%Y-%m-%d"))
         if not token:
             self.log("No saved Upstox token for today - enter it on the Setup page.")
@@ -329,11 +330,37 @@ class Engine:
         settings_store.forget_token()
         self.log("Saved Upstox token deleted from this computer.")
 
+    def restore_bep(self):
+        """At start: reload today's uploaded BEP CSV (saved at upload), so a restart does not fall back to
+        calculated BEPs and the ATM window only. A file from another day is ignored."""
+        day = _now().strftime("%Y-%m-%d")
+        for name in self.monitors:
+            saved = settings_store.load_bep_upload(name, day)
+            if not saved:
+                continue
+            data, fname, at = saved
+            ok, msg, _warns = bep.load_csv(data, fname, name)
+            if not ok:
+                self.log(f"{name} saved BEP CSV {fname} could not be restored: {msg}")
+                continue
+            try:                                          # keep the original upload time on Setup
+                hh, mm = (int(x) for x in at.split(":"))
+                bep._info_store(name)["loaded_at"] = _now().replace(hour=hh, minute=mm, second=0, microsecond=0)
+            except (ValueError, AttributeError):
+                pass
+            self.bep_upload_text[name] = f"✅ {msg} (restored after restart)"
+            self.log(f"{name} BEP CSV restored at start: {fname} ({bep._info_store(name)['count']} strikes, "
+                     f"uploaded {at}).")
+            self.monitors[name].reset_backfill()
+            self.bump("board", "cards", "bep")
+
     def upload_bep(self, name, data: bytes, fname: str):
         ok, msg, _warns = bep.load_csv(data, fname, name)
         self.bep_upload_text[name] = ("✅ " if ok else "❌ ") + msg
         self.log(f"{name} BEP upload ({fname}): {msg}")
         if ok:
+            now = _now()
+            settings_store.save_bep_upload(name, data, fname, now.strftime("%Y-%m-%d"), now.strftime("%H:%M"))
             self.monitors[name].reset_backfill()
             self.log(f"{name} board reset; re-checking all candles since 09:15.")
             self.bump("board", "cards")

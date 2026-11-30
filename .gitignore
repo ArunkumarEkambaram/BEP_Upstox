@@ -10,3 +10,5 @@ auth.json.tmp
 .storage_secret
 .nicegui/
 .venv/
+bep_upload.json
+bep_upload_*.csv
