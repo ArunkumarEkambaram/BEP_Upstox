@@ -1237,11 +1237,15 @@ class Engine:
                 self.log(f"{name} \u2b50 {e['strike']}{e['opt']} at {e['time']} not added to Order Management "
                          f"(BEP cross Pair card on the same option, same candle).")
                 continue
-            row = cw.add_star(e)
-            if row:
+            row, how = cw.upsert_star(e)
+            nth = notifier.nth_text(e.get("nth"))
+            what = f"{name} ⭐ {e['strike']}{e['opt']} at {e['time']}" + (f" ({nth})" if nth else "")
+            if how == "ordered":
+                self.log(f"{what}: not added to Order Management (its ⭐ card was already ordered).")
+            elif row:
                 added = True
-                self.log(f"{name} ⭐ {e['strike']}{e['opt']} at {e['time']} added to Order Management "
-                         f"(BEP {e['bep']:.2f}, close {e['close']:.2f}) - Place order is ready.")
+                self.log(f"{what} {'replaced the waiting ⭐ card' if how == 'replaced' else 'added to Order Management'}"
+                         f" (BEP {e['bep']:.2f}, close {e['close']:.2f}) - Place order is ready.")
         return added
 
     # ------------------------------------------------------------------ background loops

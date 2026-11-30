@@ -95,6 +95,38 @@ class CommonWatch:
             self.load(now)
 
     # ------------------------------------------------------------------ rows
+    @staticmethod
+    def star_ordered(r) -> bool:
+        """A star card that was placed (order sent / dry run / sending) or armed with an entry price (PENDING)."""
+        return bool(r.get("order_id") not in (None, "")) or r.get("order_status") in ("SENT", "DRY RUN", "sending",
+                                                                                         "PENDING")
+
+    def upsert_star(self, ev: dict, now=None):
+        """A support on a strike: (row, "added") for a new star card; (row, "replaced") when that strike + CE/PE
+        already has a star card that was never ordered (it now shows the new support: time, BEP, close; its own
+        Target / SL / Trail / lots stay); (None, "ordered") when that card was ordered (left alone, user 30 Nov);
+        (None, "same") for the same support again."""
+        now = now or datetime.now(IST)
+        self._roll_day(now)
+        strike, opt = int(ev["strike"]), ev["opt"]
+        same = [r for r in self.rows if r.get("source") == "star" and r["strike"] == strike and r["opt"] == opt]
+        if any(r["trig_time"] == ev["time"] for r in same):
+            return None, "same"
+        if any(self.star_ordered(r) for r in same):
+            return None, "ordered"
+        if same:
+            r = same[-1]
+            if len(same) > 1:                              # keep one card per strike
+                drop = {x["id"] for x in same[:-1]}
+                self.rows = [x for x in self.rows if x["id"] not in drop]
+            r.update(price=round(float(ev["bep"]), 2), status="triggered", last_close=float(ev["close"]),
+                     last_time=ev["time"], trig_time=ev["time"], trig_close=float(ev["close"]), fail_time="",
+                     fail_close=None, order_status="", order_id=None, added_at=now.isoformat())
+            r.pop("pending", None)
+            self.save()
+            return r, "replaced"
+        return self.add_star(ev, now), "added"
+
     def add_star(self, ev: dict, now=None):
         """Adds a \u2b50 row from a live BEP Support first-support event. Returns the row, or None if already there."""
         now = now or datetime.now(IST)
