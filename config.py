@@ -76,6 +76,12 @@ BS_MODEL = "bs"
 BS_TIME = "cal"
 BS_TRADING_DAYS = 252
 BS_FORWARD_STRIKES = 3           # strikes nearest the spot averaged for the implied forward
+# "Check before you trust these numbers" box on the Black-Scholes pages (user, 30 Nov): an option LTP more than
+# BS_STALE_INTRINSIC rupees below its intrinsic value, a Black-76 forward more than BS_STALE_FWD_PTS from NIFTY, or
+# Upstox data older than BS_STALE_DATA_SEC in market hours (plus: market closed).
+BS_STALE_INTRINSIC = 2.0
+BS_STALE_FWD_PTS = 30
+BS_STALE_DATA_SEC = 60
 
 # Market hours (IST).
 MARKET_OPEN = "09:15"
