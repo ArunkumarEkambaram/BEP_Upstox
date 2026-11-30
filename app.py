@@ -1327,9 +1327,16 @@ def card_trail_box(name, r, locked):
             return
         if order:                                     # app trail if set, else what was actually sent
             prm = trade_tracker._params(order)
-            t = engine.app_trail(order)
+            st_o = engine._bk(order)                  # broker position: the trail lives in its plan (moves the SL)
+            t = engine.order_trail(order) if st_o else engine.app_trail(order)
             editable = engine.order_rule_editable(order)
-            if t:
+            if t and st_o:
+                v = ui.label(f"{t['trigger']:g} / {t['gap']:g}").classes("text-lg font-bold")
+                lvl = positions.trail_level(t, st_o.get("fill"), st_o.get("high"))
+                ui.label("moves the exchange SL" + (f" \u00b7 SL {lvl:g}" if lvl is not None else
+                                                    f" \u00b7 step {t.get('step', 1):g}")
+                         + (" \u00b7 click to change" if editable else "")).classes("text-xs text-amber-5")
+            elif t:
                 v = ui.label(f"{t['trigger']:g} / {t['gap']:g}").classes("text-lg font-bold")
                 lvl = engine.trail_level(t, trade_tracker._f(order.get("entry")))
                 ui.label("app-watched" + (f" \u00b7 SL {lvl:g}" if lvl is not None else f" \u00b7 step {t['step']:g}")
@@ -1341,7 +1348,7 @@ def card_trail_box(name, r, locked):
                 v = ui.label("OFF").classes("text-lg font-bold opacity-70")
                 ui.label("as sent" + (" \u00b7 click to add" if editable else "")).classes("text-xs opacity-60")
             if editable:
-                cur = {"on": True, "type": "LTP", "trigger": t["trigger"], "point": t["step"], "gap": t["gap"]} if t \
+                cur = {"on": True, "type": "LTP", "trigger": t["trigger"], "point": t.get("step", 1), "gap": t["gap"]} if t \
                     else {**engine.row_trail(name, r), "on": True}
                 v.classes("cursor-pointer")
                 v.on("click", lambda _e=None, cur=cur: trail_dialog(
