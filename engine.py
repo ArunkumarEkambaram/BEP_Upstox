@@ -8,6 +8,7 @@ It runs ONCE for the whole app (app.timer in app.py), however many browser tabs 
 its state; each change bumps a version number so a page knows when to redraw. Alerts are queued as events that
 every open tab shows once.
 """
+import asyncio
 import csv
 import json
 import os
@@ -1613,6 +1614,90 @@ class Engine:
         if st:
             return self.entry_open(o) and not st.get("cancel_req") and st.get("mode") == config.BROKER_MODE
         return limit_orders.cancellable(limit_orders.parse(o.get("mg")))
+
+    def entry_modifiable(self, o) -> bool:
+        """A broker Limit / Stop-limit entry that still waits (or is partly filled) can be modified in place."""
+        st = self._bk(o)
+        return bool(st) and self.entry_cancellable(o) and not st.get("exit_req")
+
+    def check_modify(self, o, lots, trigger, limit, ltp):
+        """'' when the new values are fine, else the reason (same checks as at the place button)."""
+        st = self._bk(o)
+        lot = int(config.INDEXES.get(o["index"], {}).get("lot_size", 1) or 1)
+        try:
+            lots, limit = int(lots), float(limit)
+        except (TypeError, ValueError):
+            return "Enter the lots and the limit price."
+        if lots < 1:
+            return "Lots must be 1 or more."
+        if lots * lot < int(st.get("fill_qty") or 0):
+            return f"{int(st['fill_qty']) // lot} lot(s) are already filled: lots can't go below that."
+        if limit <= 0:
+            return "The limit price must be above 0."
+        if st.get("etype") == bk.SL and not st.get("triggered"):
+            try:
+                trigger = float(trigger)
+            except (TypeError, ValueError):
+                return "Enter the trigger price."
+            if ltp is not None and trigger <= ltp:
+                return f"Stop-limit: the trigger {trigger:.2f} must be above the LTP {ltp:.2f}."
+            if limit < trigger:
+                return f"The limit {limit:.2f} must be at or above the trigger {trigger:.2f}."
+        return ""
+
+    async def modify_entry(self, order_id, lots, trigger, limit):
+        """Modifies THIS order's waiting Limit / Stop-limit entry in place (broker modify by its order ID): lots,
+        trigger (a Stop-limit not triggered yet) and limit price. Not blocked by Pause algo / limits (same order).
+        Returns (ok, message); a refusal leaves the old order as it was."""
+        o = next((x for x in self.order_log if x["id"] == order_id), None)
+        if not o or not self.entry_modifiable(o):
+            return False, "This order can't be modified any more (filled, cancelled or exiting)."
+        st = self._bk(o)
+        ltp = self.option_ltp.get(self._opt_key(o))
+        why = self.check_modify(o, lots, trigger, limit, ltp)
+        if why:
+            return False, why
+        lot = int(config.INDEXES.get(o["index"], {}).get("lot_size", 1) or 1)
+        lots, limit = int(lots), round(float(limit), 2)
+        stop = st.get("etype") == bk.SL
+        new_trig = round(float(trigger), 2) if stop and not st.get("triggered") else None
+        for _ in range(25):                                # never modify while the 2 s position step runs
+            if not self._bk_busy:
+                break
+            await asyncio.sleep(0.1)
+        self._bk_busy = True
+        try:
+            res = await run.io_bound(self.broker.modify, st["entry_id"], order_type=st.get("etype"), price=limit,
+                                     trigger_price=new_trig if new_trig is not None else (st.get("etrig") or None),
+                                     quantity=lots * lot)
+            what = f"{o['index']} {o['strike']}{o['opt']} #{o['id']}"
+            if not res.ok:
+                self.log(f"{what}: modify REFUSED ({res.message}); the old order stays as it was.")
+                self.notify(f"{o['index']} {o['strike']}{o['opt']}: modify refused - {res.message}", "negative",
+                            f"{o['index']} modify {o['strike']}{o['opt']}")
+                return False, f"Refused: {res.message}. The old order stays as it was."
+            old_lots = int(trade_tracker._f(o.get("qty")) or 0) or int(st.get("units", 0)) // lot
+            changes = []
+            if lots != old_lots:
+                changes.append(f"{old_lots} → {lots} lots")
+            if new_trig is not None and abs(new_trig - float(st.get("etrig") or 0)) > 1e-9:
+                changes.append(f"trigger {float(st.get('etrig') or 0):.2f} → {new_trig:.2f}")
+            if abs(limit - float(st.get("eprice") or 0)) > 1e-9:
+                changes.append(f"limit {float(st.get('eprice') or 0):.2f} → {limit:.2f}")
+            st.update(units=lots * lot, eprice=limit)
+            if new_trig is not None:
+                st["etrig"] = new_trig
+            o["qty"] = lots
+            text = "Modified: " + (", ".join(changes) or "no change")
+            o["detail"] = f"{o.get('detail', '')} | {text} {_stamp()}".strip(" |")
+            self.log(f"{what}: {text}.")
+            self.notify(f"{o['index']} {o['strike']}{o['opt']}: {text}", "positive",
+                        f"{o['index']} modify {o['strike']}{o['opt']}")
+            self._rewrite_orders_file()
+            self.bump("orders", "watch")
+            return True, text
+        finally:
+            self._bk_busy = False
 
     def _card_for_order(self, o):
         cw = self.watches.get(o.get("index"))

@@ -20,6 +20,7 @@ from starlette.middleware.base import BaseHTTPMiddleware
 import auth
 import bep
 import brokers
+from brokers import base as bk
 import bs_pages
 import config
 import exit_rules
@@ -1486,6 +1487,73 @@ def cancel_limit_dialog(order_id):
     dlg.open()
 
 
+def modify_entry_dialog(order_id):
+    """Modify a waiting broker Limit / Stop-limit entry in place: lots, trigger (Stop-limit not triggered yet),
+    limit price. Same checks as at the place button; a plain Limit above the LTP asks first."""
+    o = next((x for x in engine.order_log if x["id"] == order_id), None)
+    if not o or not engine.entry_modifiable(o):
+        ui.notify("This order can't be modified any more.", type="warning")
+        return
+    st = engine._bk(o)
+    lot = int(config.INDEXES.get(o["index"], {}).get("lot_size", 1) or 1)
+    stop = st.get("etype") == bk.SL
+    trig_on = stop and not st.get("triggered")
+    ltp = engine.option_ltp.get(engine._opt_key(o))
+    cur_lots = int(trade_tracker._f(o.get("qty")) or 0) or int(st.get("units", 0)) // lot
+    sym = market_utils.option_symbol(o["index"], o.get("expiry") or engine.monitors[o["index"]].expiry,
+                                     o["strike"], o["opt"])
+    with ui.context.client.layout, ui.dialog() as dlg, ui.card().style("width: 440px"):
+        ui.label("Modify order " + sym).classes("text-lg font-bold")
+        ui.label(f"{positions.entry_text(st)} · LTP {ltp:.2f}" if ltp is not None else
+                 positions.entry_text(st)).classes("text-sm")
+        if st.get("fill") is not None:
+            ui.label(f"{st['fill_qty'] // lot} lot(s) already filled at {st['fill']:.2f}: lots can't go below that.") \
+                .classes("text-sm text-amber-5")
+        lots = ui.number("Lots", value=cur_lots, min=1, step=1, precision=0).classes("w-full")
+        with ui.row().classes("w-full no-wrap gap-2"):
+            trig = ui.number("Trigger (LTP rises to)", value=st.get("etrig") or None, step=0.05, format="%.2f") \
+                .classes("flex-1") if trig_on else None
+            limit = ui.number("Limit price", value=st.get("eprice") or None, step=0.05, format="%.2f").classes("flex-1")
+        if stop and not trig_on:
+            ui.label("Already triggered: it is now a limit order, so only the limit and lots can change.") \
+                .classes("text-xs opacity-70")
+        ui.label("Changes this order in place by its order ID (broker modify). If the broker refuses, the old order "
+                 "stays as it was.").classes("text-xs opacity-70")
+        msg = ui.label("").classes("text-sm text-red-5")
+
+        async def send():
+            res_ok, text = await engine.modify_entry(o["id"], lots.value, trig.value if trig else None, limit.value)
+            if res_ok:
+                dlg.close()
+            else:
+                msg.set_text(text)
+
+        async def save():
+            why = engine.check_modify(o, lots.value, trig.value if trig else None, limit.value, ltp)
+            if why:
+                msg.set_text(why)
+                return
+            if not stop and ltp is not None and float(limit.value) > ltp:
+                with ui.dialog() as warn, ui.card():
+                    ui.label("This limit fills immediately").classes("text-lg font-bold")
+                    ui.label(f"A BUY limit {float(limit.value):.2f} is above the LTP {ltp:.2f}: it buys at once, at the "
+                             f"market price or better.").classes("text-sm")
+
+                    async def anyway():
+                        warn.close()
+                        await send()
+                    with ui.row().classes("w-full justify-end gap-2"):
+                        ui.button("Cancel", on_click=warn.close).props("flat")
+                        ui.button("Send anyway", on_click=anyway).props("color=orange-9")
+                warn.open()
+                return
+            await send()
+        with ui.row().classes("w-full justify-end gap-2"):
+            ui.button("Close", on_click=dlg.close).props("flat")
+            ui.button("Modify", icon="edit_note", on_click=save).props("color=primary")
+    dlg.open()
+
+
 def cancel_entry_dialog(o):
     """Confirm the cancel of a broker Limit / Stop-limit entry (PR 4): by its order ID, this order only."""
     st = engine._bk(o)
@@ -1775,6 +1843,10 @@ def order_card(name, r, place, live, note=None):
                             .props("dense unelevated no-caps color=deep-orange-8") \
                             .tooltip("Close some of the lots now (market); the rest stays with its SL")
                 m = limit_orders.parse(order.get("mg")) if order is not None else None
+                if order is not None and engine.entry_modifiable(order):
+                    ui.button("Modify", icon="edit_note", on_click=lambda: modify_entry_dialog(order["id"])) \
+                        .props("dense unelevated no-caps color=primary") \
+                        .tooltip("Change the lots / trigger / limit of this waiting order (in place)")
                 if order is not None and engine.entry_cancellable(order):
                     ui.button("Retry cancel" if m and m["state"] == "CANCEL FAILED" else "Cancel order",
                               icon="cancel", on_click=lambda: cancel_limit_dialog(order["id"])) \
@@ -2632,6 +2704,8 @@ def orders_page():
 
     table.add_slot("body-cell-action", '''
         <q-td key="action" :props="props" style="white-space: nowrap">
+            <q-btn v-if="props.row.md_action" dense unelevated no-caps size="sm" color="primary" icon="edit_note"
+                   label="Modify" @click="() => $parent.$emit('modifyentry', props.row.id)" class="q-mr-xs" />
             <q-btn v-if="props.row.cx_action" dense unelevated no-caps size="sm" color="orange-9" icon="cancel"
                    :label="props.row.cx_action" @click="() => $parent.$emit('cancellimit', props.row.id)" class="q-mr-xs" />
             <q-btn v-if="props.row.pe_action" dense unelevated no-caps size="sm" color="deep-orange-8" icon="content_cut"
@@ -2643,6 +2717,7 @@ def orders_page():
     table.on("squareoff", lambda e: square_off_dialog(e.args))
     table.on("partialexit", lambda e: partial_exit_dialog(e.args))
     table.on("cancellimit", lambda e: cancel_limit_dialog(e.args))
+    table.on("modifyentry", lambda e: modify_entry_dialog(e.args))
 
     def render():
         for r in engine.order_log:
@@ -2667,6 +2742,7 @@ def orders_page():
             r["cx_action"] = ("Retry cancel" if m and m["state"] == "CANCEL FAILED" else "Cancel order") \
                 if engine.entry_cancellable(r) else ""
             r["rules_edit"] = engine.order_rule_editable(r)
+            r["md_action"] = bool(engine._bk(r)) and engine.entry_modifiable(r)
             sq = str(r.get("sq") or "")
             r["sq_action"] = "Retry square off" if sq.startswith("FAILED") and trade_tracker._f(r.get("exit")) is None \
                 else ("Square off" if engine.is_open(r) else "")
