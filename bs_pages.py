@@ -7,6 +7,7 @@ market hours the last prices are shown once. Every live input can be overridden 
 live). The math is in bs_calc.py.
 """
 from datetime import datetime, timedelta
+from math import exp
 
 from nicegui import app, run, ui
 
@@ -19,6 +20,9 @@ import settings_store
 from engine import engine
 
 SIGMA_SOURCES = {"vix": "India VIX", "iv": "Option IV", "manual": "Manual"}
+MODELS = {"bs": "Black-Scholes (spot)", "b76": "Black-76 (forward)"}
+MODEL_SHORT = {"bs": "BS", "b76": "B76"}
+TIMES = {"cal": "Calendar", "trade": "Trading"}
 
 
 # ---------------------------------------------------------------------------------------------- formatting
@@ -44,6 +48,29 @@ def left_text(T):
 
 def now_ist():
     return datetime.now(market_utils.IST)
+
+
+def trading_day(d) -> bool:
+    """A date is a trading day: Monday-Friday and not in config.MARKET_HOLIDAYS."""
+    return market_utils.is_trading_day(datetime.combine(d, bs.EXPIRY_TIME))
+
+
+def trade_text(T):
+    """Trading years -> '1.9 trading days' / '3 h 10 m trading'."""
+    days = T * bs.TRADING_DAYS
+    if days >= 1:
+        return f"{days:.1f} trading days"
+    mins = int(round(T * bs.TRADING_DAYS * bs.SESSION_MINUTES))
+    return f"{mins // 60} h {mins % 60} m trading"
+
+
+def time_text(T):
+    """Years in the chosen time (Setup of the page): calendar '2 d 7 h' or trading '1.9 trading days'."""
+    return trade_text(T) if config.BS_TIME == "trade" else left_text(T)
+
+
+def theta_unit():
+    return "trading day" if config.BS_TIME == "trade" else "calendar day"
 
 
 def title(text, icon=None):
@@ -146,13 +173,61 @@ class Inputs:
     def row(self, strike):
         return ((self.snap or {}).get("rows") or {}).get(int(strike)) if strike else None
 
-    def T(self):
+    def T_cal(self):
+        """Calendar years to expiry 15:30."""
         if not self.expiry:
             return None
         try:
             return bs.years_to_expiry(now_ist(), self.expiry)
         except ValueError:
             return None
+
+    def T_trade(self):
+        """Trading years to expiry 15:30 (market minutes only)."""
+        if not self.expiry:
+            return None
+        try:
+            return bs.trading_years(now_ist(), self.expiry, trading_day)
+        except ValueError:
+            return None
+
+    def T(self):
+        """Time to expiry used by the math: calendar or trading, as chosen (config.BS_TIME)."""
+        return self.T_trade() if config.BS_TIME == "trade" else self.T_cal()
+
+    @staticmethod
+    def year_days():
+        return bs.TRADING_DAYS if config.BS_TIME == "trade" else 365
+
+    def forward(self):
+        """(forward, source): the forward the option chain prices in (put-call parity, the strikes nearest the
+        live spot); with a spot override it keeps the same gap to the spot. Without chain LTPs: spot x e^(rT)."""
+        S, Tc, r = self.spot(), self.T_cal(), self.r()
+        if not S or not Tc:
+            return None, None
+        live = (self.snap or {}).get("spot") or engine.ltp.get("NIFTY")
+        f_live = bs.implied_forward((self.snap or {}).get("rows"), live, Tc, r, config.BS_FORWARD_STRIKES) \
+            if live else None
+        if f_live:
+            return S + (f_live - live), "option chain"
+        return S * exp(r * Tc), "spot + interest"
+
+    def S_model(self):
+        """The spot the formulas get: the spot (Black-Scholes) or the forward's spot equivalent F x e^(-rT)
+        (Black-76: the same prices as Black-76 on F)."""
+        S = self.spot()
+        if config.BS_MODEL != "b76" or not S:
+            return S
+        F, _ = self.forward()
+        T = self.T()
+        return bs.spot_equiv(F, T, self.r()) if F and T else S
+
+    def fwd_text(self):
+        F, src = self.forward()
+        S = self.spot()
+        if not F or not S:
+            return ""
+        return f"fwd {F:,.2f} ({F - S:+,.2f}, {src})"
 
     @staticmethod
     def r():
@@ -217,6 +292,21 @@ def common_controls(st: Inputs, redraw, with_spot=True):
             redraw()
         ui.number("Risk-free rate %", value=config.BS_RISK_FREE_PCT, min=0, max=25, step=0.01, format="%.2f",
                   on_change=set_rate).classes("w-36").tooltip("91-day T-bill yield; saved for the next start")
+
+        def set_cfg(key, value):
+            setattr(config, key, value)
+            settings_store.save()
+            redraw()
+        ui.select(MODELS, value=config.BS_MODEL, label="Model",
+                  on_change=lambda e: set_cfg("BS_MODEL", e.value)).classes("w-48") \
+            .tooltip("Black-Scholes = on the NIFTY spot, rate r, no dividends. Black-76 = on the forward the option "
+                     "chain prices in (put-call parity: strike + CE − PE, the 3 strikes nearest the spot), so "
+                     "interest and dividends are already inside. Saved for the next start.")
+        ui.select(TIMES, value=config.BS_TIME, label="Time",
+                  on_change=lambda e: set_cfg("BS_TIME", e.value)).classes("w-32") \
+            .tooltip("Calendar = days / 365 (nights and weekends decay too). Trading = only market minutes count "
+                     "(09:15–15:30 on trading days, 252 a year; holidays from config.MARKET_HOLIDAYS); theta is "
+                     "then per trading day. Saved for the next start.")
     status = ui.label("").classes("text-xs opacity-70")
     return exp_sel, status
 
@@ -288,16 +378,18 @@ def strike_page():
                 ui.label("Waiting for NIFTY spot and an expiry (connect on Setup, or type Spot and pick an "
                          "expiry date).").classes("opacity-70")
                 return
+            Sm, yd, ms = st.S_model(), st.year_days(), MODEL_SHORT[config.BS_MODEL]
+            basis = Sm - S                                # Black-76: forward's spot equivalent - spot (else 0)
             K = int(view["strike"]) if view["strike"] else market_utils.nearest_strike(S)
             row = st.row(K) or {"CE": {}, "PE": {}}
             ltp = {"CE": view["ce"] or row["CE"].get("ltp"), "PE": view["pe"] or row["PE"].get("ltp")}
             legs = {}
             for o in (bs.CE, bs.PE):
-                iv = bs.implied_vol(ltp[o], S, K, T, r, o) if ltp[o] else None
+                iv = bs.implied_vol(ltp[o], Sm, K, T, r, o) if ltp[o] else None
                 sig = st.sigma(iv)
-                g = bs.greeks(S, K, T, r, sig, o) if sig else None
+                g = bs.greeks(Sm, K, T, r, sig, o, yd) if sig else None
                 legs[o] = {"ltp": ltp[o], "iv": iv, "sigma": sig, "g": g, "up": row[o],
-                           "fair": bs.price(S, K, T, r, sig, o) if sig else None}
+                           "fair": bs.price(Sm, K, T, r, sig, o) if sig else None}
             idx_sig = st.sigma(None) if st.sigma_source != "iv" else \
                 (legs["CE"]["iv"] or legs["PE"]["iv"] or st.vix())
             if not idx_sig:
@@ -310,13 +402,15 @@ def strike_page():
                     return "LTP --"
                 return f"LTP {f2(leg['ltp'])} ({f2(leg['ltp'] - leg['fair'], True)})"
             with ui.row().classes("w-full gap-3"):
-                stat("NIFTY spot", f2(S), ("override" if st.spot_override else "live") + f" · VIX {pct(st.vix(), 2)}")
+                stat("NIFTY spot", f2(S), ("override" if st.spot_override else "live") + f" · VIX {pct(st.vix(), 2)}"
+                     + f" · {st.fwd_text()}")
                 stat("Strike", f"{K}", ("ATM" if K == market_utils.nearest_strike(S) else f"{K - S:+,.0f} vs spot")
-                     + f" · {left_text(T)} to expiry")
+                     + f" · {left_text(st.T_cal())} · {trade_text(st.T_trade())} to expiry")
                 stat("CE fair price", f2(legs["CE"]["fair"]), fair_sub(legs["CE"]))
                 stat("PE fair price", f2(legs["PE"]["fair"]), fair_sub(legs["PE"]))
                 stat("1σ move by expiry", f"±{sd:,.0f} pts",
-                     f"vol {pct(idx_sig, 2)} ({SIGMA_SOURCES[st.sigma_source]}) · r {config.BS_RISK_FREE_PCT:.2f}%")
+                     f"vol {pct(idx_sig, 2)} ({SIGMA_SOURCES[st.sigma_source]}) · r {config.BS_RISK_FREE_PCT:.2f}% · "
+                     f"{MODELS[config.BS_MODEL]}, {TIMES[config.BS_TIME].lower()} time")
 
             # ---- CE / PE side by side (collapsible; closed by default, remembered in this browser)
             with ui.card().classes("w-full"):
@@ -336,7 +430,7 @@ def strike_page():
                     return leg["up"].get(key) if leg["up"] else None
                 rows = [
                     ["LTP", *both(lambda l: f2(l["ltp"]))],
-                    ["Fair price (BS)", *both(lambda l: f2(l["fair"]))],
+                    [f"Fair price ({ms})", *both(lambda l: f2(l["fair"]))],
                     ["LTP − fair", *both(lambda l: f2(l["ltp"] - l["fair"], True)
                                          if l["ltp"] is not None and l["fair"] is not None else "--")],
                     ["Implied vol (from LTP)", *both(lambda l: pct(l["iv"], 2))],
@@ -348,21 +442,24 @@ def strike_page():
                     ["Break-even at expiry", *both(lambda l: f2(bs.breakeven(K, l["ltp"], "CE" if l is ce else "PE"))
                                                   if l["ltp"] else "--")],
                     ["Chance of profit (buyer)", *both(lambda l: pct(bs.chance_of_profit(
-                        S, K, l["ltp"], T, r, l["sigma"], "CE" if l is ce else "PE")) if l["ltp"] and l["sigma"]
+                        Sm, K, l["ltp"], T, r, l["sigma"], "CE" if l is ce else "PE")) if l["ltp"] and l["sigma"]
                         else "--")],
                     ["Upstox chance of profit", *both(lambda l: pct(up(l, "pop")))],
-                    ["Delta (BS / Upstox)", *both(lambda l: f"{f2(g(l, 'delta'))} / {f2(up(l, 'delta'))}")],
+                    [f"Delta ({ms} / Upstox)", *both(lambda l: f"{f2(g(l, 'delta'))} / {f2(up(l, 'delta'))}")],
                     ["Gamma", *both(lambda l: f"{g(l, 'gamma'):.5f}" if l["g"] else "--")],
-                    ["Theta ₹/day (BS / Upstox)", *both(lambda l: f"{f2(g(l, 'theta'))} / {f2(up(l, 'theta'))}")],
-                    ["Vega ₹ per 1% (BS / Upstox)", *both(lambda l: f"{f2(g(l, 'vega'))} / {f2(up(l, 'vega'))}")],
+                    [f"Theta ₹/{theta_unit()} ({ms} / Upstox)", *both(lambda l: f"{f2(g(l, 'theta'))} / {f2(up(l, 'theta'))}")],
+                    [f"Vega ₹ per 1% ({ms} / Upstox)", *both(lambda l: f"{f2(g(l, 'vega'))} / {f2(up(l, 'vega'))}")],
                 ]
                 table(["", f"{K} CE", f"{K} PE"], rows)
                 ui.label("Chance in the money = N(d2) for CE, N(−d2) for PE (risk-neutral: the market's odds, "
-                         "not a forecast). Delta CE = N(d1). Theta per calendar day.").classes("text-xs opacity-60")
+                         f"not a forecast). Delta CE = N(d1). Theta per {theta_unit()}. "
+                         + ("Black-76: priced on the forward (its spot equivalent F·e^(−rT)); delta is per point "
+                            "of NIFTY with the forward–spot gap held." if config.BS_MODEL == "b76" else "")) \
+                    .classes("text-xs opacity-60")
 
             # ---- target move: the strike's value if NIFTY reaches the target, by when
             if view["target"]:
-                target_card(S, float(view["target"]), K, T, r, legs, st.expiry)
+                target_card(S, float(view["target"]), K, T, r, legs, st.expiry, basis)
 
             # ---- your view
             if view["target"]:
@@ -376,7 +473,7 @@ def strike_page():
                             rows.append([f"{K} {o}", "--", "--", "--", "--", "--"])
                             continue
                         mine = bs.view_stats(Y, S, K, leg["ltp"], T, leg["sigma"], o)
-                        mkt = bs.chance_of_profit(S, K, leg["ltp"], T, r, leg["sigma"], o)
+                        mkt = bs.chance_of_profit(Sm, K, leg["ltp"], T, r, leg["sigma"], o)
                         rows.append([f"{K} {o}", pct(mkt), pct(mine["prob_profit"]), f2(leg["ltp"]), f2(mine["ev"]),
                                      f2(mine["edge"], True)])
                     table(["Option", "Market: chance of profit", "Your view: chance of profit", "Price paid",
@@ -390,13 +487,13 @@ def strike_page():
             base = market_utils.nearest_strike(S)
             spots = [base + k * step for k in (3, 2, 1, 0, -1, -2, -3)]
             times = [T, T * 2 / 3, T / 3, 0.0]
-            heads = ["now"] + [left_text(t) + " left" for t in times[1:3]] + ["at expiry"]
+            heads = ["now"] + [time_text(t) + " left" for t in times[1:3]] + ["at expiry"]
             with ui.row().classes("w-full gap-4"):
                 for o in (bs.CE, bs.PE):
                     sig = legs[o]["sigma"]
                     if not sig:
                         continue
-                    grid = bs.scenario_grid(K, r, sig, spots, times, o)
+                    grid = [[bs.price(sp + basis * t / T, K, t, r, sig, o) for t in times] for sp in spots]
                     with ui.card().classes("flex-1 min-w-[420px]"):
                         title(f"{K} {o}: price if NIFTY is at … (vol {pct(sig, 1)} held)", "grid_on")
                         table(["NIFTY"] + heads,
@@ -406,11 +503,13 @@ def strike_page():
     start(st, exp_sel, status, redraw)
 
 
-def target_card(S, Y, K, T, r, legs, expiry):
+def target_card(S, Y, K, T, r, legs, expiry, basis=0.0):
     """"If NIFTY reaches Y": CE / PE price at each point in time (move + decay), and how long the gaining side
-    can wait before decay wipes out the move's gain. Vol held at each leg's vol used."""
+    can wait before decay wipes out the move's gain. Vol held at each leg's vol used. T and the waits are in the
+    chosen time (calendar or trading); basis = Black-76 forward gap (spot equivalent - spot)."""
     now = now_ist().replace(tzinfo=None)
-    trading = lambda d: market_utils.is_trading_day(datetime.combine(d, bs.EXPIRY_TIME))   # noqa: E731
+    trading = trading_day
+    trade = config.BS_TIME == "trade"
     points = bs.timeline_points(now, expiry, trading)
     with ui.card().classes("w-full"):
         title(f"Target NIFTY {Y:,.0f} ({Y - S:+,.0f} pts from {S:,.0f}): {K} CE / PE if it gets there …", "flag")
@@ -418,21 +517,22 @@ def target_card(S, Y, K, T, r, legs, expiry):
         if not all(sig.values()):
             ui.label("No volatility for one of the legs.").classes("text-orange-6")
             return
-        now_px = {o: bs.price(S, K, T, r, sig[o], o) for o in sig}
+        now_px = {o: bs.price(S + basis, K, T, r, sig[o], o) for o in sig}
         rows = [["Now (NIFTY " + f"{S:,.0f})", f2(now_px["CE"]), "", f2(now_px["PE"]), ""]]
 
         def cell(t):
             return f"{t['change']:+,.2f}  (move {t['move']:+,.2f}, decay {t['decay']:+,.2f})"
         for label, when in points:
-            dt = min((when - now).total_seconds() / bs.YEAR_SECONDS, T)
+            dt = min(bs.trading_minutes(now, when, trading) / (bs.TRADING_DAYS * bs.SESSION_MINUTES) if trade
+                     else (when - now).total_seconds() / bs.YEAR_SECONDS, T)
             clock = when.strftime("%H:%M") if when.date() == now.date() else when.strftime("%a %d %b %H:%M")
-            tr = {o: bs.target_row(S, Y, K, T, dt, r, sig[o], o) for o in sig}
+            tr = {o: bs.target_row(S, Y, K, T, dt, r, sig[o], o, basis) for o in sig}
             rows.append([f"{label} ({clock})" if label.startswith(("At once", "At the open", "In ", "Open +"))
                          else label,
                          f2(tr["CE"]["price"]), cell(tr["CE"]), f2(tr["PE"]["price"]), cell(tr["PE"])])
         table(["NIFTY reaches the target …", f"{K} CE", "CE change", f"{K} PE", "PE change"], rows)
         for o in (bs.CE, bs.PE):
-            w = bs.must_reach_within(S, Y, K, T, r, sig[o], o)
+            w = bs.must_reach_within(S, Y, K, T, r, sig[o], o, basis)
             if w is None:
                 txt, cls = f"{K} {o}: loses even if NIFTY reaches {Y:,.0f} at once; the later, the bigger the loss.", \
                     "text-red-5"
@@ -440,7 +540,8 @@ def target_card(S, Y, K, T, r, legs, expiry):
                 txt, cls = f"{K} {o}: still worth more than now even if NIFTY reaches {Y:,.0f} only at expiry.", \
                     "text-green-5"
             else:
-                by = bs.last_market_time(now + timedelta(seconds=w * bs.YEAR_SECONDS), trading)
+                by = bs.last_market_time(bs.add_trading_years(now, w, trading) if trade
+                                         else now + timedelta(seconds=w * bs.YEAR_SECONDS), trading)
                 if by < bs.next_open(now, trading):
                     txt, cls = (f"{K} {o}: decay overtakes the move before the market even opens: it gains only if "
                                 f"NIFTY opens at or beyond {Y:,.0f}."), "text-orange-5"
@@ -449,8 +550,10 @@ def target_card(S, Y, K, T, r, legs, expiry):
                                 f"(market time); after that, decay eats more than the move gives."), "text-green-5"
             ui.label(txt).classes(f"text-sm {cls}")
         ui.label("Change = move (the jump if NIFTY got there at once) + decay (time value lost while waiting). Prices "
-                 "at each leg's vol used (India VIX by default; choose Option IV to start from the LTP). Calendar "
-                 "time: nights and weekends decay too. On sharp falls IV usually rises (puts most), so real PE "
+                 "at each leg's vol used (India VIX by default; choose Option IV to start from the LTP). "
+                 + ("Trading time: only market minutes decay. " if trade else
+                    "Calendar time: nights and weekends decay too. ")
+                 + "On sharp falls IV usually rises (puts most), so real PE "
                  "prices often beat these.").classes("text-xs opacity-60")
 
 
@@ -473,6 +576,7 @@ def chain_data(st, n):
     S, T, r = st.spot(), st.T(), st.r()
     if not S or not T or not st.snap:
         return []
+    Sm, yd = st.S_model(), st.year_days()
     atm = market_utils.nearest_strike(S)
     out = []
     for k in range(atm - n * config.STRIKE_INTERVAL, atm + (n + 1) * config.STRIKE_INTERVAL, config.STRIKE_INTERVAL):
@@ -482,11 +586,11 @@ def chain_data(st, n):
         d = {"Strike": k, "ATM": "Y" if k == atm else ""}
         for o in (bs.CE, bs.PE):
             ltp = rw[o].get("ltp")
-            iv = bs.implied_vol(ltp, S, k, T, r, o) if ltp else None
+            iv = bs.implied_vol(ltp, Sm, k, T, r, o) if ltp else None
             sig = st.sigma(iv)
-            g = bs.greeks(S, k, T, r, sig, o) if sig else None
+            g = bs.greeks(Sm, k, T, r, sig, o, yd) if sig else None
             up_iv = rw[o].get("iv")
-            d.update({f"{o} LTP": _r(ltp), f"{o} fair": _r(bs.price(S, k, T, r, sig, o)) if sig else None,
+            d.update({f"{o} LTP": _r(ltp), f"{o} fair": _r(bs.price(Sm, k, T, r, sig, o)) if sig else None,
                       f"{o} IV (BS) %": _r(iv * 100) if iv else None,
                       f"{o} IV Upstox %": _r(up_iv * 100) if up_iv else None,
                       f"{o} delta": _r(g["delta"], 4) if g else None,
@@ -497,12 +601,15 @@ def chain_data(st, n):
 
 
 def chain_csv(st, n, when=None):
-    """CSV bytes of chain_data plus the inputs on every row (saved time, expiry, spot, VIX, vol source, rate)."""
+    """CSV bytes of chain_data plus the inputs on every row (saved time, expiry, spot, forward, VIX, vol source,
+    rate, model, time)."""
     when = when or now_ist()
     vix = st.vix()
+    fwd, _ = st.forward()
     ctx = {"Saved at": when.strftime("%Y-%m-%d %H:%M:%S"), "Expiry": st.expiry, "NIFTY spot": _r(st.spot()),
-           "India VIX %": _r(vix * 100) if vix else None, "Vol source": SIGMA_SOURCES[st.sigma_source],
-           "Rate %": config.BS_RISK_FREE_PCT}
+           "Forward": _r(fwd), "India VIX %": _r(vix * 100) if vix else None,
+           "Vol source": SIGMA_SOURCES[st.sigma_source], "Rate %": config.BS_RISK_FREE_PCT,
+           "Model": MODELS[config.BS_MODEL], "Time": TIMES[config.BS_TIME]}
     rows = [{**ctx, **d} for d in chain_data(st, n)]
     keys = (list(ctx) + ["Strike", "ATM"]
             + [f"{o} {f}" for o in (bs.CE, bs.PE) for f in CHAIN_LEG_FIELDS])
@@ -535,17 +642,17 @@ def chain_page():
     def draw(box):
         box.clear()
         with box:
-            S, T, r = st.spot(), st.T(), st.r()
+            S, T = st.spot(), st.T()
             if not S or not T or not st.snap:
                 ui.label("Waiting for Upstox data (connect on Setup).").classes("opacity-70")
                 return
             atm = market_utils.nearest_strike(S)
             idx_sig = st.sigma(None)
             with ui.row().classes("w-full gap-3"):
-                stat("NIFTY spot", f2(S))
+                stat("NIFTY spot", f2(S), st.fwd_text())
                 stat("ATM strike", f"{atm}")
                 stat("India VIX", pct(st.vix(), 2))
-                stat("Time to expiry", left_text(T), f"{st.expiry} 15:30")
+                stat("Time to expiry", left_text(st.T_cal()), f"{trade_text(st.T_trade())} · {st.expiry} 15:30")
                 if idx_sig:
                     stat("1σ move by expiry", f"±{bs.one_sd_points(S, T, idx_sig):,.0f} pts",
                          f"vol {pct(idx_sig, 2)}")
@@ -558,11 +665,13 @@ def chain_page():
                 strike_txt = f"{d['Strike']}" + (" ATM" if d["ATM"] == "Y" else "")
                 rows.append([ce[5], ce[4], ce[3], ce[2], ce[1], ce[0], strike_txt,
                              pe[0], pe[1], pe[2], pe[3], pe[4], pe[5]])
-            cols = ["CE ITM %", "CE Δ", "CE IV Upstox", "CE IV (BS)", "CE fair", "CE LTP", "Strike",
-                    "PE LTP", "PE fair", "PE IV (BS)", "PE IV Upstox", "PE Δ", "PE ITM %"]
+            ms = MODEL_SHORT[config.BS_MODEL]
+            cols = ["CE ITM %", "CE Δ", "CE IV Upstox", f"CE IV ({ms})", "CE fair", "CE LTP", "Strike",
+                    "PE LTP", "PE fair", f"PE IV ({ms})", "PE IV Upstox", "PE Δ", "PE ITM %"]
             with ui.card().classes("w-full"):
                 with ui.row().classes("w-full items-center justify-between"):
-                    title(f"NIFTY {st.expiry} · fair price at {SIGMA_SOURCES[st.sigma_source]}", "table_chart")
+                    title(f"NIFTY {st.expiry} · fair price at {SIGMA_SOURCES[st.sigma_source]} · "
+                          f"{MODELS[config.BS_MODEL]}, {TIMES[config.BS_TIME].lower()} time", "table_chart")
                     if data:
                         ui.button("CSV", icon="download", on_click=lambda: ui.download(
                             chain_csv(st, opts["n"]), chain_csv_name(st.expiry))) \
@@ -571,7 +680,8 @@ def chain_page():
                     table(cols, rows)
                 else:
                     ui.label("No strikes near ATM in the option chain.").classes("opacity-70")
-                ui.label("IV (BS) = implied volatility solved from the LTP with this app's inputs; IV Upstox = "
+                ui.label(f"IV ({ms}) = implied volatility solved from the LTP with this app's inputs (model and time "
+                         "above); IV Upstox = "
                          "Upstox's own figure. ITM % = risk-neutral chance of ending in the money (N(d2)). "
                          "Higher PE IV below ATM = the volatility skew.").classes("text-xs opacity-60")
 

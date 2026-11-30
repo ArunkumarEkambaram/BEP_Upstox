@@ -8,7 +8,9 @@ from datetime import datetime
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+import bs_calc as bs  # noqa: E402
 import bs_pages  # noqa: E402
+import config  # noqa: E402
 import market_utils  # noqa: E402
 
 
@@ -21,11 +23,43 @@ class FakeInputs(bs_pages.Inputs):
                 "PE": {"ltp": 140.0 + (k - 25600) * 0.5, "iv": None}}
             for k in range(25300, 25950, 50)}}
 
-    def T(self):
+    def T_cal(self):
         return 2 / 365
+
+    def T_trade(self):
+        return 1.5 / bs.TRADING_DAYS
 
 
 class ChainCsvTest(unittest.TestCase):
+    def setUp(self):
+        self.saved = (config.BS_MODEL, config.BS_TIME)
+        config.BS_MODEL, config.BS_TIME = "bs", "cal"
+
+    def tearDown(self):
+        config.BS_MODEL, config.BS_TIME = self.saved
+
+    def test_model_time_forward_columns(self):
+        st = FakeInputs()
+        rows = list(csv.DictReader(io.StringIO(bs_pages.chain_csv(st, 1).decode("utf-8"))))
+        self.assertEqual(rows[0]["Model"], "Black-Scholes (spot)")
+        self.assertEqual(rows[0]["Time"], "Calendar")
+        self.assertAlmostEqual(float(rows[0]["Forward"]), 25610.0, delta=0.1)   # parity: K + CE - PE = 25610
+        config.BS_MODEL, config.BS_TIME = "b76", "trade"
+        rows2 = list(csv.DictReader(io.StringIO(bs_pages.chain_csv(st, 1).decode("utf-8"))))
+        self.assertEqual((rows2[0]["Model"], rows2[0]["Time"]), ("Black-76 (forward)", "Trading"))
+        self.assertNotEqual(rows[1]["CE fair"], rows2[1]["CE fair"])
+
+    def test_forward_follows_spot_override(self):
+        st = FakeInputs()
+        f_live, src = st.forward()
+        self.assertEqual(src, "option chain")
+        st.spot_override = 25710.0
+        self.assertAlmostEqual(st.forward()[0], f_live + 100.0, 6)
+        config.BS_MODEL = "b76"
+        self.assertAlmostEqual(st.S_model(), bs.spot_equiv(f_live + 100.0, st.T(), st.r()), 6)
+        st.snap["rows"] = {}
+        self.assertEqual(st.forward()[1], "spot + interest")
+
     def test_numbers_and_context(self):
         st = FakeInputs()
         when = datetime(2026, 11, 30, 10, 5, tzinfo=market_utils.IST)

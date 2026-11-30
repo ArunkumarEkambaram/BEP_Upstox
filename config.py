@@ -69,11 +69,18 @@ BROKER = {
 BS_RISK_FREE_PCT = 5.88
 BS_STRIKES_EACH_SIDE = 5
 BS_REFRESH_SECONDS = 5
+# Model: "bs" = Black-Scholes on the spot, "b76" = Black-76 on the forward implied by the option chain (put-call
+# parity). Time: "cal" = calendar days / 365, "trade" = market minutes only (09:15-15:30 on trading days,
+# BS_TRADING_DAYS a year; holidays from MARKET_HOLIDAYS). Both chosen on the pages and saved ("bs_model", "bs_time").
+BS_MODEL = "bs"
+BS_TIME = "cal"
+BS_TRADING_DAYS = 252
+BS_FORWARD_STRIKES = 3           # strikes nearest the spot averaged for the implied forward
 
 # Market hours (IST).
 MARKET_OPEN = "09:15"
 MARKET_CLOSE = "15:40"
-MARKET_HOLIDAYS = []
+MARKET_HOLIDAYS = []         # "YYYY-MM-DD" NSE trading holidays (also used by Black-Scholes Trading time)
 
 # Alert pause switch. While True, BEP Support rows are still found and tabled, but NO toast or 
 # browser notification is sent.
