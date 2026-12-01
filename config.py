@@ -85,6 +85,9 @@ GIFT_LAST_GAP = None
 GIFT_EXPIRY_WEEKDAY = 1
 GIFT_GAP_SAVE_SECONDS = 300
 BS_STRIKES_EACH_SIDE = 5
+# BEP Support > Near BEP: strikes compared around ATM (5 / 7 / 9 / 11 = ATM +- 2 .. 5); saved ("near_strikes")
+NEAR_BEP_STRIKES = 5
+NEAR_BEP_CHOICES = (5, 7, 9, 11)
 BS_REFRESH_SECONDS = 5
 # Model: "bs" = Black-Scholes on the spot, "b76" = Black-76 on the forward implied by the option chain (put-call
 # parity). Time: "cal" = calendar days / 365, "trade" = market minutes only (09:15-15:30 on trading days,

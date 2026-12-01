@@ -7,14 +7,22 @@ checked against the candle before placing. Pure helpers; the engine fills the da
 """
 from datetime import datetime, timedelta
 
-STRIKES_EACH_SIDE = 2
+import config
+
 NEAR_PTS = 10            # |LTP - BEP| within this -> highlighted
 CANDLE_MIN = 5
 SLOTS = (("CE", "above"), ("CE", "below"), ("PE", "above"), ("PE", "below"))
 
 
-def atm_strikes(nifty, step, n=STRIKES_EACH_SIDE):
-    """[ATM - n*step ... ATM + n*step], ATM = the strike nearest NIFTY."""
+def each_side():
+    """Strikes on each side of ATM from config.NEAR_BEP_STRIKES (5 / 7 / 9 / 11 -> 2 .. 5)."""
+    n = config.NEAR_BEP_STRIKES if config.NEAR_BEP_STRIKES in config.NEAR_BEP_CHOICES else 5
+    return (n - 1) // 2
+
+
+def atm_strikes(nifty, step, n=None):
+    """[ATM - n*step ... ATM + n*step], ATM = the strike nearest NIFTY (n = each_side() by default)."""
+    n = each_side() if n is None else n
     atm = int(round(float(nifty) / step) * step)
     return atm, [atm + i * step for i in range(-n, n + 1)]
 
@@ -53,6 +61,14 @@ def candle_parts(candles, now, minutes=CANDLE_MIN):
         elif start <= now:
             forming = d
     return last, forming
+
+
+def with_ltp(forming, ltp):
+    """The forming candle with the live LTP folded in (the REST candle can be up to NEAR_CANDLE_TTL s old, so
+    a fast move can put the LTP outside its high / low)."""
+    if not forming or ltp is None:
+        return forming
+    return {**forming, "h": max(forming["h"], ltp), "l": min(forming["l"], ltp), "c": ltp}
 
 
 def boundary(now, minutes=CANDLE_MIN):

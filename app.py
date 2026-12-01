@@ -31,6 +31,7 @@ import export_utils
 import limit_orders
 import market_utils
 import positions
+import settings_store
 import trade_tracker
 from common_watch import CommonWatch
 from engine import engine
@@ -704,7 +705,7 @@ def near_rows(st):
         side = "Above BEP" if r["side"] == "above" else "Below BEP"
         if r.get("diff") is None:
             out.append({"id": i, "opt": f"-- {r['opt']}", "side": side, "ltp": "--", "bep": "--", "diff": "--",
-                        "last": f"no {r['opt']} {'above' if r['side'] == 'above' else 'below'} its BEP in ATM ± 2",
+                        "last": f"no {r['opt']} {'above' if r['side'] == 'above' else 'below'} its BEP in ATM ± {near_bep.each_side()}",
                         "forming": "", "near": False, "up": None})
             continue
         b, last, fm = r["bep"], r.get("last"), r.get("forming")
@@ -723,9 +724,19 @@ def near_rows(st):
 
 
 def near_bep_page():
-    ui.label("BEP Support — Near BEP").classes("text-2xl font-bold")
-    ui.label(f"No inputs: from the live NIFTY LTP, the ATM ± {near_bep.STRIKES_EACH_SIDE} strikes' CE and PE are compared "
-             "with their BEP (uploaded CSV, else calculated). Shown: the CE and the PE trading closest ABOVE their BEP and "
+    def set_strikes(e):
+        if e.value in config.NEAR_BEP_CHOICES and e.value != config.NEAR_BEP_STRIKES:
+            config.NEAR_BEP_STRIKES = e.value
+            settings_store.save()
+            engine.log(f"Near BEP: comparing {e.value} strikes (ATM ± {near_bep.each_side()}).")
+    with ui.row().classes("w-full items-center justify-between"):
+        ui.label("BEP Support — Near BEP").classes("text-2xl font-bold")
+        ui.select({n: f"{n} strikes (ATM ± {(n - 1) // 2})" for n in config.NEAR_BEP_CHOICES},
+                  value=config.NEAR_BEP_STRIKES, label="Strikes to compare", on_change=set_strikes) \
+            .classes("w-56").tooltip("How many strikes around ATM are compared (saved). The table still shows the "
+                                     "4 closest: CE / PE above and below their BEP. Takes effect within ~2 s.")
+    ui.label("From the live NIFTY LTP, the strikes around ATM (box on the right) are compared "
+             "(CE and PE) with their BEP (uploaded CSV, else calculated). Shown: the CE and the PE trading closest ABOVE their BEP and "
              "closest BELOW it, with the last closed 5-min candle and the one forming, to check the candle before "
              f"placing. Highlighted = within ±{near_bep.NEAR_PTS} points of the BEP; ⭐ = the nearest CE / PE. "
              "Updates every 2 s from the same LTPs as the cards (live feed when connected); display only, no alerts, no "
