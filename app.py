@@ -1305,6 +1305,19 @@ def card_box(title, icon=None):
     return col
 
 
+def exchange_sl_text(st):
+    """The broker position's exchange SL for the card's Stoploss box (user, 1 Dec: a trailed SL was only shown in
+    the Trailing box): ("Exchange SL-M 167.55 · trailed from 151.55", colour class) or None."""
+    if not st or st.get("sl_trg") is None:
+        return None
+    trg, first = float(st["sl_trg"]), st.get("sl_first")
+    trailed = first is not None and trg > float(first) + 1e-9
+    head = f"{st.get('sl_kind') or 'SL-M'} " + ("was " if st.get("closed") else "") + f"{trg:.2f}"
+    return ("Exchange " + head + (f" \u00b7 trailed from {float(first):.2f}" if trailed else "")
+            + ("" if st.get("closed") or st.get("sl_id") else " \u00b7 not placed"),
+            "text-green-5" if trailed else "text-blue-4")
+
+
 def card_rule_box(name, r, kind, locked):
     """Target / Stoploss box: value of the row's own rule (click to edit, x to clear) or 'Set ...' link."""
     what = "Target" if kind == "tgt" else "Stoploss"
@@ -1340,6 +1353,23 @@ def card_rule_box(name, r, kind, locked):
                 engine.set_order_custom(oid, kind, rule)
                 engine.bump("watch")
             guarded_sl_set(kind, new_rule, entry, apply)
+        src = engine.sl_source(order) if kind == "sl" else None
+        if src:                                       # the trailing SL is in charge (most recent setting, 1 Dec)
+            st_b = engine._bk(order) or {}
+            with card_box(what, "edit" if editable else None):
+                with ui.row().classes("items-center gap-1 no-wrap"):
+                    ui.icon("trending_up").classes("text-sm text-green-5")
+                    v = ui.label(f"{st_b['sl_trg']:.2f}" if st_b.get("sl_trg") is not None else "--") \
+                        .classes("text-lg font-bold")
+                    if editable:
+                        v.classes("cursor-pointer").tooltip("Set a new SL: it replaces the trailing SL")
+                        v.on("click", lambda: rule_dialog(f"{what} (replaces the trailing SL)", kind, None,
+                                                          on_order_set))
+                ui.label(f"Trailing SL (set {src['since'][:5]}) \u00b7 exchange "
+                         + (st_b.get("sl_kind") or "SL-M")).classes("text-xs font-bold text-green-5")
+                if src["replaced"]:
+                    ui.label(f"replaced: {src['replaced']}").classes("text-xs opacity-50 line-through")
+            return
         with card_box(what, "edit" if editable else None):
             with ui.row().classes("items-center gap-1 no-wrap"):
                 if o_rule:
@@ -1367,6 +1397,10 @@ def card_rule_box(name, r, kind, locked):
                      ("no target (trail / SL only)" if sent_none else "as sent")
                      + (" \u00b7 click to add an app rule" if editable else "")) \
                 .classes("text-xs " + ("text-amber-5" if o_rule else "opacity-60"))
+            if kind == "sl":
+                exch = exchange_sl_text(engine._bk(order))
+                if exch:
+                    ui.label(exch[0]).classes("text-xs font-bold " + exch[1])
         return
 
     with card_box(what, "edit" if rule and not locked else None):
@@ -2937,6 +2971,10 @@ def orders_page():
                                                         for x in st["parts"]))
             if engine.trail_text(r):
                 parts.append(engine.trail_text(r))
+            src = engine.sl_source(r)
+            if src:                                     # the trailing SL replaced the SL rule (most recent wins)
+                parts.append(f"SL by the trail since {src['since'][:5]}"
+                             + (f" (replaced {src['replaced']})" if src["replaced"] else ""))
             r["rules_text"] = " \u00b7 ".join(parts) + (f" \u2192 {r['c_done']}" if r.get("c_done") else "")
             r["cx_action"] = ("Retry cancel" if m and m["state"] == "CANCEL FAILED" else "Cancel order") \
                 if engine.entry_cancellable(r) else ""

@@ -86,6 +86,8 @@ def sl_trigger(plan: dict, fill):
         trg = v if sl.get("type") == "LTP" else fill - v
     elif plan.get("max_sl"):
         trg = fill - float(plan["max_sl"])
+    elif plan.get("floor"):                               # trailing SL in charge: the SL it took over (user, 1 Dec)
+        trg = float(plan["floor"])
     else:
         return None
     return bk.round_tick(trg) if trg > 0 else None
