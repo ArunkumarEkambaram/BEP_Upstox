@@ -12,6 +12,7 @@ import asyncio
 import csv
 import json
 import os
+import time
 from datetime import datetime, timedelta
 
 from nicegui import background_tasks, run
@@ -72,6 +73,8 @@ class Engine:
         self._gift_busy = False
         self.option_ltp = {}                                 # (index, strike, opt) -> live LTP for Order Management cards
         self._opt_ltp_busy = False
+        self.option_ltp_at = None                            # when the last 2 s LTP batch was read (shown in exit lines)
+        self._round_stats = None                              # slow 2 s rounds, summarised in the Log once a minute
         self._fast_busy = False                              # check_candle_rules_fast running
         self.log_lines = []
         self.events = []                                     # (seq, {"msg", "type", "title"})
@@ -816,6 +819,8 @@ class Engine:
             if not keys:
                 return
             ltps, _err = await run.io_bound(self.client.fetch_ltp, list(keys))
+            if ltps:
+                self.option_ltp_at = _now()
             for ik, v in (ltps or {}).items():
                 w = keys.get(ik) or keys.get(ik.replace(":", "|"))
                 if w:
@@ -1039,14 +1044,60 @@ class Engine:
             await self.auto_place(name, r["id"])
 
     async def option_tick(self):
-        await self.refresh_option_ltps()
+        parts, t0 = [], time.monotonic()
+        prev_read = self.option_ltp_at
+
+        async def timed(label, coro):
+            t = time.monotonic()
+            await coro
+            parts.append((label, time.monotonic() - t))
+
+        await timed("LTP", self.refresh_option_ltps())
         if self.connected and market_utils.is_market_open():
-            await self.check_live_watch()
-            await self.check_pending_entries()
-            await self.check_limits()
-            await self.check_app_trails()
-            await self.check_candle_rules_fast()             # CANDLE SL / Target right after the candle close
-            await self.broker_tick()
+            await timed("cards", self.check_live_watch())
+            await timed("pending", self.check_pending_entries())
+            await timed("limits", self.check_limits())
+            await timed("trails", self.check_app_trails())
+            await timed("candle SL", self.check_candle_rules_fast())   # CANDLE SL / Target right after the candle close
+            await timed("positions", self.broker_tick())
+            self._note_round(time.monotonic() - t0, parts, prev_read)
+
+    ROUND_SLOW_SEC = 3.0          # a 2 s round longer than this is counted as slow
+    ROUND_GAP_SEC = 4.0           # a gap between two LTP reads longer than this is reported
+    ROUND_REPORT_SEC = 60         # at most one Log line a minute
+
+    def _note_round(self, dur, parts, prev_read, now=None):
+        """Measures the 2 s rounds (user, 1 Dec: SL exits looked slow). One Log line a minute, only when a round
+        took longer than ROUND_SLOW_SEC or two LTP reads were more than ROUND_GAP_SEC apart."""
+        now = now or _now()
+        st = self._round_stats
+        if st is None:
+            st = self._round_stats = {"since": now, "n": 0, "slow": 0, "max": 0.0, "at": "", "parts": "",
+                                      "gap": 0.0, "gap_at": "", "scan": 0}
+        st["n"] += 1
+        if dur > self.ROUND_SLOW_SEC:
+            st["slow"] += 1
+            if self._scan_busy:
+                st["scan"] += 1
+            if dur > st["max"]:
+                st.update(max=dur, at=now.strftime("%H:%M:%S"),
+                          parts=", ".join(f"{k} {v:.1f} s" for k, v in parts if v >= 0.05) or "-")
+        if prev_read is not None and self.option_ltp_at is not None and self.option_ltp_at != prev_read:
+            gap = (self.option_ltp_at - prev_read).total_seconds()
+            if gap > st["gap"]:
+                st.update(gap=gap, gap_at=self.option_ltp_at.strftime("%H:%M:%S"))
+        if (now - st["since"]).total_seconds() < self.ROUND_REPORT_SEC:
+            return
+        if st["slow"] or st["gap"] > self.ROUND_GAP_SEC:
+            bits = []
+            if st["slow"]:
+                bits.append(f"{st['slow']} of {st['n']} rounds over {self.ROUND_SLOW_SEC:.0f} s, longest "
+                            f"{st['max']:.1f} s at {st['at']} ({st['parts']})"
+                            + (f", {st['scan']} while the 10 s scan was running" if st["scan"] else ""))
+            if st["gap"] > self.ROUND_GAP_SEC:
+                bits.append(f"longest gap between two LTP reads {st['gap']:.1f} s (at {st['gap_at']})")
+            self.log(f"Slow 2 s LTP rounds since {st['since'].strftime('%H:%M:%S')}: " + "; ".join(bits) + ".")
+        self._round_stats = None
 
     async def place_watch_order(self, name, row_id, fill_ltp=None, entry_note="", entry=None):
         """Sends the card's order now (market). Signal LTP = the live LTP at the click / at the price hit (dry-run
@@ -1725,6 +1776,7 @@ class Engine:
         if not items:
             return
         self._bk_busy = True
+        read_at = self.option_ltp_at                     # the LTPs this round works with were read then
         try:
             now = _now()
             eod = now.strftime("%H:%M") >= config.EOD_EXIT_TIME
@@ -1757,12 +1809,12 @@ class Engine:
                             f" - {ev['left'] // lot} lot(s) stay", "info", f"{o['index']} partial exit")
             elif kind == "exit":
                 o.update(exit=ev["price"], exit_time=ev["time"][:5], exit_reason=ev["reason"])
-                o["detail"] = f"{o.get('detail', '')} | Exit: {ev['reason']} {ev['time']} @ {ev['price']}".strip(" |")
+                o["detail"] = f"{o.get('detail', '')} | Exit: {ev['reason']} {ev['time']} @ {ev['price']}{self._exit_timing(ev, read_at)}".strip(" |")
                 card = self._card_for_order(o)
                 if card and card.get("status") != "exited":
                     card["status"] = "exited"
                     self.watches[o["index"]].save()
-                self.log(f"{what}: EXIT {ev['reason']} @ {ev['price']}.")
+                self.log(f"{what}: EXIT {ev['reason']} @ {ev['price']}{self._exit_timing(ev, read_at)}.")
                 self.notify(f"{o['index']} {o['strike']}{o['opt']}: exit {ev['reason']} @ {ev['price']}",
                             "info", f"{o['index']} exit {o['strike']}{o['opt']}")
             elif kind == "cancelled":
@@ -1790,6 +1842,18 @@ class Engine:
                 self.log(f"{what}: {ev.get('text', '')}")
         self._rewrite_orders_file()
         self.bump("orders", "watch")
+
+    @staticmethod
+    def _exit_timing(ev, read_at) -> str:
+        """' (LTP read 10:47:32, SL 135.00, 6.60 below)' for the exit Log line (user, 1 Dec: SL exits looked slow)."""
+        bits = []
+        if read_at is not None:
+            bits.append(f"LTP read {read_at.strftime('%H:%M:%S')}")
+        sl = ev.get("sl")
+        if sl is not None and ev.get("reason") in ("SL", "Trailing SL") and ev.get("price") is not None:
+            diff = round(float(sl) - float(ev["price"]), 2)
+            bits.append(f"SL {float(sl):.2f}" + (f", {diff:.2f} below" if diff > 0.004 else ""))
+        return f" ({', '.join(bits)})" if bits else ""
 
     # ------------------------------------------------------------------ manual square-off
     @staticmethod

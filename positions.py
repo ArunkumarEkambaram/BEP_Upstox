@@ -292,7 +292,7 @@ class PositionManager:
     def _closed(self, st, price, reason, now_text, events, key):
         st.update(exit=round(float(price), 2) if price is not None else None, exit_time=now_text,
                   exit_reason=reason, closed=reason, alert="")
-        self._ev(events, key, "exit", price=st["exit"], reason=reason, time=now_text)
+        self._ev(events, key, "exit", price=st["exit"], reason=reason, time=now_text, sl=st.get("sl_trg"))
 
     def _step(self, key, st, ltp, book, now_text, eod, events):
         # 1 -- entry (a Limit / Stop-limit may fill in parts: keep watching it until it is complete)
