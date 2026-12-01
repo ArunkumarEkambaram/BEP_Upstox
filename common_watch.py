@@ -7,9 +7,8 @@ price). On a candle close, a leg TRIGGERS when it closes above its price AND, in
 closes below its price - buffer. The leg must have traded at or below its price first (it is "armed"), so a leg
 already above when the row is added has to come back down and cross up. Either side can trigger, once. Then:
   - not ordered yet: the opponent closing at or above (its price - buffer) marks the row FAILED (red).
-  - ordered: the same rule is the OPPONENT SL -> status "exited" and an exit event; the engine asks the order's
-    position to exit (its exchange SL becomes MARKET, positions.py).
-The order's own Target / SL / trailing SL apply as well.
+  - ordered: NO opponent exit (user, 1 Dec, decision 45): the order exits only by its own SL / Target / trailing
+    SL / square-off / 15:15.
 
 ARMING / TRIGGER: a leg is ARMED once it trades at or below its price after the row was added - a candle close or
 a candle LOW (wick) of a candle that started after the add, or the live LTP (every 2 s, engine.check_live_watch ->
@@ -523,6 +522,11 @@ class CommonWatch:
         self.save()
         return True
 
+    @staticmethod
+    def placed(r) -> bool:
+        """\u26a1 was pressed for this card: an order sent / dry run / sending, or a PENDING entry armed."""
+        return r.get("order_status") in ("SENT", "DRY RUN", "sending", "PENDING") or r.get("order_id") not in (None, "")
+
     def pop_exits(self) -> list:
         out, self._exits = getattr(self, "_exits", []), []
         return out
@@ -687,12 +691,13 @@ class CommonWatch:
                 o = r["opt"]
                 opp = "PE" if o == "CE" else "CE"
                 r.update(last_close=closes[o][t], last_time=label)
-                if closes[opp][t] >= line[opp]:
-                    ordered = r["order_status"] in ("SENT", "DRY RUN")
-                    r.update(status="exited" if ordered else "failed", fail_time=label, fail_close=closes[opp][t],
+                # Before \u26a1 only: the opponent closing back at / above its line = the setup FAILED. Once the order
+                # is placed (sent, dry run, sending, or a PENDING entry armed by \u26a1) the opponent is no longer
+                # an exit: the order exits only by its own SL / Target / trail / square-off / 15:15 (user, 1 Dec,
+                # decision 45).
+                if closes[opp][t] >= line[opp] and not self.placed(r):
+                    r.update(status="failed", fail_time=label, fail_close=closes[opp][t],
                              opp_close=closes[opp][t], exit_close=closes[o][t])
-                    if ordered:
-                        self._exits = getattr(self, "_exits", []) + [dict(r)]
             for o in ("CE", "PE"):
                 r["legs"][o].update(prev_close=closes[o][t], last_close=closes[o][t], last_done=t)
             changed = True
