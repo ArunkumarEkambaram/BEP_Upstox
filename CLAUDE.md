@@ -10,6 +10,7 @@ Related repos: `ArunkumarEkambaram/BEP-AlgoDelta` (port 8083; **frozen since 29 
 - **Always discuss requirements before writing code.** Ask questions with "Suggested:" answers and wait for the user's go-ahead.
 - Work on a branch, open a PR, and merge **only when the user says "merge PR #n"**. This applies to **every** change, docs-only ones included (no direct pushes to the default branch; confirmed again after PR #17).
 - During market hours, **don't push**. Keep work on a local branch until the user says so.
+- **Outside market hours, push and open the PR right away** once a change is built and tested (user, 1 Dec 2026), without waiting for "push and open the PR now". Merging still needs "merge PR #n". During market hours (Mon–Fri 09:00–15:35 IST) the push still waits for the user.
 - **Never change the default branch directly** (no commits, pushes or merges to it on Claude's own initiative), especially near or during market hours. Every change, docs-only ones included, goes to a **new branch**. It's merged later, only when the user says "merge PR #n". The user's running app stays on the default branch it pulled. (Asked on 20 Nov 2026, just before the open. The user can allow an exception in chat, as for PR #23.)
 - After merging, the user runs `git pull` and restarts the app.
 - `__pycache__/`, `settings.json`, `upstox_token.json`, `sandbox_token.json`, `auth.json`, `.storage_secret`, `.nicegui/`, `.venv/`, `orders_*.csv` and `common_watch_*.json` are git-ignored. Never commit them.
