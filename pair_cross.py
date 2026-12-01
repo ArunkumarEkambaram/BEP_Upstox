@@ -248,10 +248,6 @@ class PairCross:
 
     # ------------------------------------------------------------------ views
     @staticmethod
-    def pair_text(r) -> str:
-        return f"Buy {r['up']['strike']}{r['up']['opt']} / opponent {r['dn']['strike']}{r['dn']['opt']}"
-
-    @staticmethod
     def status_text(r) -> str:
         if r["status"] == "watching":
             return f"WATCHING {r['n']}/{int(_cfg('BEP_CROSS_WATCH_CANDLES', 6))}"

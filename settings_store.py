@@ -1,7 +1,7 @@
 """
 settings_store.py - keeps the "once a day" settings in settings.json next to the app, so a restart does
 not ask for them again: strike count, scan interval, max orders/day and each index's order defaults
-(target / SL / trail, quantity, per-type targets, 09:15 values, max SL for candle-SL cards) and the Black-Scholes
+(target / SL / trail, quantity, per-type targets, the 09:15 Pair Auto order max, max SL for candle-SL cards) and the Black-Scholes
 risk-free rate ("bs_rate", %), model ("bs_model") and time ("bs_time"), and the last GIFT - NIFTY gap seen in
 market hours ("gift_gap", for the GIFT -> NIFTY page before the open).
 

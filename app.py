@@ -28,7 +28,6 @@ import page_memory
 import config
 import exit_rules
 import export_utils
-import limit_orders
 import market_utils
 import positions
 import settings_store
@@ -161,7 +160,7 @@ def when_changed(keys, fn, interval: float = 1.0):
 
 
 AUTO_TIP = (f"Auto order. 09:15 rule (from the legs' 09:15 open): a leg that OPENED above its price is ordered at its "
-            f"first timeframe close above, when the LTP is within the Setup max (10 pts) of the price; further above "
+            f"first timeframe close above, when the LTP is within the Setup max ('09:15 Pair Auto order: max points') of the price; further above "
             f"it waits up to {config.PAIR_OPEN_WAIT_MIN} min for the LTP to come within it. Both opened below: the "
             f"first leg whose timeframe candle closes above by {config.PAIR_OPEN_B_END[:5]} (LTP within the max). "
             f"Both opened above: no 09:15 order. After {config.PAIR_AUTO_TO[:5]} until 15:15: the normal Pair rule "
@@ -169,7 +168,7 @@ AUTO_TIP = (f"Auto order. 09:15 rule (from the legs' 09:15 open): a leg that OPE
 
 
 def om_rows(kind, name=None):
-    """Order Management rows of one kind ("same" / "pair" / "star" / "manual"; "pairstar" = Pair + ⭐) for one index, or for all active ones."""
+    """Order Management rows of one kind ("pair" / "star" / "manual"; "pairstar" = Pair + ⭐) for one index, or for all active ones."""
     out = []
     for n in ([name] if name else engine.active()):
         for r in engine.watches[n].rows:
@@ -319,7 +318,7 @@ def root():
             feed_tip = ui.tooltip("")
         mode_badge = ui.badge("").props("rounded")
         app_sl_badge = ui.badge("").props("rounded color=red-9").classes("text-sm px-2 py-1")
-        app_sl_badge.tooltip("Limit orders: the SL / Target are watched by this app - keep this PC on and the app running")
+        app_sl_badge.tooltip("Limit / Stop-limit entries waiting at the exchange (nothing filled yet)")
         loss_badge = ui.badge("").props("rounded color=red-9").classes("text-sm px-2 py-1")
         loss_badge.tooltip("Max loss per day (Dry run orders, closed + open P&L): new orders ask first; a PENDING "
                            "card that fires is not placed")
@@ -383,9 +382,8 @@ def root():
             mode_badge.set_text({"dry": "DRY RUN", "sandbox": "SANDBOX", "live": "LIVE"}[config.BROKER_MODE])
             mode_badge.props("color=" + {"dry": "orange-8", "sandbox": "purple-6", "live": "red"}[config.BROKER_MODE])
         la = engine.limit_active()
-        app_sl_badge.set_text(" · ".join(([f"APP-MANAGED SL ACTIVE ({la['held']}) - keep this PC on"] if la["held"] else [])
-                                         + ([f"LIMIT OPEN ({la['waiting']})"] if la["waiting"] else [])))
-        app_sl_badge.set_visibility(bool(la["held"] or la["waiting"]))
+        app_sl_badge.set_text(f"LIMIT OPEN ({la['waiting']})")
+        app_sl_badge.set_visibility(bool(la["waiting"]))
         ml = engine.max_loss_state(names[0] if names else None)
         loss_badge.set_text(f"MAX LOSS ₹{ml['loss']:,.0f} / {ml['limit']:,.0f}")
         loss_badge.set_visibility(ml["hit"])
@@ -785,7 +783,7 @@ def pair_cross_page():
              f"Both legs must have touched their "
              f"BEP (±{tol:g}) on this candle or the {n_touch - 1} before. Watched 30 min: FAILED if the leg above closes "
              f"below its BEP or the leg below closes above its BEP, else HELD. Live signals alert and are added to "
-             f"Order Management > Pair (prices = BEPs, buffer 0). Independent of the Support board / ⭐.") \
+             f"Order Management > Pair & ⭐ (prices = BEPs, buffer 0). Independent of the Support board / ⭐.") \
         .classes("text-xs opacity-70")
     for name in engine.active():
         step = config.INDEXES[name]["strike_interval"]
@@ -1150,35 +1148,6 @@ def order_mode_toggle():
         return ui.toggle({"strategy": "Strategy", "limit": "Limit", "stoplimit": "Stop-limit"}, value="strategy").props("dense no-caps")
 
 
-def pair_section(rows, place, name):
-    """Pair rows: CE strike vs PE strike around a common price."""
-    card_title(f"Pairs \u2014 CE vs PE ({len(rows)})", "compare_arrows")
-    if not rows:
-        ui.label("No pairs yet - add one above.").classes("text-sm opacity-70")
-        return
-    with ui.grid(columns="240px 60px 60px 170px 1fr 130px 230px 210px").classes("w-full items-center gap-x-3 gap-y-1"):
-        for head in ("Pair", "Buffer", "TF", "Last close CE \u00b7 PE", "Status", "Order", "SL / Target", ""):
-            ui.label(head).classes("stat-label")
-        for r in rows:
-            bg = {"triggered": "bg-green-10 text-green-2", "failed": "bg-red-10 text-red-2",
-                  "exited": "bg-red-10 text-red-2"}.get(r["status"], "")
-            lc = r["legs"]["CE"].get("last_close"), r["legs"]["PE"].get("last_close")
-            closes = " \u00b7 ".join(f"{v:.2f}" if v is not None else "--" for v in lc)
-            for txt in (CommonWatch.pair_title(r), f"{r['buffer']:g}",
-                        CommonWatch.tf_badge(r) + (" · LTP" if r.get("trig_on") == "ltp" else ""), closes, CommonWatch.status_text(r)):
-                ui.label(txt).classes(f"text-sm px-2 py-1 rounded {bg}")
-            order_type_cell(name, r)
-            sl_tgt_cell(name, r)
-            with ui.row().classes("gap-1 no-wrap"):
-                done = r["order_status"] in ("SENT", "DRY RUN", "sending")
-                text = f"Ordered {r['opt']} ({r['order_status']})" if done else \
-                    (f"Place order {r['opt']}" if r["status"] == "triggered" else "Place order")
-                b = ui.button(text, on_click=lambda _e, i=r["id"]: place(i)).props("dense size=sm color=green")
-                b.set_enabled(r["status"] == "triggered" and not done)
-                ui.button(icon="delete", on_click=lambda _e, r=r: confirm_delete(name, r)) \
-                    .props("dense flat size=sm color=grey-6")
-
-
 # ---------------------------------------------------------------------- Order Management cards
 OM_VIEW = {"compact": False}                      # Cards / Compact (table) view, shared by every tab
 CHIP = {"WAITING": "grey-7", "TRIGGERED": "green-7", "SENDING": "blue-7", "ORDERED": "blue-7",
@@ -1223,21 +1192,14 @@ def card_state(r, order=None) -> str:
             if st.get("sl_trg") is not None and st.get("sl_id"):
                 return f"ORDERED · SL {st['sl_trg']:.2f}"
             return f"ORDERED · {os_}"
-        m = limit_orders.parse((order or {}).get("mg"))
-        if m and not limit_orders.held(m):                 # limit order with nothing filled yet
-            return limit_orders.state_text(m)
         exited = r["status"] == "exited" or (order is not None and trade_tracker._f(order.get("exit")) is not None)
         sq = str((order or {}).get("sq") or "")
         if exited:
-            if m and m.get("exit"):
-                return f"EXITED · {limit_orders.exit_label(m)}"
             return "EXITED · Manual" if engine.squared_off(order or {}) else "EXITED"
         if sq.startswith("SENT"):
             return "SQUARING OFF"
         if sq.startswith("FAILED"):
             return "SQUARE-OFF FAILED"
-        if m:
-            return f"FILLED @ {m['fill']:.2f}" + (" · PARTIAL" if limit_orders.pending(m) else "")
         return f"ORDERED · {os_}"
     if r["status"] == "failed":
         return "FAILED"
@@ -1338,15 +1300,11 @@ def card_rule_box(name, r, kind, locked):
     else:
         d_type, d_val = cfg["sl_type"], cfg["sl"]
     order = engine.row_order(r) if locked else None
-    m = limit_orders.parse(order.get("mg")) if order else None
-    if m:                                             # limit order: the rule the app watches
-        if m.get(kind):
-            d_type, d_val = m[kind]["type"], m[kind]["value"]
-    elif order:                                       # show what was actually sent with the order
+    if order:                                         # show what was actually sent with the order
         prm = trade_tracker._params(order)
         if prm.get(kind) is not None:
             d_type, d_val = prm[kind + "_type"], prm[kind]
-    sent_none = bool(order) and not m and kind == "tgt" and exit_rules.is_none(rule)   # PR #48: sent with no target
+    sent_none = bool(order) and kind == "tgt" and exit_rules.is_none(rule)   # PR #48: sent with no target
 
     def on_set(new_rule):
         if engine.watches[name].set_custom(r["id"], kind, new_rule):
@@ -1354,7 +1312,7 @@ def card_rule_box(name, r, kind, locked):
                        + (f"set to {exit_rules.describe(new_rule)}" if new_rule else "back to default"))
             engine.bump("watch")
 
-    if order is not None:                             # ordered: app-watched rule (limit: replaces; strategy: on top)
+    if order is not None:                             # ordered: the rule now in charge (an edit replaces it)
         o_rule = engine.order_rule(order, kind)
         editable = engine.order_rule_editable(order)
 
@@ -1385,24 +1343,15 @@ def card_rule_box(name, r, kind, locked):
                 if o_rule:
                     ui.icon("candlestick_chart" if o_rule["type"] == "CANDLE" else "trending_flat").classes("text-sm")
                 v = ui.label(f"{o_rule['value']:.2f}" if o_rule else
-                             ("--" if m else ("None" if sent_none else f"{d_val:g} {d_type}"))) \
+                             ("None" if sent_none else f"{d_val:g} {d_type}")) \
                     .classes("text-lg font-bold")
                 if editable:
                     v.classes("cursor-pointer")
-                    v.on("click", lambda: rule_dialog(f"{what} (app-watched)", kind, o_rule, on_order_set,
-                                                      allow_none=bool(m)))
+                    v.on("click", lambda: rule_dialog(f"{what} (app-watched)", kind, o_rule, on_order_set))
                     if o_rule:
                         ui.button(icon="close", on_click=lambda: on_order_set(None)) \
                             .props("flat dense round size=xs color=red") \
-                            .tooltip(f"Remove the {what} (no {what} left)" if m else "Remove the app rule")
-            if m:                                     # limit / stop-limit: the app holds the only rule
-                sub = exit_rules.describe(o_rule) if o_rule else ("none" + (" \u00b7 click to set" if editable else ""))
-                if kind == "sl":
-                    lvl, trailed = limit_orders.sl_level(m)
-                    if lvl is not None and (trailed or (o_rule and o_rule["type"] != "CANDLE")):
-                        sub += f" \u00b7 at {lvl:g}" + (" (trailed)" if trailed else "")
-                ui.label(sub + " \u00b7 app").classes("text-xs text-amber-5")
-                return
+                            .tooltip("Remove the app rule")
             ui.label(exit_rules.describe(o_rule) + " \u00b7 app" if o_rule else
                      ("no target (trail / SL only)" if sent_none else "as sent")
                      + (" \u00b7 click to add an app rule" if editable else "")) \
@@ -1428,13 +1377,7 @@ def card_rule_box(name, r, kind, locked):
         else:
             if locked:
                 ui.label(f"{d_val:g} {d_type}").classes("text-lg font-bold")
-                sub = "as sent" if order else "Setup"
-                if m:
-                    sub = "app-watched"
-                    lvl, trailed = limit_orders.sl_level(m) if kind == "sl" else (limit_orders.tgt_level(m), False)
-                    if lvl is not None:
-                        sub += f" \u00b7 at {lvl:g}" + (" (trailed)" if trailed else "")
-                ui.label(sub).classes("text-xs " + ("text-amber-5" if m else "opacity-60"))
+                ui.label("as sent" if order else "Setup").classes("text-xs opacity-60")
             else:
                 ui.label(f"Set {what}").classes("text-blue-5 font-medium cursor-pointer") \
                     .on("click", lambda: rule_dialog(f"Add {what}", kind, None, on_set, allow_none=True))
@@ -1458,11 +1401,8 @@ def trail_dialog(name, r, cur=None, on_save=None, note=None):
             ui.label("Once the high reaches entry + Trigger, SL = high \u2212 Gap (in steps of Point); it never moves "
                      "down. Gap = Trigger moves the SL to cost at the trigger.").classes("text-xs opacity-70")
         fields.bind_visibility_from(on, "value")
-        sl_rule = exit_rules.parse((r or {}).get("c_sl"))
-        ui.label(note or ("Watched by the app for this limit order (no change after placing)."
-                          if (r or {}).get("entry_mode") == "limit" else
-                          "Moves this order's exchange SL up (modify), checked on the live LTP every 2 s.")
-                 ).classes("text-xs opacity-70")
+        ui.label(note or "Moves this order's exchange SL up (modify), checked on the live LTP every 2 s.") \
+            .classes("text-xs opacity-70")
 
         def save():
             if on.value:
@@ -1511,26 +1451,10 @@ def card_trail_box(name, r, locked):
     order = engine.row_order(r) if locked else None
     own = bool(r.get("c_trail"))
     with card_box("Trailing", "edit" if not locked and own else None):
-        m = limit_orders.parse(order.get("mg")) if order else None
-        if m:                                         # limit order: the app's own trailing SL (editable, PR #42)
-            t = m.get("trail")
-            v = ui.label(f"{t['trigger']:g} / {t['gap']:g}" if t else "OFF").classes(
-                "text-lg font-bold" + ("" if t else " opacity-70"))
-            lvl, trailed = limit_orders.sl_level(m)
-            ui.label("app-watched" + (f" \u00b7 SL {lvl:g}" if t and trailed else
-                                      f" \u00b7 step {t['step']:g}" if t else "")).classes("text-xs text-amber-5")
-            if engine.order_rule_editable(order):
-                cur = {"on": True, "type": "LTP", "trigger": t["trigger"], "point": t["step"], "gap": t["gap"]} if t \
-                    else {**engine.setup_trail(name), "on": True}
-                v.classes("cursor-pointer")
-                v.on("click", lambda _e=None, cur=cur: trail_dialog(
-                    name, r, cur=cur, on_save=lambda tr: engine.set_order_trail(order["id"], tr),
-                    note="Watched by the app on the live LTP. This replaces the order's trailing SL."))
-            return
         if order:                                     # app trail if set, else what was actually sent
             prm = trade_tracker._params(order)
             st_o = engine._bk(order)                  # broker position: the trail lives in its plan (moves the SL)
-            t = engine.order_trail(order) if st_o else engine.app_trail(order)
+            t = engine.order_trail(order)
             editable = engine.order_rule_editable(order)
             if t and st_o:
                 v = ui.label(f"{t['trigger']:g} / {t['gap']:g}").classes("text-lg font-bold")
@@ -1538,11 +1462,6 @@ def card_trail_box(name, r, locked):
                 ui.label("moves the exchange SL" + (f" \u00b7 SL {lvl:g}" if lvl is not None else
                                                     f" \u00b7 step {t.get('step', 1):g}")
                          + (" \u00b7 click to change" if editable else "")).classes("text-xs text-amber-5")
-            elif t:
-                v = ui.label(f"{t['trigger']:g} / {t['gap']:g}").classes("text-lg font-bold")
-                lvl = engine.trail_level(t, trade_tracker._f(order.get("entry")))
-                ui.label("app-watched" + (f" \u00b7 SL {lvl:g}" if lvl is not None else f" \u00b7 step {t['step']:g}")
-                         + (" \u00b7 hit" if t.get("done") else "")).classes("text-xs text-amber-5")
             elif prm["trail"] and prm["is_sl"]:
                 v = ui.label(f"{prm['trigger']:g} / {prm['gap']:g}").classes("text-lg font-bold")
                 ui.label(f"as sent \u00b7 step {prm['step']:g}").classes("text-xs opacity-60")
@@ -1620,19 +1539,6 @@ def edit_dialog(name, r):
     dlg.open()
 
 
-def cancel_warning(o):
-    """Orange box: other orders on the same option that AlgoDelta's cancel_order (no order id) may also hit."""
-    side = engine.cancel_side_effects(o)
-    if not side:
-        return
-    with ui.card().classes("w-full bg-orange-10 text-orange-2"):
-        ui.label("cancel_order has no order id, so it may also cancel the pending orders of:").classes("text-sm font-medium")
-        for g in side:
-            m = limit_orders.parse(g.get("mg"))
-            ui.label("\u2022 " + engine.order_label(g) + (" (its limit order)" if m else
-                                                         " (its SL / Target orders at the broker!)")).classes("text-sm")
-
-
 def confirm_delete(name, r):
     order = engine.row_order(r)
     open_limit = order is not None and engine.entry_cancellable(order)
@@ -1641,13 +1547,11 @@ def confirm_delete(name, r):
         if open_limit:
             ui.label("Its Limit / Stop-limit order is still open at the exchange: deleting cancels it first (by its "
                      "order ID; other orders on this option are not touched).").classes("text-sm text-orange-4")
-            if order.get("mg"):
-                cancel_warning(order)
         elif r.get("order_status") == "PENDING":
             ui.label("Its pending entry stops (nothing was sent yet).").classes("text-sm opacity-70")
         ui.label("An order already placed stays in Order Details"
                  + (" and its exchange SL / app Target keep running." if order is not None and order.get("bk")
-                    else " and its app SL / Target keep running." if order is not None and order.get("mg") else ".")) \
+                    else ".")) \
             .classes("text-sm opacity-70")
 
         async def go():
@@ -1660,32 +1564,10 @@ def confirm_delete(name, r):
 
 
 def cancel_limit_dialog(order_id):
-    """Confirm AlgoDelta cancel_order for an open limit order (or retry a failed cancel)."""
+    """Confirm cancelling this order's unfilled Limit / Stop-limit entry (by its order ID)."""
     o = next((x for x in engine.order_log if x["id"] == order_id), None)
     if o is not None and engine._bk(o):
-        return cancel_entry_dialog(o)
-    m = limit_orders.parse(o.get("mg")) if o else None
-    if not limit_orders.cancellable(m):
-        return
-    retry = m["state"] == "CANCEL FAILED"
-    sym = market_utils.option_symbol(o["index"], o.get("expiry") or engine.monitors[o["index"]].expiry, o["strike"], o["opt"])
-    with ui.context.client.layout, ui.dialog() as dlg, ui.card().style("width: 440px"):
-        ui.label(("Retry cancel " if retry else "Cancel limit order ") + sym).classes("text-lg font-bold")
-        ui.label(f"Limit {m['price']:.2f} \u00b7 {engine.order_label(o)} \u00b7 {o.get('status')}").classes("text-sm")
-        if limit_orders.held(m):
-            ui.label(f"{m['filled']} already filled at {m['fill']:.2f}: only the rest is cancelled; the filled part "
-                     "stays protected by the app SL / Target.").classes("text-sm text-amber-5")
-        cancel_warning(o)
-        ui.label("Sends AlgoDelta cancel_order. Live: the Upstox order book confirms it (else CANCEL FAILED and "
-                 "Retry). Dry run: cancelled at once.").classes("text-xs opacity-70")
-
-        async def go():
-            dlg.close()
-            await engine.cancel_limit(o["id"])
-        with ui.row().classes("w-full justify-end gap-2"):
-            ui.button("Close", on_click=dlg.close).props("flat")
-            ui.button("Retry cancel" if retry else "Cancel order", icon="cancel", on_click=go).props("color=orange-9")
-    dlg.open()
+        cancel_entry_dialog(o)
 
 
 def modify_entry_dialog(order_id):
@@ -1785,7 +1667,6 @@ def square_off_dialog(order_id):
     if not o:
         return
     retry = str(o.get("sq") or "").startswith("FAILED")
-    group = engine.open_on_option(o["index"], o["strike"], o["opt"], exclude_id=o["id"])
     lots = engine.open_lots(o) or trade_tracker._f(o.get("qty")) or 1       # after partial exits: what stays
     units = lots * config.INDEXES.get(o["index"], {}).get("lot_size", 1)
     entry, ltp = trade_tracker._f(o.get("entry")), trade_tracker._f(o.get("ltp_live"))
@@ -2043,13 +1924,12 @@ def order_card(name, r, place, live, note=None):
                                   on_click=lambda: partial_exit_dialog(order["id"])) \
                             .props("dense unelevated no-caps color=deep-orange-8") \
                             .tooltip("Close some of the lots now (market); the rest stays with its SL")
-                m = limit_orders.parse(order.get("mg")) if order is not None else None
                 if order is not None and engine.entry_modifiable(order):
                     ui.button("Modify", icon="edit_note", on_click=lambda: modify_entry_dialog(order["id"])) \
                         .props("dense unelevated no-caps color=primary") \
                         .tooltip("Change the lots / trigger / limit of this waiting order (in place)")
                 if order is not None and engine.entry_cancellable(order):
-                    ui.button("Retry cancel" if m and m["state"] == "CANCEL FAILED" else "Cancel order",
+                    ui.button("Cancel order",
                               icon="cancel", on_click=lambda: cancel_limit_dialog(order["id"])) \
                         .props("dense unelevated no-caps color=orange-9") \
                         .tooltip("Cancel this order's unfilled Limit / Stop-limit entry (by its order ID)")
@@ -2158,7 +2038,6 @@ def order_card(name, r, place, live, note=None):
             ui.label(CommonWatch.status_text(r)).classes("opacity-80")
             if r.get("order_status"):
                 ui.label(f"Order: {r['order_status']}" + (f" · {order.get('time', '')}" if order else "")).classes("opacity-80")
-            msg_lbl = ui.label("").classes("text-amber-5")
 
     def refresh():
         o = engine.row_order(r)
@@ -2173,17 +2052,12 @@ def order_card(name, r, place, live, note=None):
                 lbl.set_text("--" if gap is None else f"{gap:+.2f} {'above' if gap >= 0 else 'below'}")
                 lbl.classes(remove="text-green-5 text-red-5 opacity-60")
                 lbl.classes(add="opacity-60" if gap is None else ("text-green-5" if gap >= 0 else "text-red-5"))
-        mo = limit_orders.parse(o.get("mg")) if o else None
         if entry_lbl is not None:
             entry = o.get("entry") if o else None
-            if trade_tracker._f(entry) is None and limit_orders.held(mo):
-                entry = mo["fill"]                      # live: order-book fill until the trade book has it
             bst = engine._bk(o) if o else None
             if trade_tracker._f(entry) is None and bst and bst.get("fill") is not None:
                 entry = bst["fill"]
             entry_lbl.set_text(_num_text(entry) if o else "--")
-        msg_lbl.set_text((f"Stop-limit {mo['trigger']:.2f} \u2192 {mo['price']:.2f}: " if mo and mo.get("trigger") else
-                          f"Limit {mo['price']:.2f}: " if mo else "") + (mo.get("msg", "") if mo else ""))
         pnl = trade_tracker._f(o.get("pnl")) if o else None
         pts = trade_tracker._f(o.get("points")) if o else None
         live = engine.open_pnl(o) if pnl is None else None   # open position: (LTP - Entry) x qty, every 2 s
@@ -2879,10 +2753,10 @@ def orders_page():
             ui.button("Square off all", icon="logout", on_click=square_off_all_dialog).props("dense color=red-8")
             ui.button("CSV", icon="download", on_click=lambda: ui.download(
                 export_utils.build_csv(engine.display_rows(), ORDER_EXPORT_COLUMNS),
-                f"algodelta_orders_{datetime.now().strftime('%Y-%m-%d')}.csv")).props("dense outline")
+                f"bep_orders_{datetime.now().strftime('%Y-%m-%d')}.csv")).props("dense outline")
             ui.button("XLSX", icon="download", on_click=lambda: ui.download(
                 export_utils.build_xlsx(engine.display_rows(), ORDER_EXPORT_COLUMNS),
-                f"algodelta_orders_{datetime.now().strftime('%Y-%m-%d')}.xlsx")).props("dense outline")
+                f"bep_orders_{datetime.now().strftime('%Y-%m-%d')}.xlsx")).props("dense outline")
     summary = ui.label("").classes("text-sm")
     with ui.card().classes("w-full"):
         table = ui.table(columns=ORDER_COLUMNS, rows=[], row_key="id").classes("w-full").props("dense flat")
@@ -2908,12 +2782,10 @@ def orders_page():
         with ui.row().classes("w-full items-baseline justify-end gap-3 px-2 pt-2 border-t border-slate-700"):
             total_lbl = ui.label("").classes("text-lg font-bold")      # bottom of the table: total P&L (user, 1 Dec)
             total_sub = ui.label("").classes("text-xs opacity-70")
-    ui.label("LIVE (SENT) orders: Entry / Exit are the real fills from today's Upstox trade book (refreshed every "
-             f"{config.TRADES_REFRESH_SECONDS} s). DRY RUN orders: Entry = LTP at the signal; Exit is simulated from "
-             "1-minute candles with the order's Target / SL / trailing SL (SL first if both hit in one minute; "
-             "closed at 15:15 if still open). Captured Points = Exit \u2212 Entry. LIMIT orders (Manual Entry): "
-             "Entry = the fill; the SL / Target / trailing SL are watched by the app on the live LTP "
-             "(square-off when hit, once).").classes("text-xs opacity-70")
+    ui.label("Entry / Exit are the order's fills: from the Upstox order book (Live), assumed at the LTP (Sandbox) "
+             "or the paper broker on the live LTP (Dry run). The SL is an SL-M order at the exchange; the target, "
+             "the trail moves and CANDLE rules are watched by the app (exit = the SL order becomes MARKET). "
+             "Captured Points = Exit \u2212 Entry.").classes("text-xs opacity-70")
 
     table.add_slot("body-cell-rules", '''
         <q-td key="rules" :props="props" style="white-space: normal; max-width: 220px">
@@ -2931,7 +2803,7 @@ def orders_page():
         cfg = config.AUTO_ORDER.get(r["index"], {})
         with ui.context.client.layout, ui.dialog() as dlg, ui.card().style("width: 460px"):
             ui.label(f"{r['index']} {r['strike']}{r['opt']} \u2014 SL / Target").classes("text-lg font-bold")
-            lim = bool(r.get("mg")) or bool(engine._bk(r))
+            lim = bool(engine._bk(r))
             ui.label("A change REPLACES this order's SL / Target. LTP / POINT SL: the exchange SL order is moved; "
                      "CANDLE: watched by the app on candle closes (the max SL stays at the exchange); Target: watched "
                      "by the app, at the target the SL order becomes MARKET.").classes("text-xs opacity-70")
@@ -2986,12 +2858,6 @@ def orders_page():
         for r in engine.order_log:
             parts = [f"{'SL' if k == 'sl' else 'Tgt'} {exit_rules.describe(exit_rules.parse(r.get('c_' + k)))}"
                      for k in ("sl", "tgt") if exit_rules.parse(r.get("c_" + k))]
-            m = limit_orders.parse(r.get("mg"))
-            if m:                                       # limit order: state + the rules the app watches
-                parts = [(limit_orders.state_text(m) or f"FILLED {m['filled']} @ {m['fill']:.2f}"),
-                         "App " + (limit_orders.describe(m) or "no SL / Target")] + parts
-                if m.get("exit"):
-                    parts.append(m["exit"])
             st = engine._bk(r)
             if st:                                      # broker position: where its SL is now
                 parts.append(positions.summary(st))
@@ -3006,8 +2872,7 @@ def orders_page():
                 parts.append(f"SL by the trail since {src['since'][:5]}"
                              + (f" (replaced {src['replaced']})" if src["replaced"] else ""))
             r["rules_text"] = " \u00b7 ".join(parts) + (f" \u2192 {r['c_done']}" if r.get("c_done") else "")
-            r["cx_action"] = ("Retry cancel" if m and m["state"] == "CANCEL FAILED" else "Cancel order") \
-                if engine.entry_cancellable(r) else ""
+            r["cx_action"] = "Cancel order" if engine.entry_cancellable(r) else ""
             r["rules_edit"] = engine.order_rule_editable(r)
             r["md_action"] = bool(engine._bk(r)) and engine.entry_modifiable(r)
             sq = str(r.get("sq") or "")
@@ -3155,7 +3020,7 @@ def broker_card():
                             show_mode()
                             return
                         with ui.dialog() as dlg, ui.card():
-                            ui.label("Switch to LIVE? Every order (09:15, Order Management, Test order) will be a real "
+                            ui.label("Switch to LIVE? Every order (Order Management, Pair Auto order, Test order) will be a real "
                                      "Upstox order with real money.")
                             with ui.row():
                                 ui.button("Cancel", on_click=dlg.close)
@@ -3325,8 +3190,8 @@ def broker_card():
 
 
 def order_defaults_card(name):
-    """Setup > Order defaults: quantity, Target / SL / trail, per-type targets, 09:15 values and the exchange
-    max SL for cards whose SL is CANDLE only (was "AlgoDelta order settings" before BEP Upstox PR 3)."""
+    """Setup > Order defaults: quantity, Target / SL / trail, per-type targets, the 09:15 Pair Auto order max and
+    the exchange max SL for cards whose SL is CANDLE only."""
     ad_cfg = config.AUTO_ORDER[name]
     with ui.card().classes("w-full"):
         card_title(f"{name} — Order defaults", "tune")

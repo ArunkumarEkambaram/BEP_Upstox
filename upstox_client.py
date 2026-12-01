@@ -142,58 +142,7 @@ class UpstoxClient:
         except Exception as e:
             return None, str(e)
 
-    def fetch_option_instrument_keys(self, underlying_key: str, expiry_date: str, strikes: list):
-        """
-        Resolves each tracked strike to its CE/PE instrument_key for the given expiry.
-        Returns ({strike: {"CE": instrument_key_or_None, "PE": instrument_key_or_None}}, None)
-        or (None, error). Needed because historical candles are fetched per
-        instrument_key, unlike the live option chain which returns LTP directly.
-        """
-        contracts, err = self.fetch_option_contracts(underlying_key, expiry_date)
-        if contracts is None:
-            return None, err
-
-        wanted = set(strikes)
-        result = {s: {"CE": None, "PE": None} for s in strikes}
-        for c in contracts:
-            strike = c.get("strike_price")
-            if strike is None or int(strike) not in wanted:
-                continue
-            strike = int(strike)
-            opt_type = c.get("instrument_type")  # 'CE' or 'PE'
-            ik = c.get("instrument_key")
-            if opt_type in ("CE", "PE") and ik:
-                result[strike][opt_type] = ik
-        return result, None
-
     # ---------------------------------------------------------- minute candles (for backtest)
-    def fetch_minute_candles(self, instrument_key: str, date_str: str):
-        """
-        Returns (candles, None) or (None, error). candles is a list of
-        [timestamp, open, high, low, close, volume, oi], oldest-first.
-
-        Uses the historical endpoint for past dates (Upstox has no historical
-        data for a day still in progress) and the intraday endpoint when
-        date_str is today.
-        """
-        encoded_key = quote(instrument_key, safe="")
-        today_str = datetime.now(IST).strftime("%Y-%m-%d")
-
-        if date_str == today_str:
-            url = f"{BASE_V3}/historical-candle/intraday/{encoded_key}/minutes/1"
-        else:
-            url = f"{BASE_V3}/historical-candle/{encoded_key}/minutes/1/{date_str}/{date_str}"
-
-        try:
-            resp = requests.get(url, headers=self.headers, timeout=15)
-            if resp.status_code != 200:
-                return None, f"HTTP {resp.status_code}: {resp.text[:200]}"
-            candles = resp.json().get("data", {}).get("candles", [])
-            candles = sorted(candles, key=lambda c: c[0])  # oldest-first
-            return candles, None
-        except Exception as e:
-            return None, str(e)
-
 
     def fetch_intraday_candles(self, instrument_key: str, interval_minutes: int = 5):
         """

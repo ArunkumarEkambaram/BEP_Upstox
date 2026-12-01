@@ -22,7 +22,6 @@ import brokers
 import config
 import exit_rules
 import gift_nifty
-import limit_orders
 import market_feed
 import market_utils
 import near_bep
@@ -38,7 +37,7 @@ from common_watch import CommonWatch  # noqa: F401  (also used for pair titles)
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ORDER_FILE_COLUMNS = ["id", "time", "index", "opt", "strike", "kind", "bep", "ltp", "status", "detail", "payload",
-                      "expiry", "qty", "exit", "exit_time", "exit_reason", "c_sl", "c_tgt", "c_done", "sq", "mg", "c_trail",
+                      "expiry", "qty", "exit", "exit_time", "exit_reason", "c_sl", "c_tgt", "c_done", "sq", "c_trail",
                       "bk", "ik", "filled_qty"]
 ORDER_LOCKED = ("SENT", "DRY RUN", "sending")
 ORDER_STATUS = {"dry_run": "DRY RUN", "sent": "SENT", "failed": "FAILED", "blocked": "BLOCKED"}
@@ -93,9 +92,6 @@ class Engine:
         self.bep_upload_text = {n: "" for n in config.INDEXES}
         self.scan_timer = None
         self._scan_busy = False
-        self._trades_at = 0.0
-        self._book_at = 0.0                                  # last Upstox order-book read (limit orders)
-        self._limit_busy = False
         config.BROKER_MODE = "dry"                           # broker orders: always start in Dry run (PR 2)
         self.sandbox_token, self.sandbox_saved = settings_store.load_sandbox_token()
         self.broker = self._make_broker()
@@ -206,7 +202,6 @@ class Engine:
                 r.setdefault(k, "--")
             r.setdefault("ltp_live", "")
             r.setdefault("sq", "")
-            r.setdefault("mg", "")
             r.setdefault("c_trail", "")
             r.setdefault("bk", "")
         return rows
@@ -237,8 +232,6 @@ class Engine:
                 w.writeheader()
                 for r in self.order_log:
                     row = {k: r.get(k, "") for k in ORDER_FILE_COLUMNS}
-                    if r.get("status") != "DRY RUN" and not r.get("bk"):   # (old AlgoDelta rows: from Upstox)
-                        row.update(exit="", exit_time="", exit_reason="")
                     if r.get("_bk"):
                         row["bk"] = json.dumps(r["_bk"])
                     w.writerow(row)
@@ -257,7 +250,7 @@ class Engine:
             "qty": (sig.get("params") or {}).get("qty") or config.AUTO_ORDER[sig["index"]]["qty"],
             "entry": "--", "exit": "--", "ltp_live": "", "points": "--", "pnl": "--",
             "c_sl": (sig.get("app_rules") or {}).get("c_sl", ""), "c_tgt": (sig.get("app_rules") or {}).get("c_tgt", ""),
-            "c_done": "", "sq": "", "mg": sig.get("mg", ""),
+            "c_done": "", "sq": "",
             "c_trail": (sig.get("app_rules") or {}).get("c_trail", ""),
             "bk": json.dumps(res["bk"]) if res.get("bk") else "", "ik": (res.get("bk") or {}).get("ik", ""),
             "filled_qty": "",
@@ -668,7 +661,7 @@ class Engine:
     # ------------------------------------------------------------------ common price watch
     @staticmethod
     def default_target(name, kind: str):
-        """(type, value) a new Order Management row starts with: kind 'same', 'pair' or 'star'."""
+        """(type, value) a new Order Management row starts with: kind 'pair', 'star' or 'manual'."""
         cfg = config.AUTO_ORDER[name]
         return cfg.get("tgt_type", "POINT"), float(cfg.get(f"tgt_{kind}", cfg.get("tgt", 50)))
 
@@ -745,7 +738,7 @@ class Engine:
         others = self.open_on_option(name, r["strike"], r["opt"])
         key = (name, int(r["strike"]), r["opt"])
         others += [o for o in self.order_log if o not in others and self._opt_key(o) == key
-                   and o.get("status") in ("SENT", "DRY RUN") and (positions.entry_open(self._bk(o)) or limit_orders.pending(limit_orders.parse(o.get("mg"))))]   # entry sent, not filled yet
+                   and o.get("status") in ("SENT", "DRY RUN") and positions.entry_open(self._bk(o))]   # entry sent, not filled yet
         if others:
             return skip(f"{r['strike']}{r['opt']} already has an open order ({', '.join(self.order_label(o) for o in others)})")
         cfg = config.AUTO_ORDER[name]
@@ -1316,8 +1309,6 @@ class Engine:
             await timed("cards", self.check_live_watch())
             await timed("pending", self.check_pending_entries())
             await timed("expire", self.expire_cards())
-            await timed("limits", self.check_limits())
-            await timed("trails", self.check_app_trails())
             await timed("candle SL", self.check_candle_rules_fast())   # CANDLE SL / Target right after the candle close
             await timed("positions", self.broker_tick())
             self._note_round(time.monotonic() - t0, parts, prev_read)
@@ -1488,7 +1479,7 @@ class Engine:
     async def handle_pair_exits(self, name):
         """Opponent SL of a pair: the order exits through its position (exchange SL -> MARKET, next 2 s tick).
         Skipped if the order already has an exit (target / SL / trail hit first)."""
-        cw, mon = self.watches[name], self.monitors[name]
+        cw = self.watches[name]
         for ev in cw.pop_exits():
             row = next((o for o in self.order_log if o["id"] == ev.get("order_id")), None)
             opp = "PE" if ev["opt"] == "CE" else "CE"
@@ -1500,18 +1491,7 @@ class Engine:
                 continue
             already = isinstance(row.get("exit"), (int, float)) or trade_tracker._f(row.get("exit")) is not None \
                 or self.squared_off(row)
-            m = limit_orders.parse(row.get("mg"))
-            if m is not None and not already:              # limit order: square off a fill, cancel what is open
-                if self.is_open(row):
-                    res = await self.square_off(row["id"], "Opponent SL")
-                    status = ORDER_STATUS.get(res["status"], res["status"].upper()) if res else "not needed"
-                elif limit_orders.cancellable(m):
-                    res = await self.cancel_limit(row["id"], "Opponent SL")
-                    status = "limit cancel " + (ORDER_STATUS.get(res["status"], res["status"].upper()) if res else "-")
-                else:
-                    status = "not needed"
-                self.log(f"Pair {CommonWatch.pair_title(ev)}: {why} - limit order: {status}.")
-            elif already:
+            if already:
                 self.log(f"Pair {CommonWatch.pair_title(ev)}: {why}, but the order had already exited - nothing to do.")
                 status = "not needed"
             elif self._bk(row):
@@ -1704,42 +1684,27 @@ class Engine:
     async def refresh_order_tracking(self):
         if not any(r.get("status") in trade_tracker.TRACKED for r in self.order_log):
             return
-        trades = None
-        now_ts = datetime.now().timestamp()
-        if any(r.get("status") == "SENT" and not r.get("bk") for r in self.order_log) and \
-                now_ts - self._trades_at >= config.TRADES_REFRESH_SECONDS:
-            trades, t_err = await run.io_bound(self.client.fetch_trades_for_day)
-            self._trades_at = now_ts
-            if trades is None:
-                self.log(f"Upstox trade book unavailable ({t_err}); Entry/Exit not updated.")
         expiries = {n: self.monitors[n].expiry for n in self.monitors}
         try:
             live_ids = {r["id"] for r in self.order_log if self.is_open(r) or self.entry_open(r)}
-            updates, _err = await run.io_bound(trade_tracker.compute, self.client, self.order_log, expiries, trades,
+            updates, _err = await run.io_bound(trade_tracker.compute, self.client, self.order_log, expiries,
                                                None, dict(self.option_ltp), live_ids)
         except Exception as ex:
             self.log(f"Order tracking error: {ex}")
             return
         if updates:
-            new_exits, custom_exits = [], []
+            custom_exits = []
             for r in self.order_log:
                 if r["id"] in updates:
                     u = updates[r["id"]]
                     hit = u.pop("custom_hit", None)
-                    if hit and (r.get("status") == "SENT" or self._bk(r)) and not r.get("c_done") \
-                            and not self.squared_off(r):
+                    if hit and self._bk(r) and not r.get("c_done") and not self.squared_off(r):
                         custom_exits.append((r, hit))
-                    if u.pop("exit_new", False):
-                        u["detail"] = f"{r.get('detail', '')} | Exit: {u['exit_reason']} {u['exit_time']}".strip(" |")
-                        new_exits.append(r)
                     r.update(u)
-            for r in new_exits:
-                self.log(f"DRY RUN {r['index']} {r['opt']} {r['strike']}: simulated exit {r['exit_reason']} at "
-                         f"{r['exit_time']}, price {r['exit']} -> {r['points']} points, P&L {r['pnl']}")
             for r, hit in custom_exits:
                 if not r.get("c_done"):                   # the fast check may have done it meanwhile
                     self._apply_custom_exit(r, hit)
-            if new_exits or custom_exits:
+            if custom_exits:
                 self._rewrite_orders_file()
             self.bump("orders")
 
@@ -2000,14 +1965,13 @@ class Engine:
         st = self._bk(o)
         if st:
             return st.get("etype", bk.MARKET) != bk.MARKET and positions.entry_open(st)
-        m = limit_orders.parse(o.get("mg"))
-        return bool(m) and limit_orders.pending(m)
+        return False
 
     def entry_cancellable(self, o) -> bool:
         st = self._bk(o)
         if st:
             return self.entry_open(o) and not st.get("cancel_req") and st.get("mode") == config.BROKER_MODE
-        return limit_orders.cancellable(limit_orders.parse(o.get("mg")))
+        return False
 
     def entry_modifiable(self, o) -> bool:
         """A broker Limit / Stop-limit entry that still waits (or is partly filled) can be modified in place."""
@@ -2199,17 +2163,9 @@ class Engine:
         return str(r.get("sq") or "").startswith(("SENT", "DRY RUN"))
 
     def is_open(self, r) -> bool:
-        """Order still holds a position as far as the app knows: placed, no exit yet, not squared off.
-        A limit order holds one only once something is filled."""
+        """Order still holds a position: a placed broker position (positions.py) with something filled and no exit."""
         st = self._bk(r)
-        if st:
-            return r.get("status") in ("SENT", "DRY RUN") and positions.is_open(st)
-        m = limit_orders.parse(r.get("mg"))
-        if m is not None and not limit_orders.held(m):
-            return False
-        return (r.get("status") in ("SENT", "DRY RUN") and trade_tracker._f(r.get("exit")) is None
-                and not self.squared_off(r) and not str(r.get("c_done") or "").endswith(("SENT", "DRY RUN"))
-                and "Square-off SENT" not in str(r.get("detail") or ""))
+        return bool(st) and r.get("status") in ("SENT", "DRY RUN") and positions.is_open(st)
 
     def open_on_option(self, index, strike, opt, exclude_id=None) -> list:
         """Open orders on the same option (asked before placing another order on it)."""
@@ -2223,24 +2179,6 @@ class Engine:
     @staticmethod
     def order_label(o) -> str:
         return f"#{o['id']} {o.get('kind', 'Opening candle')} {o.get('time', '')}"
-
-    async def _exit_ltp(self, o):
-        """LTP for a dry-run manual exit: a fresh Upstox quote, else the cards' / tracker's last LTP."""
-        try:
-            expiries = {n: self.monitors[n].expiry for n in self.monitors}
-            ik = await run.io_bound(trade_tracker._instrument_key, self.client, o, expiries)
-            if ik and self.connected:
-                ltps, _err = await run.io_bound(self.client.fetch_ltp, [ik])
-                v = (ltps or {}).get(ik) or (ltps or {}).get(ik.replace("|", ":"))
-                if v is not None:
-                    return round(float(v), 2)
-        except Exception:
-            pass
-        for v in (self.option_ltp.get((o.get("index"), int(float(o.get("strike") or 0)), o.get("opt"))),
-                  trade_tracker._f(o.get("ltp_live")), trade_tracker._f(o.get("entry")), trade_tracker._f(o.get("ltp"))):
-            if v is not None:
-                return round(float(v), 2)
-        return None
 
     async def square_off(self, order_id, reason="Manual square-off"):
         """Exits THIS order only: its exchange SL order becomes MARKET (or a market SELL without one) on the next
@@ -2276,37 +2214,7 @@ class Engine:
                 results.append(await self.square_off(o["id"], "Square off all"))
         return [r for r in results if r]
 
-    # ------------------------------------------------------------------ Manual Entry LIMIT orders (limit_orders.py)
-    def _limit_rules(self, name, r):
-        """(sl, tgt, trail, app_rules) for a limit card. LTP / POINT SL and Target (the card's own, else Setup) and
-        the trailing SL are watched by the app on the live LTP; a CANDLE rule goes to c_sl / c_tgt instead (checked
-        on candle closes, like any app-watched rule; no trailing with a CANDLE SL)."""
-        cfg = config.AUTO_ORDER[name]
-        defaults = {"sl": (cfg.get("sl_type", "POINT"), cfg.get("sl")), "tgt": self.row_target(name, r)}
-        out, app_rules = {}, {}
-        for k in ("sl", "tgt"):
-            rule = exit_rules.parse(r.get("c_" + k))
-            if rule is None:
-                t, v = defaults[k]
-                try:
-                    rule = exit_rules.make_rule(k, t if t in ("LTP", "POINT") else "POINT", float(v), custom=False)
-                except (TypeError, ValueError):
-                    rule = None
-            if exit_rules.is_none(rule):              # Target None (PR #48): no app target
-                out[k] = None
-            elif rule and rule["type"] == "CANDLE":
-                app_rules["c_" + k] = json.dumps({**rule, "set_at": ""})
-                out[k] = None
-            else:
-                out[k] = {"type": rule["type"], "value": float(rule["value"])} if rule else None
-        tr = self.row_trail(name, r)
-        trail = {"trigger": float(tr["trigger"]), "gap": float(tr["gap"]), "step": float(tr["point"] or 1)} \
-            if tr["on"] and out["sl"] else None
-        return out["sl"], out["tgt"], trail, app_rules
-
-    def _limit_save(self, o, m):
-        o["mg"] = limit_orders.dump(m)
-
+    # ------------------------------------------------------------------ Limit / Stop-limit entries
     @staticmethod
     def _opt_key(o):
         try:
@@ -2314,34 +2222,15 @@ class Engine:
         except (KeyError, TypeError, ValueError):
             return None
 
-    def cancel_side_effects(self, o) -> list:
-        """Other orders on the same option that AlgoDelta's cancel_order (no order id) may also hit: other open
-        limit orders, and open strategy orders whose SL / Target orders wait at the broker."""
-        k = self._opt_key(o)
-        out = []
-        for x in self.order_log:
-            if x["id"] == o["id"] or self._opt_key(x) != k:
-                continue
-            mx = limit_orders.parse(x.get("mg"))
-            if (mx is None and self.is_open(x)) or limit_orders.pending(mx):
-                out.append(x)
-        return out
-
     def limit_active(self) -> dict:
-        """Counts for the header banner: limit orders waiting at the exchange / positions protected by the app."""
-        waiting = held = 0
+        """Count for the header banner: Limit / Stop-limit entries waiting at the exchange (nothing filled yet)."""
+        waiting = 0
         for o in self.order_log:
             st = self._bk(o)
             if st:                                    # broker position: its SL is at the exchange
                 if self.entry_open(o) and st.get("fill") is None:
                     waiting += 1
-                continue
-            m = limit_orders.parse(o.get("mg"))
-            if m and limit_orders.pending(m) and not limit_orders.held(m):
-                waiting += 1
-            elif m and self.is_open(o):
-                held += 1
-        return {"waiting": waiting, "held": held}
+        return {"waiting": waiting}
 
     async def place_limit_order(self, name, row_id):
         """⚡ on a Limit / Stop-limit card (PR 4): a LIMIT BUY at the card's price, or an SL BUY (stop-limit:
@@ -2380,7 +2269,7 @@ class Engine:
 
     async def cancel_limit(self, order_id, reason="Cancelled by you"):
         """Cancels THIS order's unfilled Limit / Stop-limit entry by its order ID (a filled part stays, with its
-        exchange SL). Done on the next 2 s tick. Old AlgoDelta rows (mg) can't be cancelled from here."""
+        exchange SL). Done on the next 2 s tick."""
         o = next((x for x in self.order_log if x["id"] == order_id), None)
         st = self._bk(o)
         if st:
@@ -2396,164 +2285,9 @@ class Engine:
             self._rewrite_orders_file()
             self.bump("orders", "watch")
             return {"status": "sent", "message": "cancel requested"}
-        return await self._cancel_old_limit(order_id, reason)
+        return None
 
-    async def _cancel_old_limit(self, order_id, reason="Cancelled by you"):
-        """Sends AlgoDelta cancel_order for a limit order still open at the exchange (or CANCEL FAILED: retry).
-        Live: CANCEL SENT, then the Upstox order book confirms it (else CANCEL FAILED after
-        LIMIT_CANCEL_CONFIRM_SECONDS). Dry run: CANCELLED at once. Not blocked by Pause algo / the daily limit."""
-        o = next((x for x in self.order_log if x["id"] == order_id), None)
-        if not o or not limit_orders.cancellable(limit_orders.parse(o.get("mg"))):
-            return None
-        mon = self.monitors.get(o["index"])
-        side = self.cancel_side_effects(o)
-        res = {"status": "failed", "message": f"cancel of old limit orders: not available (PR 4) - cancel "
-               f"{o['strike']}{o['opt']} in the Upstox app", "detail": "PR 4"}
-        self.log(res["message"])
-        if side:
-            self.log(f"WARNING: cancel_order has no order id - it may also cancel the pending orders of "
-                     + ", ".join(self.order_label(x) for x in side) + f" on {o['strike']}{o['opt']}.")
-        t = _stamp()
-        m = limit_orders.parse(o.get("mg"))                 # fresh: it may have changed while sending
-        kept = f"; {m['filled']} filled at {m['fill']:.2f} stay protected" if limit_orders.held(m) else ""
-        if o.get("status") == "DRY RUN":
-            m.update(state="CANCELLED", msg=f"Cancelled {t} ({reason}, dry run){kept}")
-        elif res["status"] == "sent":
-            m.update(state="CANCEL SENT", cancel_ts=datetime.now().timestamp(),
-                     msg=f"cancel_order sent {t} ({reason}); waiting for Upstox to confirm")
-            self._book_at = 0.0                              # read the order book at the next tick
-        else:
-            m.update(state="CANCEL FAILED",
-                     msg=f"cancel_order {ORDER_STATUS.get(res['status'], res['status']).upper()} {t}: {res['detail']}")
-        self._limit_save(o, m)
-        o["detail"] = f"{o.get('detail', '')} | Cancel ({reason}) {t}: {m['state']}".strip(" |")
-        self._rewrite_orders_file()
-        self.notify(f"{o['index']} {o['strike']}{o['opt']}: limit {m['price']:.2f} - {m['state']} ({reason}){kept}",
-                    {"CANCELLED": "info", "CANCEL SENT": "warning"}.get(m["state"], "negative"),
-                    f"{o['index']} cancel {o['strike']}{o['opt']}")
-        self.bump("orders", "watch")
-        return res
-
-    def _limit_event(self, o, m, events):
-        what = f"{o['index']} {o['strike']}{o['opt']}"
-        for ev in events:
-            if ev == "filled":
-                self._trades_at = 0.0                    # fetch the fill from the trade book at the next scan
-                note = f"LIMIT FILLED {m['filled']} at {m['fill']:.2f}"
-                o["detail"] = f"{o.get('detail', '')} | {note} {m.get('fill_time', '')}".strip(" |")
-                self.log(f"{what}: {note} - app SL / Target active ({limit_orders.describe(m) or 'none set'}).")
-                self.notify(f"{what}: {note} - app SL / Target active.", "positive", f"{o['index']} limit filled")
-            elif ev == "more":
-                self.log(f"{what}: limit now {m['filled']} filled, average {m['fill']:.2f}.")
-            elif ev == "cancelled":
-                self.log(f"{what}: limit order CANCELLED ({m['msg']}).")
-                self.notify(f"{what}: limit {m['price']:.2f} cancelled.", "info")
-            elif ev == "rejected":
-                o["detail"] = f"{o.get('detail', '')} | {m['msg']}".strip(" |")
-                self.log(f"{what}: limit order {m['msg']}")
-                self.notify(f"{what}: limit order {m['msg']}", "negative", f"{o['index']} limit rejected")
-
-    async def check_limits(self, now=None):
-        """Every OPTION_LTP_SECONDS in market hours: follows the limit orders and protects their fills.
-        Live: reads the Upstox order book (every LIMIT_POLL_SECONDS while one is open / being cancelled).
-        Dry run: fills at the price once the LTP is at or below it. Then the app's SL / Target / trailing SL are
-        checked on the live LTP and a hit sends squareoff_position (once). At 15:15: open limits are cancelled and
-        filled ones squared off."""
-        if self._limit_busy or not any(o.get("mg") for o in self.order_log):
-            return
-        self._limit_busy = True
-        dirty = False
-        try:
-            now = now or _now()
-            t, ts = _stamp(), datetime.now().timestamp()
-            eod = now >= now.replace(hour=exit_rules.EXIT_TIME.hour, minute=exit_rules.EXIT_TIME.minute,
-                                     second=0, microsecond=0)
-
-            def mine(pred):
-                return [o for o in self.order_log if pred(o, limit_orders.parse(o.get("mg")))]
-
-            # 1. live orders: the Upstox order book
-            live = mine(lambda o, m: m and o.get("status") == "SENT" and limit_orders.pending(m))
-            if live and ts - self._book_at >= config.LIMIT_POLL_SECONDS:
-                self._book_at = ts
-                book, err = await run.io_bound(self.client.fetch_order_book)
-                if book is None:
-                    self.log(f"Upstox order book unavailable ({err}); limit orders not updated.")
-                else:
-                    expiries = {n: self.monitors[n].expiry for n in self.monitors}
-                    taken = {limit_orders.parse(o["mg"]).get("oid") for o in mine(lambda o, m: m and m.get("oid"))}
-                    for o in live:
-                        m = limit_orders.parse(o.get("mg"))
-                        ik = await run.io_bound(trade_tracker._instrument_key, self.client, o, expiries)
-                        hit = limit_orders.match_order(book, m, ik, taken - {m.get("oid")})
-                        if hit is None:
-                            continue
-                        taken.add(hit.get("order_id"))
-                        before = limit_orders.dump(m)
-                        events = limit_orders.apply_book(m, hit, t)
-                        if limit_orders.dump(m) != before:
-                            self._limit_save(o, m)
-                            dirty = True
-                        self._limit_event(o, m, events)
-
-            # 2. a cancel Upstox has not confirmed in time
-            for o in mine(lambda o, m: m and m.get("state") == "CANCEL SENT" and m.get("cancel_ts")):
-                m = limit_orders.parse(o["mg"])
-                if ts - m["cancel_ts"] >= config.LIMIT_CANCEL_CONFIRM_SECONDS:
-                    m.update(state="CANCEL FAILED",
-                             msg="Cancel not confirmed by Upstox - Retry cancel, or cancel it in Upstox")
-                    self._limit_save(o, m)
-                    dirty = True
-                    self.log(f"{o['index']} {o['strike']}{o['opt']}: {m['msg']}")
-                    self.notify(f"{o['index']} {o['strike']}{o['opt']}: {m['msg']}", "negative",
-                                f"{o['index']} cancel failed")
-
-            # 3. dry run fills
-            for o in mine(lambda o, m: m and o.get("status") == "DRY RUN" and m.get("state") == "OPEN"):
-                m = limit_orders.parse(o["mg"])
-                before = limit_orders.dump(m)
-                filled = limit_orders.dry_fill(m, self.option_ltp.get(self._opt_key(o)), t)
-                if limit_orders.dump(m) != before:                # filled, or a stop-limit triggered
-                    self._limit_save(o, m)
-                    dirty = True
-                if filled:
-                    self._limit_event(o, m, ["filled"])
-                elif m.get("triggered") and '"triggered": false' in before:
-                    self.log(f"{o['index']} {o['strike']}{o['opt']}: {m['msg']}")
-
-            # 4. 15:15: cancel what is still open at the exchange (once)
-            if eod:
-                for o in mine(lambda o, m: limit_orders.cancellable(m) and not m.get("eod_cancel")):
-                    m = limit_orders.parse(o["mg"])
-                    m["eod_cancel"] = True
-                    self._limit_save(o, m)
-                    await self.cancel_limit(o["id"], "15:15")
-
-            # 5. app SL / Target / trailing SL on the live LTP; 15:15 square-off
-            for o in mine(lambda o, m: m and not m.get("exit") and self.is_open(o)):
-                m = limit_orders.parse(o["mg"])
-                ltp = self.option_ltp.get(self._opt_key(o))
-                high = m.get("high")
-                reason = "App 15:15 square-off" if eod else limit_orders.check_exit(m, ltp)
-                if not reason:
-                    if m.get("high") != high:
-                        self._limit_save(o, m)
-                        dirty = True
-                    continue
-                m["exit"] = f"{reason} {t}"
-                self._limit_save(o, m)
-                self.log(f"{o['index']} {o['strike']}{o['opt']}: {reason} hit (LTP {ltp}, "
-                         f"{limit_orders.describe(m)}) - squaring off.")
-                await self.square_off(o["id"], reason)
-        except Exception as ex:
-            self.log(f"Limit order check error: {ex}")
-        finally:
-            self._limit_busy = False
-            if dirty:
-                self._rewrite_orders_file()
-                self.bump("orders", "watch")
-
-    # ------------------------------------------------------------------ app-watched trailing SL (normal orders)
+    # ------------------------------------------------------------------ trailing SL of a placed order
     @staticmethod
     def _trail_json(tr) -> str:
         return json.dumps({"trigger": float(tr["trigger"]), "gap": float(tr["gap"]),
@@ -2562,25 +2296,16 @@ class Engine:
 
     @staticmethod
     def app_trail(o):
-        """The order's app-watched trailing SL (dict) or None. Limit orders keep theirs in mg instead."""
+        """A card's / order row's c_trail (dict) or None (a card's trail, turned into the position plan at ⚡)."""
         try:
             t = json.loads(o.get("c_trail") or "null")
         except (TypeError, ValueError):
             return None
         return t if isinstance(t, dict) and "trigger" in t else None
 
-    @staticmethod
-    def trail_level(t, entry):
-        """Current level of an app trailing SL: None until the high reaches entry + trigger."""
-        high = t.get("high")
-        if entry is None or high is None or high < entry + t["trigger"]:
-            return None
-        step = t.get("step") or 1
-        return round(entry + int((high - t["gap"] - entry) // step) * step, 2)
-
     def set_order_trail(self, order_id, trail) -> bool:
-        """Adds / changes (trail with on=True) or removes an app-watched trailing SL on a placed order (not a limit
-        order, not the 09:15 order). It runs on the live LTP every 2 s; AlgoDelta's own trail (if sent) stays."""
+        """Adds / changes (trail with on=True) or removes the trailing SL of a placed broker position: it moves the
+        exchange SL (positions.py); the most recent SL setting wins (decision 36)."""
         o = next((x for x in self.order_log if x["id"] == order_id), None)
         if not o or not self.order_rule_editable(o):
             return False
@@ -2621,56 +2346,7 @@ class Engine:
             self._rewrite_orders_file()
             self.bump("orders", "watch")
             return True
-        if o.get("mg"):                                  # limit / stop-limit: replaces mg.trail (PR #42)
-            m = limit_orders.parse(o["mg"])
-            on = bool(trail and trail.get("on"))
-            m["trail"] = {"trigger": float(trail["trigger"]), "gap": float(trail["gap"]),
-                          "step": float(trail.get("point") or 1)} if on else None
-            self._limit_save(o, m)
-            self.log(f"{o['index']} {o['strike']}{o['opt']} limit order: app trailing SL " + (
-                f"set (trigger {trail['trigger']:g}, gap {trail['gap']:g}, point {trail.get('point', 1):g})"
-                if on else "removed") + ".")
-            self._rewrite_orders_file()
-            self.bump("orders", "watch")
-            return True
-        o["c_trail"] = self._trail_json(trail) if trail and trail.get("on") else ""
-        self.log(f"{o['index']} {o['strike']}{o['opt']} order: app trailing SL " + (
-            f"set (trigger {trail['trigger']:g}, gap {trail['gap']:g}, point {trail.get('point', 1):g})"
-            if o["c_trail"] else "removed") + ".")
-        self._rewrite_orders_file()
-        self.bump("orders", "watch")
-        return True
-
-    async def check_app_trails(self):
-        """Every OPTION_LTP_SECONDS in market hours: app trailing SLs of open orders on the live LTP. Once the high
-        reaches entry + trigger, SL = high - gap (steps of point), never down; LTP at or below it -> square-off
-        (once). Entry = the order's Entry (Upstox fill live, signal LTP in dry run)."""
-        dirty = False
-        for o in list(self.order_log):
-            t = self.app_trail(o)
-            if not t or t.get("done") or o.get("mg") or self._bk(o) or not self.is_open(o):
-                continue
-            entry = trade_tracker._f(o.get("entry"))
-            ltp = self.option_ltp.get(self._opt_key(o))
-            if entry is None or ltp is None:
-                continue
-            if t.get("high") is None:
-                t["high"] = entry
-            level = self.trail_level(t, entry)
-            if level is not None and ltp <= level:
-                t["done"] = f"{_stamp()} at {level:g}"
-                o["c_trail"] = json.dumps(t)
-                self.log(f"{o['index']} {o['strike']}{o['opt']}: app trailing SL hit (LTP {ltp}, level {level:g}) "
-                         "- squaring off.")
-                await self.square_off(o["id"], "App trailing SL")
-                continue
-            if ltp > t["high"]:
-                t["high"] = round(ltp, 2)
-                o["c_trail"] = json.dumps(t)
-                dirty = True
-        if dirty:
-            self._rewrite_orders_file()
-            self.bump("orders", "watch")
+        return False
 
     def trail_text(self, o) -> str:
         """e.g. "Trail 20/19 (app) · SL 155" for the card / Order Details."""
@@ -2682,12 +2358,7 @@ class Engine:
             lvl = positions.trail_level(tr, st.get("fill"), st.get("high"))
             return (f"Trail {tr['trigger']:g}/{tr['gap']:g}" + (f" \u00b7 SL {lvl:g}" if lvl is not None else "")
                     + (f" \u00b7 exchange SL {st['sl_trg']:.2f}" if st.get("sl_trg") is not None else ""))
-        t = self.app_trail(o)
-        if not t:
-            return ""
-        lvl = self.trail_level(t, trade_tracker._f(o.get("entry")))
-        return (f"Trail {t['trigger']:g}/{t['gap']:g} (app)" + (f" \u00b7 SL {lvl:g}" if lvl is not None else "")
-                + (f" \u2192 hit {t['done']}" if t.get("done") else ""))
+        return ""
 
     # ------------------------------------------------------------------ per-order SL / Target (Order Details)
     @staticmethod
@@ -2695,22 +2366,12 @@ class Engine:
         if Engine._bk(None, r):   # broker position: an edit REPLACES its rule (SL: the exchange order is modified)
             return r.get("status") in ("SENT", "DRY RUN") and positions.is_open(r["_bk"]) and \
                 not r["_bk"].get("exit_req") and r["_bk"].get("mode") == config.BROKER_MODE
-        m = limit_orders.parse(r.get("mg"))
-        if m:                     # limit / stop-limit (PR #42): the app holds its rules, so an edit REPLACES them
-            return (r.get("status") in ("SENT", "DRY RUN") and not m.get("exit") and not r.get("c_done")
-                    and not Engine.squared_off(r) and trade_tracker._f(r.get("exit")) is None
-                    and (limit_orders.pending(m) or limit_orders.held(m)))
-        return (r.get("status") in ("SENT", "DRY RUN") and r.get("kind", "Opening candle") != "Opening candle"
-                and trade_tracker._f(r.get("exit")) is None and not r.get("c_done") and not Engine.squared_off(r))
-
-    @staticmethod
-    def is_opening(r) -> bool:
-        return r.get("kind", "Opening candle") == "Opening candle" and not r.get("mg")
+        return False
 
     @staticmethod
     def order_rule(o, kind):
         """The SL / Target rule an order is watched with now (dict or None): its app rule (c_sl / c_tgt); for a
-        limit / stop-limit order also the LTP / POINT rule kept in mg."""
+        broker position also its plan's LTP / POINT rule."""
         rule = exit_rules.parse(o.get("c_" + kind))
         if exit_rules.is_none(rule):
             rule = None
@@ -2718,9 +2379,6 @@ class Engine:
         if rule is None and st and (st.get("plan") or {}).get(kind):
             p = st["plan"][kind]
             return exit_rules.make_rule(kind, p["type"], p["value"], custom=False)
-        m = limit_orders.parse(o.get("mg"))
-        if rule is None and m and m.get(kind):
-            rule = exit_rules.make_rule(kind, m[kind]["type"], m[kind]["value"], custom=False)
         return rule
 
     @staticmethod
@@ -2750,29 +2408,14 @@ class Engine:
 
     @staticmethod
     def order_trail(o):
-        """App trailing SL of an order as {"trigger", "gap", "step", ...} (limit orders: from mg) or None."""
+        """Trailing SL of a placed order as {"trigger", "gap", "step"} (its position plan) or None."""
         st = Engine._bk(None, o)
-        if st:
-            return (st.get("plan") or {}).get("trail")
-        m = limit_orders.parse(o.get("mg"))
-        if m:
-            return m.get("trail")
-        return Engine.app_trail(o)
-
-    def _set_limit_rule(self, o, kind, rule):
-        """Limit / stop-limit order: replaces its SL / Target. LTP / POINT go to mg (live LTP check), CANDLE to
-        c_sl / c_tgt (candle closes); None removes it."""
-        m = limit_orders.parse(o["mg"])
-        if exit_rules.is_none(rule):                  # Target None = no target, the same as removing it
-            rule = None
-        m[kind] = {"type": rule["type"], "value": float(rule["value"])} if rule and rule["type"] != "CANDLE" else None
-        o["c_" + kind] = json.dumps({**rule, "set_at": _stamp()}) if rule and rule["type"] == "CANDLE" else ""
-        self._limit_save(o, m)
+        return (st.get("plan") or {}).get("trail") if st else None
 
     def set_order_custom(self, row_id, kind, rule):
         """Sets (rule) or clears (None) an order's own SL / Target after it was placed. Watched by the app.
         Broker position (BEP Upstox): the new rule REPLACES the old one (an LTP / POINT SL moves the exchange SL
-        order). Limit / stop-limit order (old path, PR 4): the new rule REPLACES the old one."""
+        order)."""
         r = next((o for o in self.order_log if o["id"] == row_id), None)
         if not r or not self.order_rule_editable(r):
             return False
@@ -2806,20 +2449,7 @@ class Engine:
             self._rewrite_orders_file()
             self.bump("orders", "watch")
             return True
-        if r.get("mg"):
-            self._set_limit_rule(r, kind, rule)
-            self.log(f"{r['index']} {r['strike']}{r['opt']} limit order: {'SL' if kind == 'sl' else 'Target'} "
-                     + (f"changed to {exit_rules.describe(rule)}" if rule else "removed") + " (app-watched).")
-            self._rewrite_orders_file()
-            self.bump("orders", "watch")
-            return True
-        r["c_" + kind] = json.dumps({**rule, "set_at": _stamp()}) if rule else ""
-        what = "SL" if kind == "sl" else "Target"
-        self.log(f"{r['index']} {r['strike']}{r['opt']} order: {what} "
-                 + (f"set to {exit_rules.describe(rule)}" if rule else "removed"))
-        self._rewrite_orders_file()
-        self.bump("orders")
-        return True
+        return False
 
 
 engine = Engine()
