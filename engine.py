@@ -23,6 +23,7 @@ import config
 import exit_rules
 import gift_nifty
 import limit_orders
+import market_feed
 import market_utils
 import notifier
 import positions
@@ -76,6 +77,11 @@ class Engine:
         self.option_ltp_at = None                            # when the last 2 s LTP batch was read (shown in exit lines)
         self._round_stats = None                              # slow 2 s rounds, summarised in the Log once a minute
         self._fast_busy = False                              # check_candle_rules_fast running
+        self._tick_busy = False                              # option_tick running (2 s timer or an early feed round)
+        self.feed = market_feed.MarketFeed(self.log, grace=config.FEED_CLOSE_GRACE_SEC, stale=config.FEED_STALE_SEC)
+        self.ltp_source = ""                                 # "feed" / "REST": where the last option LTPs came from
+        self.option_ik = {}                                  # (index, strike, opt) -> instrument key (2 s round)
+        self._sec_done = None                                # last seconds-candle boundary an early round ran for
         self.log_lines = []
         self.events = []                                     # (seq, {"msg", "type", "title"})
         self.event_seq = 0
@@ -313,6 +319,7 @@ class Engine:
             self.user_name, self.connection_text = info, f"Connected ({info})"
             settings_store.save_token(token, _now().strftime("%Y-%m-%d"))
             self.log("Upstox token verified and saved for today.")
+            self.feed.set_token(token)
         else:
             self.connection_text = f"Connection failed - {info}"
             self.log(f"Token test failed: {info}")
@@ -818,9 +825,20 @@ class Engine:
                         keys[ik] = w
             if not keys:
                 return
-            ltps, _err = await run.io_bound(self.client.fetch_ltp, list(keys))
+            self.feed.set_keys(keys)                 # the live feed follows the same options
+            self.option_ik = {w: ik for ik, w in keys.items()}
+            ltps = {}
+            for ik in keys:                          # live feed first; the REST call only for what it lacks
+                v = self.feed.ltp(ik)
+                if v is not None:
+                    ltps[ik] = v
+            missing = [ik for ik in keys if ik not in ltps]
+            if missing:
+                rest, _err = await run.io_bound(self.client.fetch_ltp, missing)
+                ltps.update(rest or {})
             if ltps:
                 self.option_ltp_at = _now()
+                self.ltp_source = "REST" if missing else "feed"
             for ik, v in (ltps or {}).items():
                 w = keys.get(ik) or keys.get(ik.replace(":", "|"))
                 if w:
@@ -996,7 +1014,8 @@ class Engine:
         for name in self.active():
             await self._pair_opens(name, now)
             fired, changed = self.watches[name].live_step(
-                lambda strike, opt, name=name: self.option_ltp.get((name, int(strike), opt)), now)
+                lambda strike, opt, name=name: self.option_ltp.get((name, int(strike), opt)), now,
+                close_of=lambda strike, opt, end, name=name: self._feed_close(name, strike, opt, end))
             auto = [r for r in fired if r.get("trig_how") == "auto" or r.get("auto_fire")]
             fired = [r for r in fired if r not in auto]
             for r in fired:
@@ -1006,6 +1025,72 @@ class Engine:
             if changed:
                 self.bump("watch")
             await self._auto_fired(name, auto)
+
+    def _feed_close(self, name, strike, opt, end):
+        """Seconds-candle close from the live feed: the price, "wait" (decided within the grace) or None."""
+        ik = self.option_ik.get((name, int(strike), opt))
+        fs, close = self.feed.close_at(ik, end.timestamp()) if ik else ("none", None)
+        return close if fs == "ok" else ("wait" if fs == "wait" else None)
+
+    async def feed_tick(self):
+        """Every FEED_CHECK_SECONDS: keeps the live feed connected on trading days (FEED_FROM-FEED_TO) and, while it
+        is live, runs the 2 s round at once when the feed shows something due: an app exit or a Dry-run fill on
+        the LTP (positions.exit_due), a CANDLE SL / Target close, or a 10 / 15 / 30 s Pair candle close."""
+        now = _now()
+        hm = now.strftime("%H:%M")
+        on = bool(config.FEED_ENABLED and self.connected and market_utils.is_trading_day(now)
+                  and config.FEED_FROM <= hm < config.FEED_TO)
+        try:
+            self.feed.ensure(on)
+        except Exception as ex:
+            self.log(f"Live feed start error: {ex}")
+            return
+        if not on or self._tick_busy or not self.feed.live() or not market_utils.is_market_open(now):
+            return
+        why = self._feed_due(now)
+        if why:
+            await self.option_tick()
+
+    def _feed_due(self, now):
+        paper = config.BROKER_MODE == "dry"
+        session0 = now.replace(hour=exit_rules.SESSION_START.hour, minute=exit_rules.SESSION_START.minute,
+                               second=0, microsecond=0)
+        mins = int((now - session0).total_seconds() // 60)
+        for o in self.order_log:
+            st = self._bk(o)
+            if not st or st.get("closed") or st.get("mode") != config.BROKER_MODE:
+                continue
+            ik = st.get("ik") or o.get("ik")
+            if not ik:
+                continue
+            if positions.exit_due(st, self.feed.ltp(ik), paper):
+                return "exit"
+            if paper and (st.get("exit_id") or st.get("part_id")):
+                return "exit sent"                     # Dry run: record the paper fill now (no API call)
+            if not positions.is_open(st) or st.get("exit_req") or o.get("c_done") or self.squared_off(o):
+                continue
+            for tf in {int(x.get("tf") or 5) for x in trade_tracker.custom_rules(o) if x.get("type") == "CANDLE"}:
+                if mins < tf:
+                    continue
+                b = session0 + timedelta(minutes=(mins // tf) * tf)
+                if (o.get("_fast") or {}).get(tf) != b.isoformat() and \
+                        0 <= (now - b).total_seconds() <= self.FAST_CANDLE_UNTIL and \
+                        self.feed.close_at(ik, b.timestamp())[0] == "ok":
+                    return "candle"
+        if CommonWatch.auto_window(now):              # 10 / 15 / 30 s Pair candles (Auto order, 09:15-09:30)
+            t0 = CommonWatch._hms(now, config.PAIR_AUTO_FROM)
+            for name in self.active():
+                for r in self.watches[name].rows:
+                    if not (r.get("tf_sec") and CommonWatch.auto_active(r, now)):
+                        continue
+                    tf = int(r["tf_sec"])
+                    b = t0 + timedelta(seconds=int((now - t0).total_seconds() // tf) * tf)
+                    if b > t0 and (now - b).total_seconds() >= config.FEED_CLOSE_GRACE_SEC \
+                            and self._sec_done != (r["id"], b) and (r.get("sc") or {}).get("i") != \
+                            int((now - t0).total_seconds() // tf):
+                        self._sec_done = (r["id"], b)
+                        return "seconds candle"
+        return None
 
     async def _pair_opens(self, name, now):
         """09:15 Pair Auto order rule: the legs' 09:15 open (Upstox OHLC, one call for every row still without it)
@@ -1044,6 +1129,16 @@ class Engine:
             await self.auto_place(name, r["id"])
 
     async def option_tick(self):
+        """The 2 s round (app.timer); feed_tick also runs it early when the live feed shows an exit / close due."""
+        if self._tick_busy:
+            return
+        self._tick_busy = True
+        try:
+            await self._option_round()
+        finally:
+            self._tick_busy = False
+
+    async def _option_round(self):
         parts, t0 = [], time.monotonic()
         prev_read = self.option_ltp_at
 
@@ -1455,29 +1550,39 @@ class Engine:
                     continue
                 b = session0 + timedelta(minutes=(mins // tf) * tf)
                 age = (now - b).total_seconds()
-                if self.FAST_CANDLE_FROM <= age <= self.FAST_CANDLE_UNTIL and \
-                        o.setdefault("_fast", {}).get(tf) != b.isoformat():
-                    due.append((o, st, rules, tf, b))
+                if 0 <= age <= self.FAST_CANDLE_UNTIL and o.setdefault("_fast", {}).get(tf) != b.isoformat():
+                    due.append((o, st, rules, tf, b, age))
         if not due:
             return
         self._fast_busy = True
         try:
             expiries = {n: self.monitors[n].expiry for n in self.monitors}
-            for o, st, rules, tf, b in due:
+            for o, st, rules, tf, b, age in due:
                 if o.get("c_done") or st.get("exit_req"):
                     continue
-                ik = await run.io_bound(trade_tracker._instrument_key, self.client, o, expiries)
-                if not ik:
-                    continue
-                candles, _err = await run.io_bound(self.client.fetch_intraday_candles, ik, 1)
-                if not self._has_candle(candles, b - timedelta(minutes=1)):   # the minute closing this bucket
-                    continue                               # not published yet: look again on the next tick
+                src = ""
+                ik = st.get("ik") or o.get("ik")
+                fs, close = self.feed.close_at(ik, b.timestamp()) if ik else ("none", None)
+                if fs == "wait":
+                    continue                               # the feed decides it within FEED_CLOSE_GRACE_SEC
+                if fs == "ok":                             # live feed: the last trade before the boundary
+                    m = (b - timedelta(minutes=1)).isoformat()
+                    candles, src = [[m, close, close, close, close, 0]], ", live feed"
+                else:                                      # REST: Upstox publishes the closing minute ~15 s later
+                    if age < self.FAST_CANDLE_FROM:
+                        continue
+                    ik = ik or await run.io_bound(trade_tracker._instrument_key, self.client, o, expiries)
+                    if not ik:
+                        continue
+                    candles, _err = await run.io_bound(self.client.fetch_intraday_candles, ik, 1)
+                    if not self._has_candle(candles, b - timedelta(minutes=1)):   # the minute closing this bucket
+                        continue                           # not published yet: look again on the next tick
                 o["_fast"][tf] = b.isoformat()
                 hit = exit_rules.evaluate(st.get("fill"), (st.get("fill_time") or o.get("time", ""))[:8],
                                           candles, rules, _now(), eod=False)
                 if hit and not o.get("c_done") and not st.get("exit_req"):
                     lag = (_now() - b).total_seconds()
-                    self._apply_custom_exit(o, hit, how=f" [{lag:.0f} s after the close]")
+                    self._apply_custom_exit(o, hit, how=f" [{lag:.0f} s after the close{src}]")
                     self._rewrite_orders_file()
                     self.bump("orders", "watch")
         except Exception as ex:

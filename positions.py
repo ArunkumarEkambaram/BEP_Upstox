@@ -107,6 +107,37 @@ def trail_level(trail: dict, entry, high):
     return bk.round_tick(entry + int((high - float(trail["gap"]) - entry) // step) * step)
 
 
+def exit_due(st, ltp, paper=False) -> bool:
+    """True when the live LTP alone already asks for an action of the next tick (user, 1 Dec: the live feed
+    runs that tick at once instead of up to 2 s later): an app exit (target, trailing SL, SL through, as in step
+    4 of _step), or in Dry run (paper) an exchange SL / Limit / Stop-limit order that this LTP fills."""
+    if not st or st.get("closed") or ltp is None:
+        return False
+    ltp = float(ltp)
+    if entry_open(st):
+        if not paper or st.get("fill") is not None:
+            return False
+        et = st.get("etype", bk.MARKET)
+        if et == bk.LIMIT:
+            return ltp <= float(st.get("eprice") or 0)
+        if et == bk.SL:
+            return ltp >= float(st.get("etrig") or 0) if not st.get("triggered") else ltp <= float(st.get("eprice") or 0)
+        return False
+    if not is_open(st) or st.get("exit_req") or st.get("exit_id") or st.get("part_req") or st.get("part_id"):
+        return False
+    plan, fill = st.get("plan") or {}, st["fill"]
+    tl = target_level(plan, fill)
+    if tl is not None and ltp >= tl:
+        return True
+    lvl = trail_level(plan.get("trail"), fill, max(st.get("high") or fill, ltp))
+    if lvl is not None and ltp <= lvl and (st.get("sl_trg") or 0) < lvl - 1e-9:
+        return True
+    trg = sl_trigger(plan, fill)
+    if trg is not None and ltp <= trg and (not st.get("sl_id") or (st.get("sl_trg") or 0) < trg - 1e-9):
+        return True
+    return bool(paper and st.get("sl_id") and st.get("sl_trg") is not None and ltp <= st["sl_trg"])
+
+
 def entry_open(st) -> bool:
     """The entry order can still (partly) fill: sent, not complete / cancelled / rejected."""
     return bool(st) and bool(st.get("entry_id")) and not st.get("closed") and st.get("entry_st") not in bk.FINAL

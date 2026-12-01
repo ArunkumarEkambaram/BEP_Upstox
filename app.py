@@ -280,6 +280,8 @@ def root():
         status_lbl = ui.label("").classes("text-sm opacity-80")
         ui.space()
         conn_badge = ui.badge("").props("rounded")
+        with ui.badge("").props("rounded") as feed_badge:
+            feed_tip = ui.tooltip("")
         mode_badge = ui.badge("").props("rounded")
         app_sl_badge = ui.badge("").props("rounded color=red-9").classes("text-sm px-2 py-1")
         app_sl_badge.tooltip("Limit orders: the SL / Target are watched by this app - keep this PC on and the app running")
@@ -319,6 +321,16 @@ def root():
         status_lbl.set_text(engine.status)
         conn_badge.set_text("UPSTOX ✓ " + engine.user_name if engine.connected else "UPSTOX ✗")
         conn_badge.props("color=" + ("green-8" if engine.connected else "grey-7"))
+        f = engine.feed                                              # Upstox WebSocket feed (market_feed.py)
+        feed_badge.set_visibility(engine.connected and config.FEED_ENABLED)
+        feed_badge.set_text("FEED ✓" if f.live() else "FEED ✗")
+        feed_badge.props("color=" + ("teal-7" if f.live() else "grey-7"))
+        feed_tip.set_text(("Live feed: option LTPs pushed by Upstox; candle SL / Target decided about "
+                           f"{config.FEED_CLOSE_GRACE_SEC:g} s after the close. " if f.live() else
+                           "Live feed off: option LTPs from the 2 s Upstox call; candle SL / Target wait for "
+                           f"Upstox's candle (~15 s). Runs on trading days {config.FEED_FROM}-{config.FEED_TO}. ")
+                          + f"Status: {f.status_text()}"
+                          + (f" · last LTPs from {engine.ltp_source}" if engine.ltp_source else ""))
         if config.AUTO_ORDER_PAUSED:
             mode_badge.set_text("ALGO PAUSED")
             mode_badge.props("color=grey-7")
@@ -3201,6 +3213,7 @@ def logs_page():
 app.on_startup(engine.auto_connect)
 engine.scan_timer = app.timer(config.SCAN_INTERVAL_SECONDS, engine.scan)
 app.timer(config.OPTION_LTP_SECONDS, engine.option_tick)
+app.timer(config.FEED_CHECK_SECONDS, engine.feed_tick)          # live feed: connect + early rounds (market_feed.py)
 
 ui.run(title=config.APP_NAME, host=config.APP_HOST, port=config.APP_PORT, reload=False, dark=True,
        storage_secret=auth.storage_secret(),

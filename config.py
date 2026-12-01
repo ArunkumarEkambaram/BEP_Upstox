@@ -32,6 +32,15 @@ STRIKES_EACH_SIDE = 2       # nearest strike +/- 2 -> 5 strikes total
 TRADES_REFRESH_SECONDS = 30
 OPTION_LTP_SECONDS = 2                 # live LTP on the Order Management cards (one batched call)
 
+# Upstox WebSocket market feed (market_feed.py, user 1 Dec): option LTPs pushed in real time, candle closes
+# from the trades (CANDLE SL / Target ~1 s after the close instead of ~15 s). The 2 s REST call stays as fallback.
+FEED_ENABLED = True
+FEED_FROM = "09:00"                    # the connection runs on trading days from ...
+FEED_TO = "15:35"                      # ... until (IST)
+FEED_CLOSE_GRACE_SEC = 1.0             # a candle close is decided this long after the boundary (or at the next trade)
+FEED_STALE_SEC = 15                    # no message for this long -> the feed counts as down (REST fallback)
+FEED_CHECK_SECONDS = 0.5               # how often the engine looks for an exit / candle close due on the feed
+
 # Manual Entry "Limit" mode (AlgoDelta limit_order, SL / Target / trailing watched by the app; limit_orders.py).
 LIMIT_POLL_SECONDS = 5                 # Upstox order book read while a live limit order is open / being cancelled
 LIMIT_CANCEL_CONFIRM_SECONDS = 30      # cancel_order not seen in the order book by then -> CANCEL FAILED (Retry)
