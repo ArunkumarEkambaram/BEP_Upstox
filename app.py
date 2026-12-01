@@ -3341,16 +3341,15 @@ def logs_page():
             "\n".join(engine.log_lines).encode("utf-8"), f"bep_log_{datetime.now().strftime('%Y-%m-%d')}.txt")) \
             .props("dense outline")
     box = ui.log(max_lines=1000).classes("w-full mono text-sm").style("height: calc(100vh - 170px)")
-    shown = {"n": 0}
+    shown = {"n": engine.log_total - len(engine.log_lines)}   # count of lines logged before the kept ones
 
     def push():
-        lines = engine.log_lines
-        if shown["n"] > len(lines):                       # the engine trimmed old lines
-            box.clear()
-            shown["n"] = 0
-        for line in lines[shown["n"]:]:
-            box.push(line)
-        shown["n"] = len(lines)
+        lines, total = engine.log_lines, engine.log_total
+        new = min(total - shown["n"], len(lines))         # the list is capped at 1,000: follow the running count
+        if new > 0:
+            for line in lines[-new:]:
+                box.push(line)
+        shown["n"] = total
     when_changed(["log"], push)
 
 

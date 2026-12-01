@@ -141,6 +141,12 @@ class TickStore:
     def clear(self):
         self.data = {}
 
+    def drop(self, keys):
+        """Forgets keys no longer subscribed: a key that comes back later starts fresh (no old LTP, and no candle
+        close for a time this connection did not watch it; decision 41)."""
+        for k in keys:
+            self.data.pop(k, None)
+
     def add(self, key, ltp, ltt, now=None):
         now = self.clock() if now is None else now
         d = self.data.get(key)
@@ -276,6 +282,7 @@ class MarketFeed:
         if drop:
             await ws.send(self._msg("unsub", drop))
             self.subscribed -= drop
+            self.store.drop(drop)
         if add:
             await ws.send(self._msg("sub", add))
             self.subscribed |= add
