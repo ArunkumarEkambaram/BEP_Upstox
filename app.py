@@ -3,7 +3,7 @@ app.py - NiceGUI screens for the BEP Support monitor (single-page app).
 
 Layout: a fixed header (NIFTY LTP, status, connection, Dry run / LIVE, Pause buttons, theme) and a left navigation
 drawer with pages served by ui.sub_pages (no full page reloads):
-  Dashboard . BEP Support . Black-Scholes (Strike calculator . Option chain) . Order Management (group: Pair & \u2b50 . Manual Entry) . Order Details
+  Dashboard . BEP Support . Black-Scholes (Strike calculator) . Order Management (group: Pair & \u2b50 . Manual Entry) . Order Details
   . Setup (once a day) . Logs
 All trading logic runs once in the background engine (engine.py); pages only read its state and redraw when the
 matching version number changes.
@@ -106,7 +106,6 @@ BS_ROOT = "/black-scholes"
 # Black-Scholes sub-pages (read-only calculator, bs_pages.py): (path, icon, label, badge key; None = no badge).
 BS_SUB = [
     (BS_ROOT + "/strike", "calculate", "Strike calculator", None),
-    (BS_ROOT + "/chain", "table_chart", "Option chain", None),
 ]
 NAV = [
     ("/", "space_dashboard", "Dashboard"),
@@ -480,14 +479,15 @@ def root():
     routes = {path: page(path, b) for path, b in (
         ("/", dashboard_page), (SUPPORT_SUB[0][0], support_page), (SUPPORT_SUB[1][0], pair_cross_page),
         (SUPPORT_SUB[2][0], near_bep_page),
-        (BS_SUB[0][0], bs_pages.strike_page), (BS_SUB[1][0], bs_pages.chain_page),
+        (BS_SUB[0][0], bs_pages.strike_page),
         (OM_SUB[0][0], pair_star_page), (OM_SUB[1][0], manual_page),
         (gift_pages.PATH, gift_pages.gift_page),
         ("/order-details", orders_page), ("/setup", setup_page), ("/logs", logs_page))}
     for old in ("", "/pair", "/bep-star", "/same-strike"):        # old links (Same strike was removed): Pair & \u2b50
         routes[OM_ROOT + old] = page(OM_SUB[0][0], pair_star_page)
     routes[SUPPORT_ROOT] = page(SUPPORT_SUB[0][0], support_page)  # old link: opens the Support board
-    routes[BS_ROOT] = page(BS_SUB[0][0], bs_pages.strike_page)    # the group link opens the Strike calculator
+    for old in ("", "/chain"):                                    # the group link / the removed Option chain
+        routes[BS_ROOT + old] = page(BS_SUB[0][0], bs_pages.strike_page)
     ui.sub_pages(routes).classes("w-full")
 
 
