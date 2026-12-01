@@ -1305,16 +1305,17 @@ def card_ltp_text(name, r) -> str:
 
 
 def opp_text(name, r):
-    """Fired Pair card: the opponent leg, its live LTP and the line its candle close must stay below (else the
-    opponent exit / FAILED). Returns (text, past_line) or None."""
+    """Fired Pair card not placed yet: the opponent leg, its live LTP and the line its candle close must stay below
+    (else FAILED). Once placed there is no opponent exit (decision 45), so nothing is shown. Returns (text,
+    past_line) or None."""
     ol = CommonWatch.opp_leg(r)
-    if not ol or r["status"] not in ("triggered",):
+    if not ol or r["status"] not in ("triggered",) or CommonWatch.placed(r):
         return None
     opp, strike, line = ol
     v = engine.option_ltp.get((name, strike, opp))
     gap = f" ({v - line:+.2f})" if v is not None else ""
     return (f"Opp {strike}{opp} {v:.2f}" if v is not None else f"Opp {strike}{opp} --") \
-        + f" \u00b7 exit if a {r['tf']} min close \u2265 {line:.2f}" + gap, v is not None and v >= line
+        + f" \u00b7 FAILED if a {r['tf']} min close \u2265 {line:.2f}" + gap, v is not None and v >= line
 
 
 def cross_bep_gaps(name, r):
@@ -1956,7 +1957,7 @@ def order_card(name, r, place, live, note=None):
                     ol = CommonWatch.opp_leg(r)
                     ui.badge(f"{r['opt']} fired" + (f" \u00b7 opp {ol[1]}{ol[0]}" if ol else "")).props("color=grey-8") \
                         .tooltip(f"{CommonWatch.pair_title(r)} \u00b7 the other leg is still watched for the "
-                                 "opponent rule (FAILED before \u26a1, opponent SL after)")
+                                 "opponent rule before \u26a1 (FAILED); after the order only its own SL / Target / trail")
                 if r.get("kind") == "pair" and r.get("auto") != "cross":
                     ui.badge("Pair").props("color=blue-grey-7")
                 if note:
@@ -2494,8 +2495,9 @@ def pair_star_page():
     om_header("Pair & \u2b50", "Pair, BEP cross and \u2b50 cards in one list (filter above the cards; "
               "TRIGGERED first). \u2b50 cards are added automatically for a live first support inside the ATM "
               "window (level = BEP) and turn red when the BEP Support board row fails. Pair entry: a leg closes above its price while the opponent closes below price − "
-              "buffer (the leg must have been at or below its price first). After you order, the opponent closing "
-              "back at or above that line squares off the position (live) or records the exit (dry run). "
+              "buffer (the leg must have been at or below its price first). Before \u26a1 the opponent closing back at "
+              "or above that line marks the card FAILED; after you order, the order exits only by its own SL / "
+              "Target / trailing SL / square-off / 15:15 (no opponent exit). "
               f"Auto order (switch), 09:15 rule from the legs' open: a leg that OPENED above its price is ORDERED BY "
               f"ITSELF at its first timeframe close above (LTP within the Setup max, else up to {config.PAIR_OPEN_WAIT_MIN} "
               f"min wait); both opened below = the first close above by {config.PAIR_OPEN_B_END[:5]}; both above = no "
