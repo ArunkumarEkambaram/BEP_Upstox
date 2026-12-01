@@ -2612,6 +2612,9 @@ def pair_star_page():
             shown = [r for r in rows if PS_FILTER["kind"] in ("all", row_type(r))]
             expired = [r for r in shown if is_expired(r, engine.row_order(r))]
             shown = [r for r in shown if not is_expired(r, engine.row_order(r))]
+            # FAILED before any order (user, 1 Dec): folded away like Expired; ordered cards stay in the list
+            failed = [r for r in shown if card_state(r, engine.row_order(r)) == "FAILED"]
+            shown = [r for r in shown if card_state(r, engine.row_order(r)) != "FAILED"]
             empty = ("No pairs or \u2b50 yet - add a pair above; \u2b50 and BEP cross cards appear automatically."
                      if PS_FILTER["kind"] == "all" else "No cards of this type.")
             notes = same_option_notes(rows)
@@ -2627,6 +2630,13 @@ def pair_star_page():
                              f"{mins} min (Setup \u203a Order Management). Delete removes a card for good.") \
                         .classes("text-xs opacity-60")
                     card_list(name, expired, place, live, "", ranked=False, notes=notes)
+            if failed:
+                with ui.expansion(f"Failed ({len(failed)})", icon="block").classes("w-full") \
+                        .props("dense header-class=text-grey-5"):
+                    ui.label("The setup broke before an order was placed (e.g. the leg closed back below its BEP / "
+                             "price, or the \u2b50 board row failed). The reason is on each card. Delete removes a "
+                             "card for good.").classes("text-xs opacity-60")
+                    card_list(name, failed, place, live, "", ranked=True, notes=notes)
         om_list(name, "pairs and first supports", "visibility", draw)
 
 
