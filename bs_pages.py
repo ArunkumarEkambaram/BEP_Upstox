@@ -17,6 +17,7 @@ import config
 import export_utils
 import gift_pages
 import market_utils
+import page_memory
 import settings_store
 from engine import engine
 
@@ -162,7 +163,9 @@ def stale_box(reasons):
 class Inputs:
     """The page's inputs + the last Upstox snapshot; `resolve()` gives the numbers the math uses."""
 
-    def __init__(self):
+    KEEP = ("expiry", "spot_override", "sigma_source", "sigma_manual", "points_manual")
+
+    def __init__(self, mem=None):
         self.expiries = []
         self.expiry = None
         self.snap = None
@@ -179,6 +182,14 @@ class Inputs:
         self.hv_box = None
         self.redraw = None
         self._syncing = False
+        self.mem = page_memory.store(mem) if mem else None   # inputs remembered until the app restarts
+        for k in self.KEEP if self.mem else ():
+            if k in self.mem:
+                setattr(self, k, self.mem[k])
+
+    def keep(self):
+        if self.mem is not None:
+            self.mem.update({k: getattr(self, k) for k in self.KEEP})
 
     def _set_box(self, box, value):
         if box is not None and box.value != value:
@@ -392,9 +403,10 @@ def common_controls(st: Inputs, redraw, with_spot=True):
             redraw()
         ui.button(icon="refresh", on_click=manual_refresh).props("dense flat").tooltip("Refresh from Upstox now")
         if with_spot:
-            ui.number("Spot (empty = live)", value=st.spot_override, step=1, format="%.2f",
-                      on_change=lambda e: (setattr(st, "spot_override", e.value), st.sync_manual(), st.draw_hv(),
-                                           redraw())).classes("w-40")
+            page_memory.mark_override(
+                ui.number("Spot (empty = live)", value=st.spot_override, step=1, format="%.2f",
+                          on_change=lambda e: (setattr(st, "spot_override", e.value), page_memory.mark_override(e.sender),
+                                               st.sync_manual(), st.draw_hv(), redraw())).classes("w-40"))
         def set_source(e):
             st.sigma_source = e.value
             st.sync_manual()
@@ -422,7 +434,7 @@ def common_controls(st: Inputs, redraw, with_spot=True):
             if st._syncing or not e.value or e.value <= 0:
                 return
             st.use_manual(points=float(e.value))
-        st.points_box = ui.number("Expected move (pts/day)", value=None, min=1, max=5000, step=10, format="%.0f",
+        st.points_box = ui.number("Expected move (pts/day)", value=st.points_manual, min=1, max=5000, step=10, format="%.0f",
                                   on_change=set_points).classes("w-40") \
             .tooltip("Your expected NIFTY move in one trading day, in points (one standard deviation: about 2 days "
                      "in 3 stay inside it). Typing here switches to Manual: σ = points ÷ NIFTY × √252 (300 at "
@@ -479,8 +491,19 @@ def start(st: Inputs, exp_sel, status, redraw):
 
 
 # ---------------------------------------------------------------------------------------------- Strike calculator
+def clear_button(*stores):
+    """'Clear inputs': forget this page's remembered inputs and show it fresh (live prices, no overrides)."""
+    def go():
+        for n in stores:
+            page_memory.clear(n)
+        ui.navigate.reload()
+    return ui.button("Clear inputs", icon="restart_alt", on_click=go).props("dense flat no-caps size=sm") \
+        .tooltip("Inputs on this page are remembered until the app restarts (shared by your browsers). This "
+                 "resets them to live prices.")
+
+
 def strike_page():
-    st = Inputs()
+    st = Inputs("bs_strike")
     prefs = {"details_open": False, "advanced": False}
     try:
         prefs["details_open"] = bool(app.storage.user.get("bs_details_open", False))
@@ -494,25 +517,34 @@ def strike_page():
             app.storage.user["bs_" + key] = bool(value)
         except Exception:
             pass
-    view = {"strike": None, "ce": None, "pe": None, "target": gift_pages.take_target()}   # GIFT page's "Use as"
+    view = page_memory.store("bs_strike_view")             # strike, ce, pe, target: remembered until a restart
+    for k in ("strike", "ce", "pe", "target"):
+        view.setdefault(k, None)
+    sent = gift_pages.take_target()                       # GIFT page's "Use as Target NIFTY"
+    if sent:
+        view["target"] = sent
     with ui.row().classes("w-full items-center justify-between"):
         ui.label("Black-Scholes — Strike calculator").classes("text-2xl font-bold")
-        ui.label("Read-only: no orders from this page").classes("text-xs opacity-60")
+        with ui.row().classes("items-center gap-3"):
+            clear_button("bs_strike", "bs_strike_view")
+            ui.label("Read-only: no orders from this page").classes("text-xs opacity-60")
     body = None
 
     def redraw():
+        st.keep()
         status.set_text(st.msg)
         if body is not None:
             safe_draw(draw, body)
 
     exp_sel, status = common_controls(st, redraw)
     with ui.row().classes("w-full items-end gap-3"):
-        ui.number("Strike (empty = ATM)", value=None, step=config.STRIKE_INTERVAL, format="%d",
+        ui.number("Strike (empty = ATM)", value=view["strike"], step=config.STRIKE_INTERVAL, format="%d",
                   on_change=lambda e: (view.update(strike=e.value), redraw())).classes("w-40")
-        ui.number("CE LTP (empty = live)", value=None, step=0.05, format="%.2f",
-                  on_change=lambda e: (view.update(ce=e.value), redraw())).classes("w-40")
-        ui.number("PE LTP (empty = live)", value=None, step=0.05, format="%.2f",
-                  on_change=lambda e: (view.update(pe=e.value), redraw())).classes("w-40")
+        for leg in ("ce", "pe"):
+            page_memory.mark_override(
+                ui.number(f"{leg.upper()} LTP (empty = live)", value=view[leg], step=0.05, format="%.2f",
+                          on_change=lambda e, leg=leg: (view.update({leg: e.value}), page_memory.mark_override(e.sender),
+                                                        redraw())).classes("w-40"))
         ui.number("Target NIFTY", value=view["target"], step=config.STRIKE_INTERVAL, format="%.0f",
                   on_change=lambda e: (view.update(target=e.value), redraw())).classes("w-48") \
             .tooltip("A level you expect NIFTY to reach (e.g. a support / resistance). Shows the strike's CE / PE "
@@ -932,14 +964,19 @@ def chain_csv_name(expiry, when=None):
 
 
 def chain_page():
-    st = Inputs()
-    opts = {"n": config.BS_STRIKES_EACH_SIDE, "target": None}
+    st = Inputs("bs_chain")
+    opts = page_memory.store("bs_chain_view")             # strikes each side, target: remembered until a restart
+    opts.setdefault("n", config.BS_STRIKES_EACH_SIDE)
+    opts.setdefault("target", None)
     with ui.row().classes("w-full items-center justify-between"):
         ui.label("Black-Scholes — Option chain").classes("text-2xl font-bold")
-        ui.label("Read-only: no orders from this page").classes("text-xs opacity-60")
+        with ui.row().classes("items-center gap-3"):
+            clear_button("bs_chain", "bs_chain_view")
+            ui.label("Read-only: no orders from this page").classes("text-xs opacity-60")
     body = None
 
     def redraw():
+        st.keep()
         status.set_text(st.msg)
         if body is not None:
             safe_draw(draw, body)
@@ -948,7 +985,7 @@ def chain_page():
     with ui.row().classes("w-full items-end gap-3"):
         ui.number("Strikes each side of ATM", value=opts["n"], min=1, max=20, step=1, format="%d",
                   on_change=lambda e: (opts.update(n=int(e.value or 5)), redraw())).classes("w-48")
-        ui.number("Target NIFTY", value=None, step=config.STRIKE_INTERVAL, format="%.0f",
+        ui.number("Target NIFTY", value=opts["target"], step=config.STRIKE_INTERVAL, format="%.0f",
                   on_change=lambda e: (opts.update(target=e.value or None), redraw())).classes("w-48") \
             .tooltip("A level you expect NIFTY to reach. The 'At target ₹/lot' columns show each option's profit / "
                      "loss per lot if NIFTY gets there right now (vs buying at the LTP). For later times see the "
