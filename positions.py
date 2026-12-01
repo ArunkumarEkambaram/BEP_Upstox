@@ -479,6 +479,9 @@ class PositionManager:
                 return
             self._place_sl(key, st, want, events)
         elif st.get("sl_reset") or want > (st.get("sl_trg") or 0) + 1e-9:
+            if st.get("sl_reset") and st.get("sl_trg") is not None and abs(want - st["sl_trg"]) < 1e-9:
+                st["sl_reset"] = False                    # the rule changed, the exchange trigger did not: nothing to send
+                return
             if not st.get("sl_reset") and self.clock() - (st.get("trail_at") or 0) < MODIFY_EVERY:
                 return
             price = bk.round_tick(want - self.gap) if st.get("sl_kind") == bk.SL else None

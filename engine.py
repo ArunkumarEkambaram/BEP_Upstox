@@ -250,9 +250,10 @@ class Engine:
         self._save_order_row(row)
         self.bump("orders")
 
-    def open_pnl(self, o):
+    def open_pnl(self, o, booked=True):
         """(points, P&L) of a still-open position, worked out locally: (live LTP - Entry) x quantity.
         LTP = the 2 s batch (no extra API call); quantity = the filled units (live) or lots x lot size.
+        With partial exits: P&L on the lots held, plus the booked part unless booked=False.
         None when closed or Entry / LTP unknown."""
         if not o or not self.is_open(o):
             return None
@@ -267,16 +268,71 @@ class Engine:
         pts = round(ltp - entry, 2)
         st = self._bk(o)
         if st and st.get("out_qty"):                  # partial exits: open part on what is held + the realized part
-            return pts, round(pts * positions.held(st) + positions.parts_pnl(st), 2)
+            return pts, round(pts * positions.held(st) + (positions.parts_pnl(st) if booked else 0.0), 2)
         return pts, round(pts * units, 2)
 
-    def pnl_summary(self) -> dict:
-        pts = [r["points"] for r in self.order_log if isinstance(r.get("points"), (int, float))]
-        pnl = [r["pnl"] for r in self.order_log if isinstance(r.get("pnl"), (int, float))]
-        opens = [x for x in (self.open_pnl(r) for r in self.order_log) if x]
-        return {"orders": len(self.order_log), "closed": len(pts), "points": round(sum(pts), 2),
-                "open": len(opens), "open_pnl": round(sum(x[1] for x in opens), 2),
-                "pnl": round(sum(pnl), 2), "wins": sum(1 for p in pts if p > 0)}
+    def display_rows(self) -> list:
+        """Order Details rows, newest first (user, 1 Dec): every order, and right under it one row per partial exit
+        (its lots, Entry = the fill, Exit = the partial price, points, P&L; closed). The order's own row then shows
+        only the lots still held: open P&L on them, and after the final exit that exit price and its P&L (the
+        orders file keeps the total). Rows are copies; the order row keeps its id (actions), part rows get
+        "<id>-p<n>"."""
+        out = []
+        for o in reversed(self.order_log):
+            row = dict(o)
+            st = self._bk(o)
+            parts = (st or {}).get("parts") or []
+            fill = trade_tracker._f((st or {}).get("fill"))
+            live = self.open_pnl(o, booked=False)
+            row["open_points"], row["open_pnl"] = live if live else (None, None)
+            part_rows = []
+            if parts and fill is not None:
+                lot = int(config.INDEXES.get(o.get("index"), {}).get("lot_size", 1) or 1)
+                held = positions.held(st)
+                if st.get("exit") is not None:            # closed: the last exit of the lots still held
+                    ex = float(st["exit"])
+                    row.update(exit=round(ex, 2), points=round(ex - fill, 2), pnl=round((ex - fill) * held, 2))
+                row["kind"] = f"{o.get('kind', '')} · {held // lot} of {int(st.get('fill_qty') or 0) // lot} lots " \
+                              "after partial exit"
+                for n, pt in enumerate(parts, 1):
+                    q, px = int(pt["qty"]), float(pt["price"])
+                    part_rows.append({
+                        "id": f"{o['id']}-p{n}", "partial": True, "time": str(pt.get("time") or "")[:8],
+                        "index": o.get("index"), "opt": o.get("opt"), "strike": o.get("strike"),
+                        "kind": f"↳ Partial exit · {q // lot} lot(s) of #{o['id']}", "bep": "", "ltp": "",
+                        "entry": fill, "exit": round(px, 2), "ltp_live": "", "points": round(px - fill, 2),
+                        "pnl": round((px - fill) * q, 2), "status": o.get("status"), "rules_text": "",
+                        "detail": f"Partial exit of order #{o['id']} ({o.get('strike')}{o.get('opt')}): {q // lot} "
+                                  f"lot(s) = {q} units @ {px:g} at {pt.get('time', '')}",
+                        "sq_text": "", "sq_action": "", "pe_action": False, "cx_action": "", "md_action": False,
+                        "rules_edit": False, "open_points": None, "open_pnl": None})
+            out.append(row)
+            out.extend(reversed(part_rows))
+        return out
+
+    def pnl_summary(self, rows=None) -> dict:
+        """Totals over the Order Details rows: closed = rows with a P&L (orders and partial exits), open = the
+        lots still held (open P&L)."""
+        rows = self.display_rows() if rows is None else rows
+        closed = [r for r in rows if isinstance(r.get("pnl"), (int, float))]
+        opens = [r for r in rows if not isinstance(r.get("pnl"), (int, float))
+                 and isinstance(r.get("open_pnl"), (int, float))]
+        pts = [r["points"] for r in closed if isinstance(r.get("points"), (int, float))]
+        pnl, open_pnl = round(sum(r["pnl"] for r in closed), 2), round(sum(r["open_pnl"] for r in opens), 2)
+        return {"orders": len(self.order_log), "closed": len(closed), "points": round(sum(pts), 2),
+                "open": len(opens), "open_pnl": open_pnl, "pnl": pnl, "total": round(pnl + open_pnl, 2),
+                "open_points": round(sum(r["open_points"] for r in opens
+                                         if isinstance(r.get("open_points"), (int, float))), 2),
+                "wins": sum(1 for r in closed if r["pnl"] > 0),
+                "partials": sum(1 for r in closed if r.get("partial"))}
+
+    def booked_pnl(self, o):
+        """(P&L, lots) of an order's partial exits so far; None without any."""
+        st = self._bk(o)
+        if not st or not st.get("parts"):
+            return None
+        lot = int(config.INDEXES.get(o.get("index"), {}).get("lot_size", 1) or 1)
+        return positions.parts_pnl(st), sum(int(p["qty"]) for p in st["parts"]) // lot
 
     def max_loss_state(self, name=None) -> dict:
         """Max loss per day (Setup, default ₹2,000; 0 = off). For now only in Dry run and only DRY RUN orders count:
