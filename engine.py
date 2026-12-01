@@ -1078,6 +1078,10 @@ class Engine:
         Setup "expire after" (expire_min, 15; 0 = never) is cancelled and marked expired (shown under Expired).
         A partly filled entry is left alone (its filled part is a position). Manual Entry is not affected."""
         now = now or _now()
+        # From MARKET_CLOSE (15:40) on a trading day (user, 1 Dec): every TRIGGERED card still not placed expires at
+        # once (a card triggered at 15:30 could never reach its 15 min while the market was open).
+        closed = market_utils.is_trading_day(now) and not market_utils.is_market_open(now) \
+            and now.strftime("%H:%M") >= config.MARKET_CLOSE
         for name in self.active():
             mins = int(config.AUTO_ORDER.get(name, {}).get("expire_min", 15) or 0)
             cw = self.watches.get(name)
@@ -1089,11 +1093,16 @@ class Engine:
                     continue
                 os_ = r.get("order_status") or ""
                 if r.get("status") == "triggered" and os_ not in ORDER_LOCKED + ("PENDING",):
-                    if not r.get("trig_at"):              # first seen TRIGGERED: the clock starts now
+                    if closed:                            # after the close nothing can be placed today
+                        self._expire_row(name, r, "not placed before the market closed")
+                        dirty = True
+                    elif not r.get("trig_at"):              # first seen TRIGGERED: the clock starts now
                         r["trig_at"], dirty = now.isoformat(), True
                     elif (self._age_sec(r["trig_at"], now) or 0) >= limit:
                         self._expire_row(name, r, f"not placed within {mins} min of the trigger")
                         dirty = True
+                elif closed:                              # armed / sent entries: 15:15 already cancelled them
+                    continue
                 elif os_ == "PENDING":
                     p = r.get("pending") or {}
                     if (self._age_sec(p.get("armed_at"), now) or 0) >= limit:
@@ -1312,6 +1321,8 @@ class Engine:
             await timed("candle SL", self.check_candle_rules_fast())   # CANDLE SL / Target right after the candle close
             await timed("positions", self.broker_tick())
             self._note_round(time.monotonic() - t0, parts, prev_read)
+        elif market_utils.is_trading_day() and _now().strftime("%H:%M") >= config.MARKET_CLOSE:
+            await self.expire_cards()                  # after the close: TRIGGERED cards not placed -> expired
 
     NEAR_CANDLE_TTL = 30          # Near BEP: the shown options' 5-min candles are read again after this many s
 
