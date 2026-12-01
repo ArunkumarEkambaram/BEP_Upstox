@@ -1951,7 +1951,7 @@ def order_card(name, r, place, live, note=None):
                     ui.label("lots").classes("text-xs opacity-60")
             with card_box("P&L"):
                 pnl_lbl = ui.label("--").classes("text-lg font-bold")
-                pts_lbl = ui.label("").classes("text-xs opacity-70")
+                pts_lbl = ui.label("").classes("text-xs opacity-70 whitespace-pre-line")
             with card_box("LTP"):
                 ltp_lbl = ui.label("--").classes("text-lg font-bold whitespace-pre-line text-center leading-tight")
                 opp_lbl = ui.label("").classes("text-xs text-center leading-tight")
@@ -2037,12 +2037,22 @@ def order_card(name, r, place, live, note=None):
         pts = trade_tracker._f(o.get("points")) if o else None
         live = engine.open_pnl(o) if pnl is None else None   # open position: (LTP - Entry) x qty, every 2 s
         shown = pnl if pnl is not None else (live[1] if live else None)
+        booked = engine.booked_pnl(o) if o else None   # partial exits: booked lots shown apart (user, 1 Dec)
+        if booked and pnl is None:
+            held = engine.open_pnl(o, booked=False)
+            shown = held[1] if held else None
         pnl_lbl.set_text(f"{shown:,.2f}" if shown is not None else ("0" if o else "--"))
         pnl_lbl.classes(remove="text-green-5 text-red-5")
         if shown is not None:
             pnl_lbl.classes(add="text-green-5" if shown >= 0 else "text-red-5")
-        pts_lbl.set_text(f"{pts:+.2f} pts (exited {_num_text(o.get('exit'))})" if pts is not None else
-                         (f"{live[0]:+.2f} pts \u00b7 open" if live else ""))
+        txt = (f"{pts:+.2f} pts (exited {_num_text(o.get('exit'))})" if pts is not None else
+               (f"{live[0]:+.2f} pts \u00b7 open" if live else ""))
+        if booked:
+            lots_open = engine.open_lots(o)
+            txt = (f"Total incl. booked \u00b7 {txt}" if pnl is not None else
+                   f"Open {lots_open} lot(s){' ' + txt.split(' \u00b7 ')[0] if txt else ''}") \
+                + f"\nBooked {'+' if booked[0] >= 0 else '\u2212'}\u20b9{abs(booked[0]):,.2f} ({booked[1]} lot(s))"
+        pts_lbl.set_text(txt)
         st = card_state(r, o)
         chip.set_text(st)
         chip.props(f"color={_chip_colour(st)}")
@@ -2678,10 +2688,10 @@ def orders_page():
         with ui.row().classes("gap-2"):
             ui.button("Square off all", icon="logout", on_click=square_off_all_dialog).props("dense color=red-8")
             ui.button("CSV", icon="download", on_click=lambda: ui.download(
-                export_utils.build_csv(list(engine.order_log), ORDER_EXPORT_COLUMNS),
+                export_utils.build_csv(engine.display_rows(), ORDER_EXPORT_COLUMNS),
                 f"algodelta_orders_{datetime.now().strftime('%Y-%m-%d')}.csv")).props("dense outline")
             ui.button("XLSX", icon="download", on_click=lambda: ui.download(
-                export_utils.build_xlsx(list(engine.order_log), ORDER_EXPORT_COLUMNS),
+                export_utils.build_xlsx(engine.display_rows(), ORDER_EXPORT_COLUMNS),
                 f"algodelta_orders_{datetime.now().strftime('%Y-%m-%d')}.xlsx")).props("dense outline")
     summary = ui.label("").classes("text-sm")
     with ui.card().classes("w-full"):
@@ -2695,6 +2705,12 @@ def orders_page():
             <q-td key="{col}" :props="props" :class="typeof props.value === 'number' ? (props.value >= 0 ? 'text-green-6 text-weight-bold' : 'text-red-6 text-weight-bold') : (typeof props.row.open_{col} === 'number' ? (props.row.open_{col} >= 0 ? 'text-green-6' : 'text-red-6') : '')">{{{{ typeof props.value === 'number' ? props.value : (typeof props.row.open_{col} === 'number' ? props.row.open_{col} + ' (open)' : props.value) }}}}</q-td>''')
         table.add_slot("body-cell-detail", '''
             <q-td key="detail" :props="props" style="max-width: 260px; white-space: normal; word-break: break-word">{{ props.value }}</q-td>''')
+        table.add_slot("body-cell-kind", '''
+            <q-td key="kind" :props="props" :class="props.row.partial ? 'text-deep-orange-4 text-italic' : ''"
+                  :style="props.row.partial ? 'padding-left: 28px' : ''">{{ props.value }}</q-td>''')
+        with ui.row().classes("w-full items-baseline justify-end gap-3 px-2 pt-2 border-t border-slate-700"):
+            total_lbl = ui.label("").classes("text-lg font-bold")      # bottom of the table: total P&L (user, 1 Dec)
+            total_sub = ui.label("").classes("text-xs opacity-70")
     ui.label("LIVE (SENT) orders: Entry / Exit are the real fills from today's Upstox trade book (refreshed every "
              f"{config.TRADES_REFRESH_SECONDS} s). DRY RUN orders: Entry = LTP at the signal; Exit is simulated from "
              "1-minute candles with the order's Target / SL / trailing SL (SL first if both hit in one minute; "
@@ -2798,15 +2814,20 @@ def orders_page():
                 else ("Square off" if engine.is_open(r) else "")
             r["sq_text"] = f"Squared off {sq}" if sq else ""
             r["pe_action"] = bool(engine.partial_exitable(r))
-        for r in engine.order_log:                    # open positions: (LTP - Entry) x qty, worked out locally
-            live = engine.open_pnl(r)
-            r["open_points"], r["open_pnl"] = (live if live else (None, None))
-        table.rows = list(reversed(engine.order_log))
+        rows = engine.display_rows()                  # orders + their partial-exit rows (open P&L on lots held)
+        table.rows = rows
         table.update()
-        s = engine.pnl_summary()
-        summary.set_text(f"{s['orders']} orders · {s['closed']} closed · {s['wins']} won · "
-                         f"points {s['points']:+.2f} · P&L ₹{s['pnl']:,.2f}"
+        s = engine.pnl_summary(rows)
+        summary.set_text(f"{s['orders']} orders · {s['closed']} closed"
+                         + (f" (incl. {s['partials']} partial exit{'s' if s['partials'] != 1 else ''})"
+                            if s["partials"] else "")
+                         + f" · {s['wins']} won · points {s['points']:+.2f} · P&L ₹{s['pnl']:,.2f}"
                          + (f" · open {s['open']}: P&L ₹{s['open_pnl']:,.2f}" if s["open"] else ""))
+        total_lbl.set_text(f"Total P&L ₹{s['total']:,.2f}")
+        total_lbl.classes(remove="text-green-5 text-red-5", add="text-green-5" if s["total"] >= 0 else "text-red-5")
+        total_sub.set_text(f"closed ₹{s['pnl']:,.2f} ({s['closed']} rows, points {s['points']:+.2f})"
+                           + (f" + open ₹{s['open_pnl']:,.2f} ({s['open']} open, points {s['open_points']:+.2f})"
+                              if s["open"] else ""))
     when_changed(["orders"], render)
 
 
