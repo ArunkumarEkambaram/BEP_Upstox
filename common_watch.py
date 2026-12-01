@@ -863,6 +863,8 @@ class CommonWatch:
         if r.get("order_status") == "PENDING" and p:
             arrow = "\u2193" if p["dir"] == "below" else "\u2191"
             text += f" \u00b7 Pending entry @ {p['price']:.2f} {arrow}"
+        if r.get("expired"):                                # Engine.expire_cards (user, 1 Dec)
+            text += f" \u00b7 expired {str(r['expired'])[:5]}: {r.get('expire_why') or 'not placed in time'}"
         return text
 
     @staticmethod

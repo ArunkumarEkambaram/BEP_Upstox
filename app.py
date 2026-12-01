@@ -1188,9 +1188,19 @@ CHIP = {"WAITING": "grey-7", "TRIGGERED": "green-7", "SENDING": "blue-7", "ORDER
         "NO SL": "red-7", "EXIT FAILED": "red-7", "EXITING": "deep-orange-8", "STOP": "amber-9"}
 
 
+def is_expired(r, order=None) -> bool:
+    """Pair & \u2b50 card expired (Engine.expire_cards): not placed / not filled in time, and nothing filled since."""
+    if not r.get("expired"):
+        return False
+    st = engine._bk(order) if order else None
+    return not (st and st.get("fill") is not None)
+
+
 def card_state(r, order=None) -> str:
     """Card status chip: WAITING / TRIGGERED / SENDING / ORDERED · SENT|DRY RUN / EXITED / FAILED / ORDER FAILED."""
     os_ = r.get("order_status") or ""
+    if is_expired(r, order):
+        return "EXPIRED"
     if os_ == "PENDING" and r.get("pending"):
         p = r["pending"]
         return f"PENDING @ {p['price']:.2f} " + ("\u2193" if p["dir"] == "below" else "\u2191")
@@ -2068,9 +2078,9 @@ def order_card(name, r, place, live, note=None):
 
         with ui.row().classes("w-full no-wrap items-stretch overflow-x-auto"):
             entry_lbl = None
-            editable = not done and not pending and r["status"] not in ("failed", "exited")
+            editable = not done and not pending and r["status"] not in ("failed", "exited", "expired")
             with card_box("Entry (filled)" if done else "Entry Price", "edit" if editable else None):
-                if done or r["status"] in ("failed", "exited"):
+                if done or r["status"] in ("failed", "exited", "expired"):
                     entry_lbl = ui.label("--").classes("text-lg font-bold")
                 else:
                     entry_price_box(name, r, pending)
@@ -2600,6 +2610,8 @@ def pair_star_page():
             rows = om_rows("pairstar", name)
             pairstar_filter(rows)
             shown = [r for r in rows if PS_FILTER["kind"] in ("all", row_type(r))]
+            expired = [r for r in shown if is_expired(r, engine.row_order(r))]
+            shown = [r for r in shown if not is_expired(r, engine.row_order(r))]
             empty = ("No pairs or \u2b50 yet - add a pair above; \u2b50 and BEP cross cards appear automatically."
                      if PS_FILTER["kind"] == "all" else "No cards of this type.")
             notes = same_option_notes(rows)
@@ -2607,6 +2619,14 @@ def pair_star_page():
                 pairstar_section(shown, place, name, notes, empty)
             else:
                 card_list(name, shown, place, live, empty, ranked=True, notes=notes)
+            if expired:                              # not placed / not filled in time (Engine.expire_cards)
+                mins = config.AUTO_ORDER[name].get("expire_min", 15)
+                with ui.expansion(f"Expired ({len(expired)})", icon="timer_off").classes("w-full") \
+                        .props("dense header-class=text-grey-5"):
+                    ui.label(f"Not placed within {mins} min of the trigger, or armed / sent and not filled within "
+                             f"{mins} min (Setup \u203a Order Management). Delete removes a card for good.") \
+                        .classes("text-xs opacity-60")
+                    card_list(name, expired, place, live, "", ranked=False, notes=notes)
         om_list(name, "pairs and first supports", "visibility", draw)
 
 
@@ -3342,6 +3362,12 @@ def order_defaults_card(name):
                     .tooltip("09:15 rule of Pair cards with Auto order ON: the order goes only while the LTP is at "
                              f"most this many points above the leg's price (a leg that opened above waits up to "
                              f"{config.PAIR_OPEN_WAIT_MIN} min for it)")
+                ad_expire = ui.number("Pair & \u2b50: expire after (min, 0 = never)",
+                                      value=ad_cfg.get("expire_min", 15), min=0, step=1, precision=0) \
+                    .classes("w-full") \
+                    .tooltip("A TRIGGERED card not placed within this many minutes, or an entry armed / a Limit or "
+                             "Stop-limit not filled within this many minutes of \u26a1, is cancelled and moved to "
+                             "Expired (the price has likely gone too far). Manual Entry is not affected.")
                 ad_star_win = ui.number("\u2b50 cards: strikes each side of ATM",
                                         value=ad_cfg.get("star_window", 4), min=0, max=20, step=1,
                                         precision=0).classes("w-full") \
@@ -3378,6 +3404,9 @@ def order_defaults_card(name):
         pair_open = num(ad_pair_open.value)
         if pair_open is None or pair_open < 0:
             return None, "09:15 Pair max points must be a number of 0 or more (0 = no limit)."
+        expire = num(ad_expire.value)
+        if expire is None or expire < 0 or expire != int(expire):
+            return None, "Pair & \u2b50 expire minutes must be a whole number of 0 or more (0 = never)."
         star_win = num(ad_star_win.value)
         if star_win is None or star_win < 0 or star_win != int(star_win):
             return None, "\u2b50 cards: strikes each side must be a whole number of 0 or more."
@@ -3398,6 +3427,7 @@ def order_defaults_card(name):
                 "trail": trail, **defaults, "candle_max_sl": candle_max, "warn_above_bep": warn_bep,
                 "pair_open_max": pair_open,
                 "star_window": int(star_win),
+                "expire_min": int(expire),
                 "max_loss_day": max_loss,
                 "trail_trigger": t_trig if t_trig is not None else ad_cfg.get("trail_trigger", 20),
                 "trail_point": t_point if t_point is not None else ad_cfg.get("trail_point", 1),
