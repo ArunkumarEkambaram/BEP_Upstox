@@ -1,7 +1,7 @@
 """
 market_utils.py — index LTP -> nearest strike -> strike window helpers (Nifty and Sensex).
 """
-from datetime import datetime, timedelta
+from datetime import datetime
 import pytz
 
 import config
@@ -63,33 +63,6 @@ def current_weekly_expiry(client, underlying_key: str = None):
     if err or not expiries:
         return None
     return expiries[0]  # ascending order -> nearest expiry first
-
-
-def current_weekly_expiry_dates(client):
-    """
-    Returns (expiry_date_str, [valid_backtest_dates]) for the current weekly
-    expiry cycle. Nifty weekly options expire on Tuesdays, so the cycle runs
-    from the day after the previous Tuesday through this Tuesday. The date
-    list excludes weekends and any date later than today (can't backtest a
-    day that hasn't happened). It does NOT filter out exchange holidays —
-    if a listed date has no trading data, the backtest will simply report
-    that when you try to run it.
-    """
-    expiry_str = current_weekly_expiry(client)
-    if not expiry_str:
-        return None, []
-
-    expiry_date = datetime.strptime(expiry_str, "%Y-%m-%d").date()
-    cycle_start = expiry_date - timedelta(days=6)  # previous Wednesday
-    today = datetime.now(IST).date()
-
-    dates = []
-    d = cycle_start
-    while d <= expiry_date:
-        if d.weekday() < 5 and d <= today:  # Mon-Fri only, not in the future
-            dates.append(d.strftime("%Y-%m-%d"))
-        d += timedelta(days=1)
-    return expiry_str, dates
 
 
 # (underlying, expiry) -> {strike: {"CE": instrument_key, "PE": instrument_key}}

@@ -1,32 +1,23 @@
 """
-common_watch.py - Common Price Watch (manual trades, nothing is placed automatically).
-
-You add a strike, a leg (Both / CE / PE), a common price and a timeframe (3 or 5 min). A row added before
-the open has no previous candle, so the first candle's OPEN counts as the previous price: a 09:15 candle that
-opens at or below the price and closes above it triggers at 09:20 (5 min) / 09:18 (3 min). Each leg is
-tracked on its own row. After every candle of that timeframe closes, the leg's close is compared with
-the common price:
-  - TRIGGERED: the close crosses ABOVE the common price (previous close <= common price, this close > it).
-    The baseline is the last candle that closed before the row was added, so a leg that is already above
-    must first close at or below, then cross. Fires once (alert + "Place order" button).
-  - FAILED: after triggering, a later candle closes BELOW the common price. The row turns red, no alert.
-Rows are kept for the day in common_watch_YYYY-MM-DD.json next to the app.
+common_watch.py - Order Management cards: Pair, BEP cross Pair, \u2b50 and Manual Entry (kept for the day in
+common_watch_YYYY-MM-DD.json next to the app).
 
 PAIR rows (kind "pair"): a CE strike and a PE strike that "fight" around a common price (PE may have its own
 price). On a candle close, a leg TRIGGERS when it closes above its price AND, in the same candle, the opponent
-closes below its price - buffer. The leg must have closed at or below its price at some point first (it is
-"armed"), so a leg already above when the row is added has to come back down and cross up. Either side can trigger, once. Then:
+closes below its price - buffer. The leg must have traded at or below its price first (it is "armed"), so a leg
+already above when the row is added has to come back down and cross up. Either side can trigger, once. Then:
   - not ordered yet: the opponent closing at or above (its price - buffer) marks the row FAILED (red).
-  - ordered: the same rule is the OPPONENT SL -> status "exited" and an exit event for the engine, which sends
-    AlgoDelta's squareoff_position (live) or records the exit at the bought leg's close (dry run).
-The normal Target / SL / trailing SL still apply as well (AlgoDelta live, simulated in dry run).
+  - ordered: the same rule is the OPPONENT SL -> status "exited" and an exit event; the engine asks the order's
+    position to exit (its exchange SL becomes MARKET, positions.py).
+The order's own Target / SL / trailing SL apply as well.
 
-ARMING / TRIGGER (PR #27, both Same strike and Pair): a leg is ARMED once it trades at or below its price after
-the row was added - a candle close or a candle LOW (wick) of a candle that started after the add, or the live LTP
-(every 2 s, engine.check_live_watch -> live_step). Trigger on (per row, "trig_on"):
-  - "close" (default): an armed leg's candle CLOSES above its price (Pair: the opponent's close below price - buffer).
-  - "ltp": an armed leg's live LTP goes above its price (Pair: the opponent's LTP below price - buffer), within ~2 s.
-FAILED / the Pair opponent exit stay on candle closes. Timeframes 1 / 3 / 5 min.
+ARMING / TRIGGER: a leg is ARMED once it trades at or below its price after the row was added - a candle close or
+a candle LOW (wick) of a candle that started after the add, or the live LTP (every 2 s, engine.check_live_watch ->
+live_step). Trigger on (per row, "trig_on"):
+  - "close" (default): an armed leg's candle CLOSES above its price and the opponent's close is below price - buffer.
+  - "ltp": an armed leg's live LTP goes above its price and the opponent's LTP is below price - buffer (~2 s).
+FAILED / the Pair opponent exit stay on candle closes. "Auto order" (auto_open): the 09:15 opening rule from the
+legs' open (09:15-09:30, decision 25 in CLAUDE.md), then the Pair rule places the order by itself until 15:15.
 
 \u2b50 rows (source "star") are added automatically for a LIVE first-support-of-the-day (\u2b50) on the BEP Support
 board, within that candle's ATM window. They are TRIGGERED at once (Place order ready, no extra alert - the board
@@ -148,7 +139,7 @@ class CommonWatch:
                    trigger=None) -> dict:
         """Manual Entry card (source "manual"): no trigger condition, ready to order at once. Entry price None =
         market at the click; a price = the app waits for the LTP (same as any card's entry price).
-        mode "limit" = an AlgoDelta limit_order at the price, SL / Target watched by the app (limit_orders.py)."""
+        mode "limit" = a Limit (or, with a trigger, Stop-limit) BUY at the exchange (positions.py)."""
         now = now or datetime.now(IST)
         self._roll_day(now)
         self._seq += 1
@@ -611,54 +602,10 @@ class CommonWatch:
         triggered = []
         changed = False
         for r in self.rows:
-            if r.get("kind") == "pair":
+            if r.get("kind") == "pair":              # \u2b50 / Manual cards have no candle trigger
                 fired, ch = self._step_pair(client, mapping, r, now)
                 triggered.extend(fired)
                 changed = changed or ch
-                continue
-            if r["status"] == "failed" or r.get("source") in ("star", "manual"):
-                continue
-            tf = timedelta(minutes=r["tf"])
-            ref = now - FINALIZE_DELAY
-            minute = ref.minute - ref.minute % r["tf"]
-            latest_closed_end = ref.replace(minute=minute, second=0, microsecond=0)   # end of the last closed candle
-            if r["last_done"] and datetime.fromisoformat(r["last_done"]) + tf >= latest_closed_end:
-                continue                                    # nothing new has closed yet
-            ik = mapping.get(r["strike"], {}).get(r["opt"])
-            if not ik:
-                continue
-            candles, _err = client.fetch_intraday_candles(ik, r["tf"])
-            if not candles:
-                continue
-            added_at = datetime.fromisoformat(r["added_at"])
-            closed = [c for c in candles if _ts(c) + tf <= ref]                       # completed candles only
-            if r["baseline"] is None:
-                before = [c for c in closed if _ts(c) + tf <= added_at]
-                base = before[-1] if before else None
-                r["baseline"] = base[0] if base else "none"
-                r["prev_close"] = float(base[4]) if base else None
-                r["last_done"] = base[0] if base else None
-                changed = True
-            for c in closed:
-                if r["last_done"] and _ts(c) <= datetime.fromisoformat(r["last_done"]):
-                    continue
-                close, label = float(c[4]), (_ts(c) + tf).strftime("%H:%M")
-                prev = r["prev_close"]
-                if prev is None:                  # no candle before the row (added pre-open): use this candle's open
-                    prev = float(c[1])
-                if prev is not None and prev <= r["price"]:
-                    r["armed"] = True             # at or below the price since the row was added
-                if _ts(c) >= added_at and float(c[3]) <= r["price"]:
-                    r["armed"] = True             # a wick to the price counts too (candle started after the add)
-                if r["status"] == "watching" and r.get("armed") and close > r["price"]:
-                    r.update(status="triggered", trig_time=label, trig_close=close)
-                    triggered.append(dict(r))
-                elif r["status"] == "triggered" and close < r["price"]:
-                    r.update(status="failed", fail_time=label, fail_close=close)
-                r.update(prev_close=close, last_close=close, last_time=label, last_done=c[0])
-                changed = True
-                if r["status"] == "failed":
-                    break
         if changed:
             self.save()
         return triggered
@@ -750,52 +697,39 @@ class CommonWatch:
         fired, changed = [], False
         label = now.strftime("%H:%M:%S")
         for r in self.rows:
-            if r["status"] != "watching" or r.get("source") in ("star", "manual"):
+            if r["status"] != "watching" or r.get("kind") != "pair":
                 continue
-            if r.get("kind") == "pair":
-                price = {"CE": r["ce_price"], "PE": r["pe_price"]}
-                lt = {"CE": ltp_of(r["ce_strike"], "CE"), "PE": ltp_of(r["pe_strike"], "PE")}
-                for o in ("CE", "PE"):
-                    if lt[o] is not None and lt[o] <= price[o] and not r["legs"][o].get("armed"):
-                        r["legs"][o]["armed"] = True
-                        changed = True
-                for o in ("CE", "PE"):
-                    r["legs"][o]["lt"] = lt[o]             # the last live LTP (the 09:15 rule on Upstox candles)
-                if self.auto_active(r, now) and r.get("tf_sec"):
-                    f, ch = self._sec_candles(r, lt, price, now, label, close_of)   # 10 / 15 / 30 s close, 09:15-09:30
-                    changed = changed or ch
-                    if f:
-                        fired.append(f)
-                        continue
-                if self.auto_active(r, now):           # "Auto order", 09:15-09:30: the 09:15 opening rule
-                    f, ch = self._open_live(r, lt, now, label)
-                    changed = changed or ch
-                    if f:
-                        fired.append(f)
-                    continue                           # no normal trigger while the auto window is on
-                if r.get("trig_on") != "ltp" or None in lt.values():
-                    continue
-                for o, opp in (("CE", "PE"), ("PE", "CE")):
-                    if r["legs"][o].get("armed") and lt[o] > price[o] and lt[opp] < price[opp] - r["buffer"]:
-                        strike = r["ce_strike"] if o == "CE" else r["pe_strike"]
-                        r.update(status="triggered", opt=o, strike=strike, price=price[o], trig_time=label,
-                                 trig_close=lt[o], last_close=lt[o], last_time=label, trig_how="ltp", trig_opp=lt[opp],
-                                 auto_fire=bool(r.get("auto_open")) and r.get("auto") != "cross")
-                        fired.append(dict(r))
-                        changed = True
-                        break
-            else:
-                v = ltp_of(r["strike"], r["opt"])
-                if v is None:
-                    continue
-                if v <= r["price"] and not r.get("armed"):
-                    r["armed"] = True
+            price = {"CE": r["ce_price"], "PE": r["pe_price"]}
+            lt = {"CE": ltp_of(r["ce_strike"], "CE"), "PE": ltp_of(r["pe_strike"], "PE")}
+            for o in ("CE", "PE"):
+                if lt[o] is not None and lt[o] <= price[o] and not r["legs"][o].get("armed"):
+                    r["legs"][o]["armed"] = True
                     changed = True
-                if r.get("trig_on") == "ltp" and r.get("armed") and v > r["price"]:
-                    r.update(status="triggered", trig_time=label, trig_close=v, last_close=v, last_time=label,
-                             trig_how="ltp")
+            for o in ("CE", "PE"):
+                r["legs"][o]["lt"] = lt[o]             # the last live LTP (the 09:15 rule on Upstox candles)
+            if self.auto_active(r, now) and r.get("tf_sec"):
+                f, ch = self._sec_candles(r, lt, price, now, label, close_of)   # 10 / 15 / 30 s close, 09:15-09:30
+                changed = changed or ch
+                if f:
+                    fired.append(f)
+                    continue
+            if self.auto_active(r, now):           # "Auto order", 09:15-09:30: the 09:15 opening rule
+                f, ch = self._open_live(r, lt, now, label)
+                changed = changed or ch
+                if f:
+                    fired.append(f)
+                continue                           # no normal trigger while the auto window is on
+            if r.get("trig_on") != "ltp" or None in lt.values():
+                continue
+            for o, opp in (("CE", "PE"), ("PE", "CE")):
+                if r["legs"][o].get("armed") and lt[o] > price[o] and lt[opp] < price[opp] - r["buffer"]:
+                    strike = r["ce_strike"] if o == "CE" else r["pe_strike"]
+                    r.update(status="triggered", opt=o, strike=strike, price=price[o], trig_time=label,
+                             trig_close=lt[o], last_close=lt[o], last_time=label, trig_how="ltp", trig_opp=lt[opp],
+                             auto_fire=bool(r.get("auto_open")) and r.get("auto") != "cross")
                     fired.append(dict(r))
                     changed = True
+                    break
         if changed:
             self.save()
         return fired, changed
@@ -877,7 +811,7 @@ class CommonWatch:
                     t = now.strftime("%H:%M:%S")
                     if t < config.PAIR_AUTO_TO:
                         return "09:15 AUTO: " + CommonWatch.open_text(r)
-                    return (f"Auto order ON: the Pair rule places the order by itself (until 15:15)"
+                    return ("Auto order ON: the Pair rule places the order by itself (until 15:15)"
                             + (f"; {CommonWatch.tf_label(r)} \u2192 1 min candles after {config.PAIR_AUTO_TO[:5]}"
                                if r.get("tf_sec") else "")
                             + " \u00b7 watching both legs \u00b7 " + CommonWatch.armed_text(r))

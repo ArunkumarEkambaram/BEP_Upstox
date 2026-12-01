@@ -162,11 +162,6 @@ def view_stats(target, S, K, premium, T, sigma, opt=CE) -> dict:
     return {"prob_itm": itm, "prob_profit": profit, "ev": ev, "edge": ev - premium}
 
 
-def scenario_grid(K, r, sigma, spots, times, opt=CE) -> list:
-    """[[price at spot s with t years left for t in times] for s in spots]."""
-    return [[price(s, K, t, r, sigma, opt) for t in times] for s in spots]
-
-
 # ---------------------------------------------------------------------------------------------- target move
 YEAR_SECONDS = 365 * 24 * 3600
 

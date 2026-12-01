@@ -281,7 +281,7 @@ class BepMonitor:
             self._reset_leg_state(strike, opt)
             return True
 
-        o, h, l, c = float(candle[1]), float(candle[2]), float(candle[3]), float(candle[4])
+        o, l, c = float(candle[1]), float(candle[3]), float(candle[4])
 
         window = self.candle_windows.get(start)
         if window is None:

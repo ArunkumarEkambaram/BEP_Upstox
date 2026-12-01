@@ -28,8 +28,6 @@ INDEXES = {
 STRIKE_INTERVAL = 50        
 STRIKES_EACH_SIDE = 2       # nearest strike +/- 2 -> 5 strikes total
 
-# Upstox trade book refresh (old orders rows without a broker position).
-TRADES_REFRESH_SECONDS = 30
 OPTION_LTP_SECONDS = 2                 # live LTP on the Order Management cards (one batched call)
 
 # Upstox WebSocket market feed (market_feed.py, user 1 Dec): option LTPs pushed in real time, candle closes
@@ -41,9 +39,7 @@ FEED_CLOSE_GRACE_SEC = 1.0             # a candle close is decided this long aft
 FEED_STALE_SEC = 15                    # no message for this long -> the feed counts as down (REST fallback)
 FEED_CHECK_SECONDS = 0.5               # how often the engine looks for an exit / candle close due on the feed
 
-# Manual Entry "Limit" mode (AlgoDelta limit_order, SL / Target / trailing watched by the app; limit_orders.py).
-LIMIT_POLL_SECONDS = 5                 # Upstox order book read while a live limit order is open / being cancelled
-LIMIT_CANCEL_CONFIRM_SECONDS = 30      # cancel_order not seen in the order book by then -> CANCEL FAILED (Retry)
+# Limit / Stop-limit entries (broker orders, positions.py).
 LIMIT_SANITY_PCT = 20                  # ask first when the limit price is this % or more away from the LTP
 STOP_LIMIT_GAP = 1.0              # Manual Stop-limit: default limit price = trigger + this (editable)
 
