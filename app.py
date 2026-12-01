@@ -2505,8 +2505,8 @@ def pair_star_page():
         with ui.card().classes("w-full"):
             card_title(f"{name} — add pair", "add_circle")
             with ui.row().classes("items-end gap-6"):
-                p_ce = ui.number("CE strike", value=centre_strike(name), step=step, precision=0).classes("w-32")
-                p_pe = ui.number("PE strike", value=centre_strike(name), step=step, precision=0).classes("w-32")
+                p_ce = ui.number("CE strike", value=None, step=step, precision=0).classes("w-32")   # no pre-fill (user, 1 Dec)
+                p_pe = ui.number("PE strike", value=None, step=step, precision=0).classes("w-32")
                 p_price = ui.number("Common price", value=None, min=0, step=0.05).classes("w-36")
                 p_pe_price = ui.number("PE price (if different)", value=None, min=0, step=0.05).classes("w-44")
                 ltp_refresh = form_ltp(name, lambda p_ce=p_ce, p_pe=p_pe: [(p_ce.value, "CE"), (p_pe.value, "PE")])
@@ -2685,7 +2685,7 @@ def manual_page():
         with ui.card().classes("w-full"):
             card_title(f"{name} — new manual entry", "add_circle")
             with ui.row().classes("items-end gap-6"):
-                strike = ui.number("Strike", value=centre_strike(name), step=step, precision=0).classes("w-32")
+                strike = ui.number("Strike", value=None, step=step, precision=0).classes("w-32")   # no pre-fill (user, 1 Dec)
                 with ui.column().classes("gap-0"):
                     ui.label("Option").classes("text-xs opacity-70")
                     opt = ui.radio(["CE", "PE"], value="CE").props("inline dense")
