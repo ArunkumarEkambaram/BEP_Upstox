@@ -25,12 +25,14 @@ already alerts) and turn FAILED when the board's support row turns red. Their ca
 """
 import json
 import os
+import threading
 from datetime import datetime, timedelta
 
 import config
 import market_utils
 
 IST = market_utils.IST
+_SAVE_LOCK = threading.Lock()                     # cards-file writes, all indexes (decision 41)
 FINALIZE_DELAY = timedelta(seconds=config.TRACK_FINALIZE_DELAY_SECONDS)
 
 
@@ -67,19 +69,27 @@ class CommonWatch:
             pass
 
     def save(self):
+        """Writes today's cards file. One writer at a time (the candle step runs on a worker thread, the 2 s round
+        and the pages on the event loop) and atomically (temp file + rename), so a cut-off write can't leave a
+        broken file that drops every card at the next start (decision 41)."""
         if not self.day:
             return
-        try:
-            others = []
+        with _SAVE_LOCK:
+            path = _file(self.day)
             try:
-                with open(_file(self.day), encoding="utf-8") as f:
-                    others = [r for r in json.load(f).get("rows", []) if r.get("index") != self.index]
-            except (OSError, ValueError):
+                others = []
+                try:
+                    with open(path, encoding="utf-8") as f:
+                        others = [r for r in json.load(f).get("rows", []) if r.get("index") != self.index]
+                except (OSError, ValueError):
+                    pass
+                data = json.dumps({"rows": others + list(self.rows)}, indent=1)
+                tmp = f"{path}.{threading.get_ident()}.tmp"
+                with open(tmp, "w", encoding="utf-8") as f:
+                    f.write(data)
+                os.replace(tmp, path)
+            except (OSError, RuntimeError, TypeError, ValueError):
                 pass
-            with open(_file(self.day), "w", encoding="utf-8") as f:
-                json.dump({"rows": others + self.rows}, f, indent=1)
-        except OSError:
-            pass
 
     def _roll_day(self, now):
         if now.strftime("%Y-%m-%d") != self.day:

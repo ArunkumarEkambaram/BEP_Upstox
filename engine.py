@@ -48,7 +48,7 @@ def _now():
 
 
 def _stamp():
-    return datetime.now().strftime("%H:%M:%S")
+    return _now().strftime("%H:%M:%S")            # IST, like _now() (a PC on another time zone, decision 41)
 
 
 class Engine:
@@ -85,6 +85,7 @@ class Engine:
         self.option_ik = {}                                  # (index, strike, opt) -> instrument key (2 s round)
         self._sec_done = None                                # last seconds-candle boundary an early round ran for
         self.log_lines = []
+        self.log_total = 0                                   # lines logged since the start (the Logs page follows it)
         self.events = []                                     # (seq, {"msg", "type", "title"})
         self.event_seq = 0
         self.versions = {k: 0 for k in ("board", "cards", "watch", "orders", "plan", "log", "settings", "bep",
@@ -97,8 +98,11 @@ class Engine:
         self.broker = self._make_broker()
         self.test_orders = []                                # Setup "Test order" panel (newest first)
         self._bk_busy = False
+        self._bk_later = []                                  # position changes asked while the 2 s step runs
         self._tag_seq = 0
         self.order_log = self._load_orders_today()
+        self.day = _now().strftime("%Y-%m-%d")               # the app runs all day, every day: see new_day()
+        self._round_errs = {}
         self.log(f"App started. {self.settings_status} Dry run is ON.")
 
     # ------------------------------------------------------------------ helpers
@@ -109,6 +113,7 @@ class Engine:
     def log(self, msg: str):
         self.log_lines.append(f"[{_stamp()}] {msg}")
         del self.log_lines[:-1000]
+        self.log_total = getattr(self, "log_total", 0) + 1
         self.bump("log")
 
     def notify(self, msg: str, type_: str = "info", title: str = None):
@@ -188,7 +193,7 @@ class Engine:
     # ------------------------------------------------------------------ orders file
     @staticmethod
     def _orders_file() -> str:
-        return os.path.join(HERE, f"orders_{datetime.now().strftime('%Y-%m-%d')}.csv")
+        return os.path.join(HERE, f"orders_{_now().strftime('%Y-%m-%d')}.csv")
 
     def _load_orders_today(self) -> list:
         try:
@@ -1282,6 +1287,30 @@ class Engine:
                      f"(opponent {r.get('trig_opp')}).")
             await self.auto_place(name, r["id"])
 
+    def new_day(self, now=None) -> bool:
+        """The app runs all day, every day (cloud server, no daily restart): at the first round of a new date it
+        reloads that day's orders file, forgets yesterday's uploaded BEP CSV (calculated BEPs until today's file is
+        uploaded) and the "not managed" warning. The cards file rolls over by itself (CommonWatch._roll_day).
+        True when a new day started (decision 41)."""
+        day = (now or _now()).strftime("%Y-%m-%d")
+        if day == getattr(self, "day", day):
+            return False
+        old, self.day = self.day, day
+        self.order_log = self._load_orders_today()
+        self._tag_seq, self._other_warned, self._round_errs = 0, (), {}
+        for name in self.monitors:
+            bep._csv_store(name).clear()
+            bep._info_store(name).update(loaded_at=None, count=0, filename="")
+            self.bep_upload_text[name] = ""
+            self.monitors[name].reset_backfill()
+        self.restore_bep()                            # today's file, if it was already uploaded (not normally)
+        for name, cw in getattr(self, "watches", {}).items():
+            cw._roll_day(now or _now())
+        self.log(f"New day {day} (was {old}): today's orders file loaded ({len(self.order_log)} orders); "
+                 "yesterday's BEP CSV is no longer used - upload today's on Setup.")
+        self.bump(*self.versions.keys())
+        return True
+
     async def option_tick(self):
         """The 2 s round (app.timer); feed_tick also runs it early when the live feed shows an exit / close due."""
         if self._tick_busy:
@@ -1298,9 +1327,17 @@ class Engine:
 
         async def timed(label, coro):
             t = time.monotonic()
-            await coro
+            try:
+                await coro
+            except Exception as ex:                  # one step's error must not stop the others (SL / exits)
+                msg = f"{ex.__class__.__name__}: {ex}"
+                errs = self.__dict__.setdefault("_round_errs", {})
+                if errs.get(label) != msg:
+                    errs[label] = msg
+                    self.log(f"2 s round: {label} error ({msg}); the other steps still run.")
             parts.append((label, time.monotonic() - t))
 
+        self.new_day()
         await timed("LTP", self.refresh_option_ltps())
         if not getattr(self, "_near_busy", False) and getattr(self, "near", None) is not None:
             self._near_busy = True                   # Near BEP in its own task: never delays exits in this round
@@ -1314,7 +1351,7 @@ class Engine:
             self.warn_other_modes()
             self._note_round(time.monotonic() - t0, parts, prev_read)
         elif market_utils.is_trading_day() and _now().strftime("%H:%M") >= config.MARKET_CLOSE:
-            await self.expire_cards()                  # after the close: TRIGGERED cards not placed -> expired
+            await timed("expire", self.expire_cards())   # after the close: TRIGGERED cards not placed -> expired
 
     NEAR_CANDLE_TTL = 30          # Near BEP: the shown options' 5-min candles are read again after this many s
 
@@ -1468,6 +1505,18 @@ class Engine:
         r["pending"] = None
         cw.set_order_status(row_id, "sending")
         self.bump("watch")
+        try:
+            return await self._send_watch_order(name, row_id, r, sig)
+        except Exception as ex:                       # never leave the card locked in "sending"
+            cw.set_order_status(row_id, "FAILED")
+            self.log(f"{name} {r['strike']}{r['opt']}: order error ({ex}) - the card is FAILED (⚡ again after "
+                     "checking the Upstox order book).")
+            self.notify(f"{name} {r['strike']}{r['opt']}: order error - check the Upstox order book", "negative")
+            self.bump("watch")
+            return None
+
+    async def _send_watch_order(self, name, row_id, r, sig):
+        cw = self.watches[name]
         res = await self.place_entry(sig)
         cw.set_order_status(row_id, ORDER_STATUS.get(res["status"], res["status"]))
         self.log(res["message"])
@@ -1923,6 +1972,8 @@ class Engine:
         st = self._bk(o)
         if not st or st.get("mode") != config.BROKER_MODE:
             return False
+        if self._later(lambda: self._request_exit(o, reason), f"#{o['id']} exit ({reason})"):
+            return True
         ok = positions.PositionManager.request_exit(st, reason, _stamp())
         if ok:
             o["detail"] = f"{o.get('detail', '')} | Exit requested: {reason} {_stamp()}".strip(" |")
@@ -1952,6 +2003,8 @@ class Engine:
         st = self._bk(o)
         if not o or not st:
             return "not a broker order"
+        if self._later(lambda: self.partial_exit(order_id, lots), f"#{order_id} partial exit"):
+            return ""
         if st.get("mode") != config.BROKER_MODE:
             return f"this order was placed in {st.get('mode', '?').upper()} mode - switch back to it first"
         lot = int(config.INDEXES.get(o["index"], {}).get("lot_size", 1) or 1)
@@ -2028,10 +2081,12 @@ class Engine:
         lots, limit = int(lots), round(float(limit), 2)
         stop = st.get("etype") == bk.SL
         new_trig = round(float(trigger), 2) if stop and not st.get("triggered") else None
-        for _ in range(25):                                # never modify while the 2 s position step runs
+        for _ in range(300):                               # never modify while the 2 s position step runs
             if not self._bk_busy:
                 break
             await asyncio.sleep(0.1)
+        else:
+            return False, "The position step is still busy (Upstox slow?). Try again in a few seconds."
         self._bk_busy = True
         try:
             res = await run.io_bound(self.broker.modify, st["entry_id"], order_type=st.get("etype"), price=limit,
@@ -2065,6 +2120,24 @@ class Engine:
             return True, text
         finally:
             self._bk_busy = False
+            self._run_later()
+
+    def _later(self, fn, what) -> bool:
+        """The 2 s position step is running on its worker thread: a change to a position waits for it to end, so
+        the step can't overwrite it (decision 41). True = it was deferred."""
+        if not getattr(self, "_bk_busy", False):
+            return False
+        self._bk_later.append(fn)
+        self.log(f"{what}: applied right after the running position step.")
+        return True
+
+    def _run_later(self):
+        todo, self._bk_later = list(getattr(self, "_bk_later", [])), []
+        for fn in todo:
+            try:
+                fn()
+            except Exception as ex:
+                self.log(f"Deferred position change error: {ex}")
 
     def _card_for_order(self, o):
         cw = self.watches.get(o.get("index"))
@@ -2096,6 +2169,7 @@ class Engine:
             return
         finally:
             self._bk_busy = False
+            self._run_later()
         for ev in events:
             o = rows.get(ev["key"])
             if o is None:
@@ -2307,6 +2381,9 @@ class Engine:
         exchange SL). Done on the next 2 s tick."""
         o = next((x for x in self.order_log if x["id"] == order_id), None)
         st = self._bk(o)
+        if st and self.entry_cancellable(o) and self._later(
+                lambda: background_tasks.create(self.cancel_limit(order_id, reason)), f"#{order_id} cancel"):
+            return {"status": "sent", "message": "cancel requested"}
         if st:
             if not self.entry_cancellable(o) or not positions.PositionManager.request_cancel(st, reason):
                 return None
@@ -2344,6 +2421,8 @@ class Engine:
         o = next((x for x in self.order_log if x["id"] == order_id), None)
         if not o or not self.order_rule_editable(o):
             return False
+        if self._later(lambda: self.set_order_trail(order_id, trail), f"#{order_id} trailing SL"):
+            return True
         st = self._bk(o)
         if st:                                           # broker position: the most recent SL setting wins (1 Dec)
             on = bool(trail and trail.get("on"))
@@ -2454,6 +2533,8 @@ class Engine:
         r = next((o for o in self.order_log if o["id"] == row_id), None)
         if not r or not self.order_rule_editable(r):
             return False
+        if self._later(lambda: self.set_order_custom(row_id, kind, rule), f"#{row_id} {kind.upper()} change"):
+            return True
         st = self._bk(r)
         if st:                       # broker position: the new rule REPLACES the old one
             plan = st["plan"]
