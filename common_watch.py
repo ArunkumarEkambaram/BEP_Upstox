@@ -451,7 +451,7 @@ class CommonWatch:
             changed = True
         return None, changed
 
-    def _sec_candles(self, r, lt, price, now, label) -> tuple:
+    def _sec_candles(self, r, lt, price, now, label, close_of=None) -> tuple:
         """10 s / 15 s / 30 s candles built from the live LTP (Upstox has none) for an "Auto order" Pair row on Candle
         close, 09:15-09:30. A candle closes at its end: close = the last LTP read inside it. Each close goes to the 09:15
         opening rule (_open_close). A candle the app did not see from its start (start / restart mid-candle) is skipped.
@@ -466,6 +466,12 @@ class CommonWatch:
         if sc and sc.get("i") != idx:                  # the stored candle has closed
             c_end = t0 + timedelta(seconds=(sc["i"] + 1) * tf)
             closes = sc.get("c") or {}
+            if close_of:                              # live feed: the last trade before the candle's end
+                feed = {"CE": close_of(r["ce_strike"], "CE", c_end), "PE": close_of(r["pe_strike"], "PE", c_end)}
+                if "wait" in feed.values():
+                    return None, False                # decided within the feed's grace: look again next round
+                if None not in feed.values():
+                    closes = feed
             if sc.get("full") and c_end <= end and r["status"] == "watching" \
                     and (now - c_end).total_seconds() <= 10 and None not in (closes.get("CE"), closes.get("PE")):
                 fired = self._open_close(r, closes, c_end, lt)
@@ -737,7 +743,7 @@ class CommonWatch:
                 break
         return fired, changed
 
-    def live_step(self, ltp_of, now) -> tuple:
+    def live_step(self, ltp_of, now, close_of=None) -> tuple:
         """Every OPTION_LTP_SECONDS (engine): arms legs whose live LTP is at or below their price, and triggers
         rows set to Trigger on "ltp". ltp_of(strike, opt) -> live LTP or None. Returns (fired copies, changed)."""
         self._roll_day(now)
@@ -756,7 +762,7 @@ class CommonWatch:
                 for o in ("CE", "PE"):
                     r["legs"][o]["lt"] = lt[o]             # the last live LTP (the 09:15 rule on Upstox candles)
                 if self.auto_active(r, now) and r.get("tf_sec"):
-                    f, ch = self._sec_candles(r, lt, price, now, label)   # 15 s / 30 s candle close, 09:15-09:30
+                    f, ch = self._sec_candles(r, lt, price, now, label, close_of)   # 10 / 15 / 30 s close, 09:15-09:30
                     changed = changed or ch
                     if f:
                         fired.append(f)

@@ -11,6 +11,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import config  # noqa: E402
 import engine as engine_mod  # noqa: E402
+import market_feed  # noqa: E402
 import market_utils  # noqa: E402
 
 IST = market_utils.IST
@@ -52,6 +53,7 @@ class FastCandleTest(unittest.TestCase):
         e.client, e.connected, e._fast_busy, e.monitors = client, True, False, {}
         e.logs = []
         e.log = e.logs.append
+        e.feed = market_feed.MarketFeed(e.log)                  # not connected: the REST path
         e.notify = lambda *a, **k: None
         e.bump = lambda *a: None
         e._rewrite_orders_file = lambda: None
