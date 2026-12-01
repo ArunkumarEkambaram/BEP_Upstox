@@ -20,6 +20,15 @@ calls PositionManager.tick, which reads the broker's order book once and moves e
          filled part is kept in st["parts"]; held() = filled - sold in parts. Target / trail / SL / the final exit
          then act on held() only.
 
+NO REPLY (user, 1 Dec, decision 40): an order whose reply timed out (OrderResult.uncertain) MAY be at the
+exchange. Nothing is sent again for it: st["unsure"] remembers what it was, and each tick looks for an order with
+the position's tag, the same side and an ID this position never had (st["ids"]) in the order book. Found -> the
+position carries on with it; missing from UNSURE_MISSES readable books -> it was not placed (a BUY: the card
+fails; an SL / SELL: tried again). No readable book for UNSURE_ALERT_SEC -> one alert.
+Rejected / cancelled SL and exit orders count as tries (NO SL / EXIT FAILED alerts); a SELL (exit, SL or partial)
+that filled in part before it was cancelled counts that part as sold. An exit that cancelled the SL and then had
+its SELL refused puts the SL back at once and keeps trying (every EXIT_RETRY_EVERY s after EXIT_TRIES).
+
 Brokers without an order book or status call (the Upstox sandbox) are "assumed": the entry counts as filled at
 the LTP when sent, an exit as filled at the LTP once its modify / sell was accepted, and the SL as hit when the
 LTP falls to its trigger. The paper broker (Dry run) is moved on with the LTP and loses its orders on a restart;
@@ -32,9 +41,13 @@ import time
 from brokers import base as bk
 
 SL_TRIES = 3              # attempts to place the exchange SL after a fill, then "NO SL"
-EXIT_TRIES = 3            # attempts to get an exit order accepted, then an alert
+EXIT_TRIES = 3            # attempts to get an exit order accepted, then an alert (and slower retries)
+EXIT_RETRY_EVERY = 10.0   # seconds between exit tries after EXIT_TRIES (it never gives up while the position is held)
+UNSURE_MISSES = 2         # readable order books without the timed-out order before it counts as not placed
+UNSURE_ALERT_SEC = 10.0   # no readable order book for this long while an order is unsure -> one alert
 SL_MOD_ALERT = "SL MODIFY FAILED"   # chip / alert when the exchange keeps refusing an SL modify (user, 26 Nov)
 MODIFY_EVERY = 2.0        # seconds between two trailing modifies of one SL order
+DEFAULT_SL_GAP = 5.0      # SL limit = trigger - this (config.AUTO_ORDER_SL_LIMIT_GAP; the state keeps "sl_limit")
 
 
 def new_state(mode: str, tag: str, ik: str, units: int, plan: dict, ref_price, kind: str = "",
@@ -50,7 +63,22 @@ def new_state(mode: str, tag: str, ik: str, units: int, plan: dict, ref_price, k
             "sl_reset": False, "high": None, "trail_at": 0.0,
             "exit_req": "", "exit_req_time": "", "exit_id": "", "exit_how": "", "exit_tries": 0,
             "exit": None, "exit_time": "", "exit_reason": "", "closed": "", "alert": "",
-            "parts": [], "out_qty": 0, "part_req": None, "part_id": "", "part_tries": 0, "sl_mod_fails": 0}
+            "parts": [], "out_qty": 0, "part_req": None, "part_id": "", "part_tries": 0, "sl_mod_fails": 0,
+            "ids": [], "unsure": None, "exit_at": 0.0}
+
+
+def known_ids(st) -> set:
+    """Every order ID this position has had (saved in st["ids"]; older states: the IDs it still holds)."""
+    ids = set(st.get("ids") or [])
+    ids.update(x for x in (st.get("entry_id"), st.get("sl_id"), st.get("exit_id"), st.get("part_id")) if x)
+    return ids
+
+
+def _track(st, oid):
+    if oid:
+        ids = st.setdefault("ids", [])
+        if oid not in ids:
+            ids.append(oid)
 
 
 def held(st) -> int:
@@ -137,7 +165,20 @@ def exit_due(st, ltp, paper=False) -> bool:
     trg = sl_trigger(plan, fill)
     if trg is not None and ltp <= trg and (not st.get("sl_id") or (st.get("sl_trg") or 0) < trg - 1e-9):
         return True
+    if sl_limit_passed(st, ltp):
+        return True
     return bool(paper and st.get("sl_id") and st.get("sl_trg") is not None and ltp <= st["sl_trg"])
+
+
+def sl_limit_passed(st, ltp, gap: float = None) -> bool:
+    """The exchange SL is an SL LIMIT (the fallback after an SL-M refusal) and the LTP is already below its limit
+    price: it may never fill, so the app exits (user, 1 Dec)."""
+    if not st or ltp is None or not st.get("sl_id") or st.get("sl_kind") != bk.SL or st.get("sl_trg") is None:
+        return False
+    lim = st.get("sl_limit")
+    if lim is None:
+        lim = bk.round_tick(st["sl_trg"] - (DEFAULT_SL_GAP if gap is None else gap))
+    return float(ltp) < float(lim) - 1e-9
 
 
 def entry_open(st) -> bool:
@@ -175,6 +216,8 @@ def summary(st) -> str:
         return f"exiting · {st['exit_req']}"
     if st.get("part_req"):
         return f"partial exit · selling {st['part_req']['qty']}"
+    if st.get("unsure"):
+        return f"no reply for the {st['unsure']['what']} order: checking the order book"
     if st.get("alert"):
         return st["alert"]
     if st.get("sl_id") and st.get("sl_trg") is not None:
@@ -194,13 +237,33 @@ class PositionManager:
     # ------------------------------------------------------------------ actions called by the engine
     def place_entry(self, st: dict, req: bk.OrderRequest, now_text: str) -> bk.OrderResult:
         res = self.broker.place(req)
+        if res.ok and not res.order_id:                   # accepted without an order ID: treat as no reply
+            res = bk.OrderResult(False, message="Upstox answered without an order ID", raw=res.raw, sent=res.sent,
+                                 uncertain=True)
         if res.ok:
             st["entry_id"], st["entry_st"] = res.order_id, bk.SENT
+            _track(st, res.order_id)
             if self.assumed and st.get("etype", bk.MARKET) == bk.MARKET:
                 self._filled(st, req.ref_price, req.quantity, now_text, [])
+        elif res.uncertain and not self.assumed:
+            st["entry_st"] = "UNSURE"                     # may be at the exchange: look for it, never send again
+            self._unsure(st, "entry", req)
         else:
             st["entry_st"], st["closed"] = bk.REJECTED, "entry not placed"
         return res
+
+    def _unsure(self, st, what, req, **extra):
+        st["unsure"] = {"what": what, "side": req.side, "otype": req.order_type, "qty": int(req.quantity),
+                        "since": self.clock(), "misses": 0, "alerted": False, **extra}
+
+    def _placed(self, st, res):
+        """A place answer: ok with an ID, or (no reply) remembered as unsure. Returns "ok" / "unsure" / "failed"."""
+        if res.ok and res.order_id:
+            _track(st, res.order_id)
+            return "ok"
+        if (res.uncertain or res.ok) and not self.assumed:
+            return "unsure"
+        return "failed"
 
     @staticmethod
     def request_exit(st: dict, reason: str, now_text: str) -> bool:
@@ -261,12 +324,14 @@ class PositionManager:
         return events
 
     def _book(self, items):
+        self.full_book = False                            # True = the whole order book (finds unknown orders too)
         if self.assumed:
             return {}
         caps = self.broker.capabilities
         if bk.CAP_ORDER_BOOK in caps:
             rows = self.broker.order_book()
             if rows is not None:
+                self.full_book = True
                 return {s.order_id: s for s in rows}
         out = {}
         if bk.CAP_STATUS in caps:
@@ -327,7 +392,74 @@ class PositionManager:
                   exit_reason=reason, closed=reason, alert="")
         self._ev(events, key, "exit", price=st["exit"], reason=reason, time=now_text, sl=st.get("sl_trg"))
 
+    def _resolve_unsure(self, key, st, book, now_text, events) -> bool:
+        """An order sent without a reply: find it in the order book. True = still unsure (stop this tick)."""
+        u = st.get("unsure")
+        if not u:
+            return False
+        if not getattr(self, "full_book", False):         # no readable order book: wait (one alert)
+            if not u.get("alerted") and self.clock() - u["since"] >= UNSURE_ALERT_SEC:
+                u["alerted"] = True
+                self._ev(events, key, "alert", text=f"no reply for the {u['what']} order and the order book can't be "
+                         "read - check the Upstox order book (nothing is sent again until it is found or missing)")
+            return True
+        ids, want_sl = known_ids(st), u["otype"] in (bk.SL, bk.SLM)
+        found = [x for x in book.values() if x.tag == st.get("tag") and x.order_id not in ids
+                 and (x.side or "").upper() == u["side"]
+                 and ((x.order_type in (bk.SL, bk.SLM)) == want_sl)]
+        if not found:
+            u["misses"] = int(u.get("misses") or 0) + 1
+            if u["misses"] < UNSURE_MISSES:
+                return True
+            st["unsure"] = None
+            self._ev(events, key, "log", text=f"the {u['what']} order with no reply is not in the order book: "
+                     "it was not placed")
+            if u["what"] == "entry":
+                st["entry_st"], st["closed"] = bk.REJECTED, "entry not placed"
+                self._ev(events, key, "failed", text="entry not placed (no reply, not in the Upstox order book)")
+            elif u["what"] == "sl":
+                st["sl_tries"] += 1
+            elif u["what"] == "exit":
+                st["exit_tries"] += 1
+            elif u["what"] == "part":
+                st["part_tries"] = st.get("part_tries", 0) + 1
+            return False
+        s = found[0]
+        _track(st, s.order_id)
+        st["unsure"] = None
+        self._ev(events, key, "log", text=f"the {u['what']} order with no reply IS at the exchange "
+                 f"({s.order_id}, {s.status.lower()}): carrying on with it")
+        if u["what"] == "entry":
+            st["entry_id"], st["entry_st"] = s.order_id, bk.SENT
+        elif u["what"] == "sl":
+            st.update(sl_id=s.order_id, sl_st=bk.SENT, sl_trg=u["trigger"], sl_limit=u.get("limit"), sl_reset=False,
+                      alert="", sl_qty=u["qty"])
+            if st.get("sl_first") is None:
+                st["sl_first"] = u["trigger"]
+        elif u["what"] == "exit":
+            st.update(exit_id=s.order_id, exit_how="sell")
+        elif u["what"] == "part":
+            st["part_id"] = s.order_id
+        return False
+
+    def _sold_part(self, key, st, s, now_text, events, why):
+        """A SELL (exit / SL / partial) that filled in part, then was cancelled / rejected: that part is sold."""
+        q = int(s.filled_qty or 0)
+        if q <= 0 or st.get("fill") is None:
+            return
+        q = min(q, held(st))
+        if q <= 0:
+            return
+        price = round(float(s.avg_price or st["fill"]), 2)
+        st["parts"] = (st.get("parts") or []) + [{"qty": q, "price": price, "time": now_text}]
+        st["out_qty"] = int(st.get("out_qty") or 0) + q
+        self._ev(events, key, "partial", qty=q, price=price, left=held(st), time=now_text)
+        self._ev(events, key, "log", text=f"{why}: {q} filled @ {price} before it was {s.status.lower()} - "
+                 "counted as sold")
+
     def _step(self, key, st, ltp, book, now_text, eod, events):
+        if self._resolve_unsure(key, st, book, now_text, events):
+            return
         # 1 -- entry (a Limit / Stop-limit may fill in parts: keep watching it until it is complete)
         if entry_open(st):
             s, lost = self._look(book, st.get("entry_id"))
@@ -388,7 +520,13 @@ class PositionManager:
                 self._closed(st, s.avg_price, st.get("exit_req") or "Exit", now_text, events, key)
                 return
             if s and s.status in (bk.REJECTED, bk.CANCELLED):
-                self._ev(events, key, "log", text=f"exit order {s.status.lower()}: {s.message} - trying again")
+                self._sold_part(key, st, s, now_text, events, "exit order")
+                if not held(st):
+                    self._closed(st, s.avg_price or ltp or fill, st.get("exit_req") or "Exit", now_text, events, key)
+                    return
+                st["exit_tries"] += 1
+                self._ev(events, key, "log", text=f"exit order {s.status.lower()}: {s.message} - trying again "
+                         f"(try {st['exit_tries']})")
                 if st["exit_id"] == st.get("sl_id"):
                     st["sl_id"] = ""
                 st.update(exit_id="", exit_how="")
@@ -408,7 +546,13 @@ class PositionManager:
                     self._closed(st, s.avg_price, "Trailing SL" if moved else "SL", now_text, events, key)
                     return
                 if s.status in (bk.REJECTED, bk.CANCELLED):
-                    self._ev(events, key, "log", text=f"exchange SL {s.status.lower()}: {s.message}")
+                    self._sold_part(key, st, s, now_text, events, "exchange SL")
+                    if not held(st):
+                        self._closed(st, s.avg_price, "SL", now_text, events, key)
+                        return
+                    st["sl_tries"] += 1                    # counts: after SL_TRIES the NO SL alert (user, 1 Dec)
+                    self._ev(events, key, "log", text=f"exchange SL {s.status.lower()}: {s.message} "
+                             f"(try {st['sl_tries']}/{SL_TRIES})")
                     if s.status == bk.REJECTED and st.get("sl_kind") == bk.SLM:
                         st["sl_kind"] = bk.SL                  # fall back to an SL limit
                     st.update(sl_id="", sl_st="")
@@ -446,6 +590,8 @@ class PositionManager:
                         # (user, 26 Nov): a SELL stop with its trigger above the LTP is refused by the exchange,
                         # so exit now instead of moving it
                         reason = "SL"
+                    elif sl_limit_passed(st, ltp, self.gap):
+                        reason = "SL"                         # below the SL limit's price: it may never fill
             if reason:
                 self.request_exit(st, reason, now_text)
 
@@ -492,6 +638,8 @@ class PositionManager:
             if res.ok:
                 old = st.get("sl_trg")
                 st["sl_trg"], st["sl_reset"] = want, False
+                if price is not None:
+                    st["sl_limit"] = price
                 self._ev(events, key, "log", text=f"exchange SL moved {old} -> {want:.2f}")
                 self._mod_ok(st)
             else:
@@ -520,13 +668,19 @@ class PositionManager:
         req = bk.OrderRequest(self._ik(st), bk.SELL, int(held(st) or st["units"]), kind,
                               price=limit, trigger_price=trigger, tag=st["tag"], ref_price=None)
         res = self.broker.place(req)
-        if res.ok:
-            st.update(sl_id=res.order_id, sl_st=bk.SENT, sl_trg=trigger, sl_reset=False, alert="",
-                      sl_qty=int(held(st) or st["units"]))
+        how = self._placed(st, res)
+        if how == "ok":
+            st.update(sl_id=res.order_id, sl_st=bk.SENT, sl_trg=trigger, sl_reset=False,
+                      alert=st.get("alert") if st.get("alert") == "EXIT FAILED" else "",   # an exit still failing
+                      sl_qty=int(held(st) or st["units"]), sl_limit=limit if kind == bk.SL else None)
             if st.get("sl_first") is None:
                 st["sl_first"] = trigger
             self._ev(events, key, "sl", text=f"exchange SL placed: {kind} trigger {trigger:.2f}"
                      + (f" limit {limit:.2f}" if kind == bk.SL else ""), trigger=trigger)
+        elif how == "unsure":
+            self._unsure(st, "sl", req, trigger=trigger, limit=limit if kind == bk.SL else None)
+            self._ev(events, key, "log", text=f"exchange SL: no reply ({res.message}) - looking for it in the "
+                     "order book before placing another")
         else:
             st["sl_tries"] += 1
             if kind == bk.SLM:
@@ -543,8 +697,10 @@ class PositionManager:
             if st.get("alert") != "EXIT FAILED":
                 st["alert"] = "EXIT FAILED"
                 self._ev(events, key, "alert", text=f"exit ({st['exit_req']}) not accepted after {EXIT_TRIES} tries "
-                         "- close it in the Upstox app")
-            return
+                         f"- still trying every {EXIT_RETRY_EVERY:g} s; close it in the Upstox app if it keeps failing")
+            if self.clock() - (st.get("exit_at") or 0) < EXIT_RETRY_EVERY:
+                return
+        st["exit_at"] = self.clock()
         if st.get("sl_id") and st.get("sl_st") not in bk.FINAL:
             res = self.broker.modify(st["sl_id"], order_type=bk.MARKET,
                                      quantity=held(st) if st.get("sl_qty") != held(st) else None)
@@ -558,16 +714,28 @@ class PositionManager:
             if not c.ok:
                 return                                    # keep the SL; try again next tick
             st.update(sl_id="", sl_st="")
+            cancelled_sl = st.get("sl_trg")
+        else:
+            cancelled_sl = None
         req = bk.OrderRequest(self._ik(st), bk.SELL, int(held(st) or st["units"]), bk.MARKET,
                               tag=st["tag"], ref_price=None)
         res = self.broker.place(req)
-        if res.ok:
+        how = self._placed(st, res)
+        if how == "ok":
             st.update(exit_id=res.order_id, exit_how="sell")
             self._ev(events, key, "log", text=f"exit ({st['exit_req']}): market SELL sent")
+        elif how == "unsure":
+            self._unsure(st, "exit", req)
+            self._ev(events, key, "log", text=f"exit SELL: no reply ({res.message}) - looking for it in the order "
+                     "book before sending another")
         else:
             st["exit_tries"] += 1
-            self._ev(events, key, "log", text=f"exit SELL FAILED: {res.message}"
-                     + (" (check the Upstox order book)" if res.uncertain else ""))
+            self._ev(events, key, "log", text=f"exit SELL FAILED: {res.message}")
+            if cancelled_sl is not None and held(st):     # never leave the position without an SL (user, 1 Dec)
+                self._place_sl(key, st, cancelled_sl, events)
+                if st.get("sl_id"):
+                    self._ev(events, key, "log", text=f"the exchange SL is back at {cancelled_sl:.2f} while the exit "
+                             "is tried again")
 
     def _partial(self, key, st, ltp, book, now_text, events) -> bool:
         """Partial exit. True = stop this tick here (waiting for the partial SELL)."""
@@ -578,8 +746,11 @@ class PositionManager:
             if s and s.status == bk.COMPLETE:
                 done_price = s.avg_price
             elif s and s.status in (bk.REJECTED, bk.CANCELLED):
-                self._ev(events, key, "alert", text=f"partial exit SELL {s.status.lower()}: {s.message} "
-                         "- nothing was sold; the exchange SL is set back to the full quantity")
+                sold = int(s.filled_qty or 0)
+                self._sold_part(key, st, s, now_text, events, "partial exit SELL")
+                self._ev(events, key, "alert", text=f"partial exit SELL {s.status.lower()}: {s.message} - "
+                         + (f"only {sold} sold" if sold else "nothing was sold")
+                         + "; the exchange SL is set back to what is held")
                 st.update(part_id="", part_req=None)      # step 5 puts the SL quantity back to held()
                 return False
             elif self.assumed or lost:
@@ -616,8 +787,15 @@ class PositionManager:
                 return True
             st["sl_qty"] = left
             self._ev(events, key, "log", text=f"partial exit: exchange SL quantity lowered to {left}")
-        res = self.broker.place(bk.OrderRequest(self._ik(st), bk.SELL, q, bk.MARKET, tag=st["tag"], ref_price=None))
-        if res.ok:
+        preq = bk.OrderRequest(self._ik(st), bk.SELL, q, bk.MARKET, tag=st["tag"], ref_price=None)
+        res = self.broker.place(preq)
+        how = self._placed(st, res)
+        if how == "unsure":
+            self._unsure(st, "part", preq)
+            self._ev(events, key, "log", text=f"partial exit SELL: no reply ({res.message}) - looking for it in "
+                     "the order book before sending another")
+            return True
+        if how == "ok":
             st["part_id"] = res.order_id
             self._ev(events, key, "log", text=f"partial exit: market SELL {q} sent ({res.order_id}); {left} stay")
             if self.assumed:

@@ -1311,6 +1311,7 @@ class Engine:
             await timed("expire", self.expire_cards())
             await timed("candle SL", self.check_candle_rules_fast())   # CANDLE SL / Target right after the candle close
             await timed("positions", self.broker_tick())
+            self.warn_other_modes()
             self._note_round(time.monotonic() - t0, parts, prev_read)
         elif market_utils.is_trading_day() and _now().strftime("%H:%M") >= config.MARKET_CLOSE:
             await self.expire_cards()                  # after the close: TRIGGERED cards not placed -> expired
@@ -1900,6 +1901,14 @@ class Engine:
                     + (f", target {positions.target_level(plan, float(sig['ltp']))}" if plan.get("tgt") else
                        ", no target")
                     + (f", trail {plan['trail']['trigger']:g}/{plan['trail']['gap']:g}" if plan.get("trail") else ""))
+        if not res.ok and st.get("unsure"):          # no reply: it MAY be at the exchange (decision 40)
+            status = "dry_run" if mode == "dry" else "sent"
+            detail = (f"{label} {bk.describe(req)}: NO REPLY from Upstox ({res.message}); the app looks for it in "
+                      f"the order book and sends nothing again; {plan_txt}")
+            self.notify(f"{head}: no reply from Upstox - checking the order book (do NOT place it again)",
+                        "warning", f"{name} no reply")
+            return {"status": status, "message": f"ORDER {label} {head}: {detail}", "payload": payload,
+                    "detail": detail, "bk": st}
         if res.ok:
             status = "dry_run" if mode == "dry" else "sent"
             detail = f"{label} {bk.describe(req)}, order {res.order_id}; {plan_txt}"
@@ -2143,6 +2152,32 @@ class Engine:
                 self.log(f"{what}: {ev.get('text', '')}")
         self._rewrite_orders_file()
         self.bump("orders", "watch")
+
+    def other_mode_open(self) -> dict:
+        """{mode: count} of positions still open (or entries still waiting) that were placed in ANOTHER order mode
+        than the current one: they are not managed now (no trail / target / 15:15). The app always starts in Dry
+        run, so after a restart Live positions show here (decision 40)."""
+        out = {}
+        for o in self.order_log:
+            st = self._bk(o)
+            if not st or st.get("closed") or st.get("mode") == config.BROKER_MODE:
+                continue
+            if st.get("fill") is not None or positions.entry_open(st) or st.get("unsure"):
+                out[st.get("mode")] = out.get(st.get("mode"), 0) + 1
+        return out
+
+    def warn_other_modes(self):
+        """One notification when positions of another mode are found (again after they are all managed)."""
+        om = self.other_mode_open()
+        live = {m: n for m, n in om.items() if m != "dry"}
+        key = tuple(sorted(live.items()))
+        if live and key != getattr(self, "_other_warned", ()):
+            text = ", ".join(f"{n} {brokers.MODE_LABELS.get(m, m).upper()}" for m, n in live.items())
+            self.log(f"ALERT: {text} position(s) are NOT managed in {brokers.MODE_LABELS.get(config.BROKER_MODE)} "
+                     "mode (only their exchange SL protects them) - switch the order mode on Setup.")
+            self.notify(f"{text} position(s) not managed - switch the order mode on Setup", "negative",
+                        "Positions not managed")
+        self._other_warned = key
 
     @staticmethod
     def _exit_timing(ev, read_at) -> str:

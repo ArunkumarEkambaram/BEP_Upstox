@@ -318,6 +318,10 @@ def root():
         mode_badge = ui.badge("").props("rounded")
         app_sl_badge = ui.badge("").props("rounded color=red-9").classes("text-sm px-2 py-1")
         app_sl_badge.tooltip("Limit / Stop-limit entries waiting at the exchange (nothing filled yet)")
+        other_badge = ui.badge("").props("rounded color=red-9").classes("text-sm px-2 py-1 cursor-pointer")
+        other_badge.tooltip("Positions placed in another order mode are not managed now (no trailing, target or "
+                            "15:15 exit; only their exchange SL). Switch the mode on Setup › Broker orders.")
+        other_badge.on("click", lambda: ui.navigate.to("/setup"))
         loss_badge = ui.badge("").props("rounded color=red-9").classes("text-sm px-2 py-1")
         loss_badge.tooltip("Max loss per day (Dry run orders, closed + open P&L): new orders ask first; a PENDING "
                            "card that fires is not placed")
@@ -383,6 +387,10 @@ def root():
         la = engine.limit_active()
         app_sl_badge.set_text(f"LIMIT OPEN ({la['waiting']})")
         app_sl_badge.set_visibility(bool(la["waiting"]))
+        om = {m: n for m, n in engine.other_mode_open().items() if m != "dry"}
+        other_badge.set_text(", ".join(f"{n} {brokers.MODE_LABELS.get(m, m).upper()}" for m, n in om.items())
+                             + " NOT MANAGED · switch to " + "/".join(brokers.MODE_LABELS.get(m, m) for m in om))
+        other_badge.set_visibility(bool(om))
         ml = engine.max_loss_state(names[0] if names else None)
         loss_badge.set_text(f"MAX LOSS ₹{ml['loss']:,.0f} / {ml['limit']:,.0f}")
         loss_badge.set_visibility(ml["hit"])
@@ -1180,6 +1188,8 @@ def card_state(r, order=None) -> str:
         if st:                                             # broker position (positions.py)
             if st.get("exit") is not None or (order and trade_tracker._f(order.get("exit")) is not None):
                 return f"EXITED · {st.get('exit_reason') or 'Exit'}"
+            if st.get("unsure"):                         # no reply from Upstox: looking for it (decision 40)
+                return f"NO REPLY · checking {st['unsure']['what']}"
             if st.get("alert"):
                 return st["alert"]
             if st.get("exit_req"):

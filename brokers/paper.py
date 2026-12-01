@@ -70,6 +70,8 @@ class PaperBroker:
             return base.OrderResult(False, [order_id], "dry run: order not found")
         if o["status"] in base.FINAL:
             return base.OrderResult(False, [order_id], f"dry run: order already {o['status'].lower()}")
+        if order_type == base.MARKET and self.last_ltp.get(o["instrument_key"]) is None:
+            return base.OrderResult(False, [order_id], "dry run: no LTP to fill the market order at")   # order kept
         if order_type:
             o["order_type"] = order_type
         if price is not None:

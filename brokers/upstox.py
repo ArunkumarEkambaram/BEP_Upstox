@@ -2,7 +2,7 @@
 brokers/upstox.py - Upstox adapter for the Broker interface (BEP Upstox PR 2).
 
 Upstox v3 order API (https://upstox.com/developer/api-documentation/v3/place-order):
-  place   POST   {order host}/v3/order/place          -> data.order_ids (more than one when auto-sliced)
+  place   POST   {order host}/v3/order/place          -> data.order_ids (one: slicing is off, decision 40)
   modify  PUT    {order host}/v3/order/modify          (validity, price, order_type, trigger_price required)
   cancel  DELETE {order host}/v3/order/cancel?order_id=
   status  GET    https://api.upstox.com/v2/order/details?order_id=   (live only; not in the sandbox)
@@ -144,7 +144,7 @@ class UpstoxBroker:
             "disclosed_quantity": 0,
             "trigger_price": base.round_tick(req.trigger_price) if req.order_type in (base.SL, base.SLM) else 0,
             "is_amo": False,
-            "slice": True,
+            "slice": False,                # one order = one ID (above the freeze quantity Upstox refuses it)
             "market_protection": self._mp(req.market_protection),
         }
         if not body["tag"]:
@@ -155,6 +155,9 @@ class UpstoxBroker:
                 msg += " - the order MAY have been placed: check the Upstox order book before sending it again"
             return base.OrderResult(False, message=msg, code=code, raw=raw, sent=body, uncertain=uncertain)
         ids = [str(i) for i in (data or {}).get("order_ids") or []]
+        if not ids:                                   # accepted without an ID: it MAY be placed (look it up)
+            return base.OrderResult(False, message="Upstox answered without an order ID - the order MAY have been "
+                                    "placed: check the Upstox order book", raw=raw, sent=body, uncertain=True)
         for oid in ids:
             self._known[oid] = {"order_type": body["order_type"], "price": body["price"],
                                 "trigger_price": body["trigger_price"], "quantity": body["quantity"],
