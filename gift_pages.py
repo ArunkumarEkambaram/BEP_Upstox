@@ -18,7 +18,7 @@ import page_memory
 from engine import engine
 
 PATH = "/gift-nifty"
-TARGET_KEY = "bs_target_from_gift"           # app.storage.user: read once by the Strike calculator
+TARGET_KEY = "bs_target_from_gift"           # app.storage.user: read once by the Strike calculator / Option chain
 
 
 def _f(v, sign=False, digits=2):
@@ -35,18 +35,19 @@ def _stat(label, value, sub=""):
             ui.label(sub).classes("text-xs opacity-60")
 
 
-def use_as_target(level):
+def use_as_target(level, page="strike"):
+    """'Use as Target NIFTY' (Strike calculator) / 'Check BEPs' (Option chain)."""
     try:
-        app.storage.user[TARGET_KEY] = round(float(level))
+        app.storage.user[TARGET_KEY + ("" if page == "strike" else "_" + page)] = round(float(level))
     except Exception:
         pass
-    ui.navigate.to("/black-scholes/strike")
+    ui.navigate.to("/black-scholes/" + page)
 
 
-def take_target():
-    """The level sent by 'Use as Target NIFTY', once (None if there is none)."""
+def take_target(page="strike"):
+    """The level sent by use_as_target for this page, once (None if there is none)."""
     try:
-        return app.storage.user.pop(TARGET_KEY, None)
+        return app.storage.user.pop(TARGET_KEY + ("" if page == "strike" else "_" + page), None)
     except Exception:
         return None
 
@@ -138,8 +139,8 @@ def gift_page():
             if g_levels:
                 with ui.card().classes("w-full"):
                     ui.label(f"GIFT level → NIFTY (gap {gap:+,.2f})").classes("text-md font-bold")
-                    with ui.grid(columns=6).classes("w-full items-center gap-x-4 gap-y-1 mono text-sm"):
-                        for h in ("GIFT level", "GIFT move", "NIFTY level", "NIFTY move", "Nearest strike", ""):
+                    with ui.grid(columns=7).classes("w-full items-center gap-x-4 gap-y-1 mono text-sm"):
+                        for h in ("GIFT level", "GIFT move", "NIFTY level", "NIFTY move", "Nearest strike", "", ""):
                             ui.label(h).classes("text-xs opacity-60")
                         for lv in g_levels:
                             n = gl.nifty_at(lv, gap)
@@ -150,6 +151,10 @@ def gift_page():
                             ui.label(str(market_utils.nearest_strike(n)))
                             ui.button("Use as Target NIFTY", icon="calculate",
                                       on_click=lambda n=n: use_as_target(n)).props("flat dense no-caps size=sm")
+                            ui.button("Check BEPs", icon="my_location",
+                                      on_click=lambda n=n: use_as_target(n, "chain")).props("flat dense no-caps size=sm") \
+                                .tooltip("Opens the Option chain with this Target NIFTY: which CE / PE would trade "
+                                         "near their BEP there.")
             if n_levels:
                 with ui.card().classes("w-full"):
                     ui.label(f"NIFTY level → GIFT (gap {gap:+,.2f})").classes("text-md font-bold")
