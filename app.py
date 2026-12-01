@@ -22,6 +22,7 @@ import bep
 import brokers
 from brokers import base as bk
 import bs_pages
+import gift_pages
 import config
 import exit_rules
 import export_utils
@@ -108,6 +109,7 @@ NAV = [
     ("/", "space_dashboard", "Dashboard"),
     (SUPPORT_ROOT, "stacked_line_chart", "BEP Support"),    # expandable group of SUPPORT_SUB
     (BS_ROOT, "functions", "Black-Scholes"),                # expandable group of BS_SUB
+    (gift_pages.PATH, "public", "GIFT → NIFTY"),            # GIFT level <-> NIFTY level (gift_pages.py)
     (OM_ROOT, "tune", "Order Management"),             # expandable group of OM_SUB
     ("/order-details", "receipt_long", "Order Details"),
     ("/setup", "settings", "Setup"),
@@ -473,6 +475,7 @@ def root():
         ("/", dashboard_page), (SUPPORT_SUB[0][0], support_page), (SUPPORT_SUB[1][0], pair_cross_page),
         (BS_SUB[0][0], bs_pages.strike_page), (BS_SUB[1][0], bs_pages.chain_page),
         (OM_SUB[0][0], pair_star_page), (OM_SUB[1][0], manual_page),
+        (gift_pages.PATH, gift_pages.gift_page),
         ("/order-details", orders_page), ("/setup", setup_page), ("/logs", logs_page))}
     for old in ("", "/pair", "/bep-star", "/same-strike"):        # old links (Same strike was removed): Pair & \u2b50
         routes[OM_ROOT + old] = page(OM_SUB[0][0], pair_star_page)

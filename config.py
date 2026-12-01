@@ -76,6 +76,14 @@ BROKER = {
 # Black-Scholes pages (read-only calculator). The risk-free rate (91-day T-bill yield, %) is editable there and
 # saved in settings.json ("bs_rate"); the pages refresh every BS_REFRESH_SECONDS while open, in market hours.
 BS_RISK_FREE_PCT = 5.88
+
+# GIFT -> NIFTY page (gift_levels.py / gift_pages.py). The last GIFT - NIFTY gap seen in market hours is saved in
+# settings.json ("gift_gap": {"gap", "gift", "nifty", "date", "time"}) and used before the open / after the close.
+# The fair carry gap counts days to the last GIFT_EXPIRY_WEEKDAY of the month (0 = Mon; 1 = Tuesday, like NSE's
+# NIFTY monthly expiry; NSE IX's own GIFT expiry day not confirmed: approximate).
+GIFT_LAST_GAP = None
+GIFT_EXPIRY_WEEKDAY = 1
+GIFT_GAP_SAVE_SECONDS = 300
 BS_STRIKES_EACH_SIDE = 5
 BS_REFRESH_SECONDS = 5
 # Model: "bs" = Black-Scholes on the spot, "b76" = Black-76 on the forward implied by the option chain (put-call
