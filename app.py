@@ -1224,6 +1224,23 @@ def _chip_colour(state):
     return CHIP.get(state.split(" ·")[0].split(" @")[0], "blue-7")
 
 
+def exit_text(o) -> str:
+    """Card footer (user, 1 Dec): when and why the order exited, e.g. "Exited 14:58:12 · SL @ 88.20"; partial
+    exits first ("Partial 1 lot @ 109.10 at 14:40:05"); "Exit requested 14:58:10 · Target" until the exit fills."""
+    st = engine._bk(o) if o else None
+    if not st:
+        return ""
+    lot = int(config.INDEXES.get(o.get("index"), {}).get("lot_size", 1) or 1)
+    bits = [f"Partial {int(p['qty']) // lot} lot @ {float(p['price']):.2f}" + (f" at {p['time']}" if p.get("time") else "")
+            for p in st.get("parts") or []]
+    if st.get("exit") is not None:
+        bits.append(f"Exited {st.get('exit_time') or o.get('exit_time') or ''} \u00b7 "
+                    f"{st.get('exit_reason') or 'Exit'} @ {float(st['exit']):.2f}")
+    elif st.get("exit_req") and not st.get("closed"):
+        bits.append(f"Exit requested {st.get('exit_req_time') or ''} \u00b7 {st['exit_req']}")
+    return " \u00b7 ".join(bits)
+
+
 def _num_text(v, fmt="{:.2f}"):
     f = trade_tracker._f(v)
     return fmt.format(f) if f is not None else "--"
@@ -2048,6 +2065,7 @@ def order_card(name, r, place, live, note=None):
             ui.label(CommonWatch.status_text(r)).classes("opacity-80")
             if r.get("order_status"):
                 ui.label(f"Order: {r['order_status']}" + (f" · {order.get('time', '')}" if order else "")).classes("opacity-80")
+            exit_lbl = ui.label("").classes("font-medium")
 
     def refresh():
         o = engine.row_order(r)
@@ -2091,6 +2109,10 @@ def order_card(name, r, place, live, note=None):
         st = card_state(r, o)
         chip.set_text(st)
         chip.props(f"color={_chip_colour(st)}")
+        et = exit_text(o)
+        exit_lbl.set_text(et)
+        exit_lbl.classes(replace="font-medium text-" + _chip_colour(st).rsplit("-", 1)[0] + "-4")
+        exit_lbl.set_visibility(bool(et))
     refresh()
     live.append(refresh)
 
