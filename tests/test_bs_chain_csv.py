@@ -109,6 +109,30 @@ class ChainCsvTest(unittest.TestCase):
         float(csv_rows[1]["CE at target Rs/lot"])
         float(csv_rows[1]["PE decay Rs/lot/day"])
 
+    def test_near_bep(self):
+        """1 Dec: NIFTY ~25,610 here; which CE / PE would trade near their BEP if NIFTY reached the target."""
+        st = FakeInputs()
+        S, T, r = st.spot(), st.T(), st.r()
+        iv = bs.implied_vol(140.0, S, 25600, T, r, bs.PE)
+        bep_pe = bs.price(25510.0, 25600, T, r, iv, bs.PE)    # the 25600PE would be at its BEP at NIFTY 25,510
+        lvl = bs.level_for_price(S, bep_pe, 25600, T, r, iv, bs.PE)
+        self.assertAlmostEqual(lvl, 25510.0, delta=0.5)
+        self.assertIsNone(bs.level_for_price(S, 5000.0, 25600, T, r, iv, bs.PE))   # out of reach
+        beps = {25550: 400.0, 25600: bep_pe, 25650: 1.0}
+        rows = {d["Strike"]: d for d in bs_pages.chain_data(st, 1, 25515, beps, 10, 10)}
+        pe = rows[25600]
+        self.assertEqual(pe["BEP"], round(bep_pe, 2))
+        self.assertAlmostEqual(pe["PE NIFTY at BEP"], 25510, delta=1)
+        self.assertEqual(pe["PE near BEP"], "Y")                # 5 NIFTY pts from the target
+        self.assertLess(abs(pe["PE at target - BEP"]), 10)
+        self.assertEqual(rows[25650]["PE near BEP"], "")         # far from its BEP
+        rows = {d["Strike"]: d for d in bs_pages.chain_data(st, 1, 25700, beps, 1, 1)}
+        self.assertEqual(rows[25600]["PE near BEP"], "")         # NIFTY 25,700: far away
+        self.assertEqual(bs_pages.chain_data(st, 1, None, beps)[1]["PE near BEP"], "")   # no target: nothing marked
+        csv_rows = list(csv.DictReader(io.StringIO(bs_pages.chain_csv(st, 1, target=25515, beps=beps).decode("utf-8"))))
+        self.assertEqual(csv_rows[1]["PE near BEP"], "Y")
+        float(csv_rows[1]["BEP"])
+
     def test_file_name(self):
         when = datetime(2026, 11, 30, 10, 5, tzinfo=market_utils.IST)
         self.assertEqual(bs_pages.chain_csv_name("2026-12-01", when),
