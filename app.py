@@ -1305,6 +1305,19 @@ def card_box(title, icon=None):
     return col
 
 
+def exchange_sl_text(st):
+    """The broker position's exchange SL for the card's Stoploss box (user, 1 Dec: a trailed SL was only shown in
+    the Trailing box): ("Exchange SL-M 167.55 · trailed from 151.55", colour class) or None."""
+    if not st or st.get("sl_trg") is None:
+        return None
+    trg, first = float(st["sl_trg"]), st.get("sl_first")
+    trailed = first is not None and trg > float(first) + 1e-9
+    head = f"{st.get('sl_kind') or 'SL-M'} " + ("was " if st.get("closed") else "") + f"{trg:.2f}"
+    return ("Exchange " + head + (f" \u00b7 trailed from {float(first):.2f}" if trailed else "")
+            + ("" if st.get("closed") or st.get("sl_id") else " \u00b7 not placed"),
+            "text-green-5" if trailed else "text-blue-4")
+
+
 def card_rule_box(name, r, kind, locked):
     """Target / Stoploss box: value of the row's own rule (click to edit, x to clear) or 'Set ...' link."""
     what = "Target" if kind == "tgt" else "Stoploss"
@@ -1367,6 +1380,10 @@ def card_rule_box(name, r, kind, locked):
                      ("no target (trail / SL only)" if sent_none else "as sent")
                      + (" \u00b7 click to add an app rule" if editable else "")) \
                 .classes("text-xs " + ("text-amber-5" if o_rule else "opacity-60"))
+            if kind == "sl":
+                exch = exchange_sl_text(engine._bk(order))
+                if exch:
+                    ui.label(exch[0]).classes("text-xs font-bold " + exch[1])
         return
 
     with card_box(what, "edit" if rule and not locked else None):
