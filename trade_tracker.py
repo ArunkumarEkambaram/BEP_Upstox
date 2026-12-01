@@ -92,11 +92,13 @@ def _opt_key(r):
         return None
 
 
-def compute(client, rows, expiry_by_index, trades=None, now=None, known=None):
+def compute(client, rows, expiry_by_index, trades=None, now=None, known=None, live_ids=None):
     """
     Works out the live columns for every tracked row. Returns ({row_id: fields}, error_or_None).
     `trades` is today's Upstox trade list (None = not fetched this time; SENT rows then keep their fills).
     `known` = {(index, strike, opt): LTP} the engine already fetched (2 s batch); only the rest is fetched here.
+    `live_ids` = ids of the orders that still need a live LTP (placed and open, or an entry still waiting;
+    user, 1 Dec: no LTP for closed / failed orders, to save Upstox requests); None = every tracked row.
     Runs on a worker thread: it only reads `rows` (plus caching "ik") and returns the new values.
     """
     tracked = [r for r in rows if r.get("status") in TRACKED]
@@ -110,8 +112,11 @@ def compute(client, rows, expiry_by_index, trades=None, now=None, known=None):
             iks[r["id"]] = ik
 
     known = known or {}
+    def live(r):
+        return live_ids is None or r["id"] in live_ids
     missing = sorted({ik for rid, ik in iks.items()
-                      if known.get(_opt_key(next(r for r in tracked if r["id"] == rid))) is None})
+                      if live(next(r for r in tracked if r["id"] == rid))
+                      and known.get(_opt_key(next(r for r in tracked if r["id"] == rid))) is None})
     ltp_map, err = client.fetch_ltp(missing) if missing else ({}, None)
     ltp_map = ltp_map or {}
 
@@ -136,12 +141,15 @@ def compute(client, rows, expiry_by_index, trades=None, now=None, known=None):
     out = {}
     for r in tracked:
         ik = iks.get(r["id"])
-        ltp = known.get(_opt_key(r))
-        if ltp is None and ik:
-            ltp = ltp_map.get(ik)
-        if ltp is None and ik:                        # key may come back as NSE_FO:xxx instead of NSE_FO|xxx
-            ltp = ltp_map.get(ik.replace("|", ":"))
-        fields = {"ltp_live": round(ltp, 2) if ltp is not None else _keep(r, "ltp_live")}
+        if not live(r):                               # closed: no LTP (nothing fetched, the column is cleared)
+            ltp, fields = None, {"ltp_live": ""}
+        else:
+            ltp = known.get(_opt_key(r))
+            if ltp is None and ik:
+                ltp = ltp_map.get(ik)
+            if ltp is None and ik:                    # key may come back as NSE_FO:xxx instead of NSE_FO|xxx
+                ltp = ltp_map.get(ik.replace("|", ":"))
+            fields = {"ltp_live": round(ltp, 2) if ltp is not None else _keep(r, "ltp_live")}
 
         b = _bk(r)
         if b:                                         # broker position (positions.py): Entry / Exit come from it
