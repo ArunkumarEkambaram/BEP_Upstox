@@ -258,6 +258,23 @@ window.bepClock = window.bepClock || {off: 0, t: null,
     const d = new Date(Date.now() + this.off + 19800000), p = n => String(n).padStart(2, '0');
     const h = p(d.getUTCHours()) + ':' + p(d.getUTCMinutes()) + ':<b>' + p(d.getUTCSeconds()) + '</b>';
     if (el.innerHTML !== h) el.innerHTML = h;
+    this.bars(d, p);
+  },
+  bars(d, p) {   // Order Management cards: countdown to the bar close (bars from 09:15, last close 15:30)
+    const now = d.getUTCHours() * 3600 + d.getUTCMinutes() * 60 + d.getUTCSeconds(), open = 33300, last = 55800;
+    document.querySelectorAll('.bep-bar').forEach(b => {
+      const tf = parseInt(b.dataset.tf || '0'); let t = '', warn = false;
+      if (tf > 0 && now >= open && now < last) {
+        const end = Math.min(open + (Math.floor((now - open) / tf) + 1) * tf, last), left = end - now;
+        const name = tf % 60 ? tf + 's' : (tf / 60) + 'm';
+        t = '\u23f1 ' + name + ' bar closes in ' + p(Math.floor(left / 60)) + ':' + p(left % 60)
+          + ' (' + p(Math.floor(end / 3600)) + ':' + p(Math.floor(end / 60) % 60) + (end % 60 ? ':' + p(end % 60) : '') + ')';
+        warn = left <= 30;
+      }
+      if (b.textContent !== t) b.textContent = t;
+      b.style.display = t ? '' : 'none';
+      b.style.color = warn ? '#fbbf24' : '#94a3b8';
+    });
   }};
 </script>"""
 
@@ -1224,6 +1241,24 @@ def _chip_colour(state):
     return CHIP.get(state.split(" ·")[0].split(" @")[0], "blue-7")
 
 
+def bar_tf_sec(r, o) -> int:
+    """Seconds of the bar the card counts down to (user, 1 Dec): the CANDLE SL's timeframe (the close that can
+    exit the order), else the CANDLE Target's, else the Pair card's own timeframe (10 / 15 / 30 s only while they
+    work, else 1 min), else 5 min. 0 = no countdown: nothing sent to the exchange yet, or already exited."""
+    st = engine._bk(o) if o else None
+    if not st or st.get("closed") or st.get("exit") is not None or not (st.get("entry_id") or st.get("unsure")):
+        return 0
+    for k in ("c_sl", "c_tgt"):
+        rule = exit_rules.parse((o or {}).get(k)) or exit_rules.parse(r.get(k))
+        if rule and rule.get("type") == "CANDLE":
+            return int(rule.get("tf") or 5) * 60
+    if r.get("kind") == "pair":
+        if r.get("tf_sec") and CommonWatch.sec_tf_ok(r.get("auto_open")):
+            return int(r["tf_sec"])
+        return int(r.get("tf") or 5) * 60
+    return 300
+
+
 def exit_text(o) -> str:
     """Card footer (user, 1 Dec): when and why the order exited, e.g. "Exited 14:58:12 · SL @ 88.20"; partial
     exits first ("Partial 1 lot @ 109.10 at 14:40:05"); "Exit requested 14:58:10 · Target" until the exit fills."""
@@ -1913,6 +1948,10 @@ def order_card(name, r, place, live, note=None):
                     ui.badge(f"\u2b50 {r.get('trig_time', '')}").props("color=amber-9")
                 if r.get("source") == "manual":
                     ui.badge("Manual entry").props("color=indigo-7")
+                bar = ui.element("span").classes("bep-bar text-sm font-medium mono")   # text drawn by bepClock.bars
+                bar.props("data-tf=0").tooltip("Countdown to the close of the bar that decides a CANDLE SL / Target "
+                                               "(else the card's timeframe, else 5 min); bars from 09:15, amber "
+                                               "in the last 30 s")
                 if r.get("kind") == "pair" and r.get("opt"):
                     ol = CommonWatch.opp_leg(r)
                     ui.badge(f"{r['opt']} fired" + (f" \u00b7 opp {ol[1]}{ol[0]}" if ol else "")).props("color=grey-8") \
@@ -2109,6 +2148,9 @@ def order_card(name, r, place, live, note=None):
         st = card_state(r, o)
         chip.set_text(st)
         chip.props(f"color={_chip_colour(st)}")
+        tf = bar_tf_sec(r, o)
+        if bar.props.get("data-tf") != str(tf):
+            bar.props(f"data-tf={tf}")
         et = exit_text(o)
         exit_lbl.set_text(et)
         exit_lbl.classes(replace="font-medium text-" + _chip_colour(st).rsplit("-", 1)[0] + "-4")
