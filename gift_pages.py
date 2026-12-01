@@ -14,6 +14,7 @@ from nicegui import app, ui
 import config
 import gift_levels as gl
 import market_utils
+import page_memory
 from engine import engine
 
 PATH = "/gift-nifty"
@@ -51,27 +52,38 @@ def take_target():
 
 
 def gift_page():
-    opts = {"mode": "auto", "manual": None, "nifty": None, "gift": None, "g_levels": "", "n_levels": ""}
+    opts = page_memory.store("gift")                       # remembered until the app restarts
+    for k, v in {"mode": "auto", "manual": None, "nifty": None, "gift": None, "g_levels": "", "n_levels": ""}.items():
+        opts.setdefault(k, v)
+
+    def clear():
+        page_memory.clear("gift")
+        ui.navigate.reload()
     with ui.row().classes("w-full items-center justify-between"):
         ui.label("GIFT NIFTY → NIFTY levels").classes("text-2xl font-bold")
-        ui.label("Read-only: no orders from this page").classes("text-xs opacity-60")
+        with ui.row().classes("items-center gap-3"):
+            ui.button("Clear inputs", icon="restart_alt", on_click=clear).props("dense flat no-caps size=sm") \
+                .tooltip("Inputs on this page are remembered until the app restarts (shared by your browsers). "
+                         "This resets them.")
+            ui.label("Read-only: no orders from this page").classes("text-xs opacity-60")
     with ui.row().classes("w-full items-end gap-3"):
-        ui.input("GIFT levels → NIFTY", placeholder="e.g. 25935, 26080",
+        ui.input("GIFT levels → NIFTY", value=opts["g_levels"], placeholder="e.g. 25935, 26080",
                  on_change=lambda e: (opts.update(g_levels=e.value), redraw())).classes("w-72") \
             .tooltip("One or more GIFT NIFTY levels, separated by commas or spaces.")
-        ui.input("NIFTY levels → GIFT", placeholder="e.g. 25900, 26050",
+        ui.input("NIFTY levels → GIFT", value=opts["n_levels"], placeholder="e.g. 25900, 26050",
                  on_change=lambda e: (opts.update(n_levels=e.value), redraw())).classes("w-72") \
             .tooltip("One or more NIFTY levels (e.g. PDH / PDL) to see where GIFT NIFTY would be.")
-        mode_sel = ui.select(gl.GAP_MODES, value="auto", label="Gap",
+        mode_sel = ui.select(gl.GAP_MODES, value=opts["mode"], label="Gap",
                   on_change=lambda e: (opts.update(mode=e.value), redraw())).classes("w-40") \
             .tooltip("Auto: the live gap in market hours, else the last market-hours gap, else the fair carry gap.")
-        ui.number("Manual gap (pts)", value=None, step=1, format="%.2f",
+        ui.number("Manual gap (pts)", value=opts["manual"], step=1, format="%.2f",
                   on_change=lambda e: (opts.update(manual=e.value, mode="manual" if e.value is not None
                                                    else opts["mode"]), sync_mode(), redraw())).classes("w-40")
-        ui.number("NIFTY now (empty = live)", value=None, step=0.05, format="%.2f",
-                  on_change=lambda e: (opts.update(nifty=e.value or None), redraw())).classes("w-48")
-        ui.number("GIFT now (empty = live)", value=None, step=0.05, format="%.2f",
-                  on_change=lambda e: (opts.update(gift=e.value or None), redraw())).classes("w-48")
+        for k, lbl in (("nifty", "NIFTY now (empty = live)"), ("gift", "GIFT now (empty = live)")):
+            page_memory.mark_override(
+                ui.number(lbl, value=opts[k], step=0.05, format="%.2f",
+                          on_change=lambda e, k=k: (opts.update({k: e.value or None}), page_memory.mark_override(e.sender),
+                                                    redraw())).classes("w-48"))
 
     def sync_mode():
         if mode_sel.value != opts["mode"]:

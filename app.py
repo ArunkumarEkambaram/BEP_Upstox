@@ -23,6 +23,7 @@ import brokers
 from brokers import base as bk
 import bs_pages
 import gift_pages
+import page_memory
 import config
 import exit_rules
 import export_utils
@@ -695,6 +696,8 @@ def pair_cross_page():
                 w_ce = ui.number("CE strike", value=centre_strike(name), step=step, precision=0).classes("w-28")
                 w_pe = ui.number("PE strike", value=centre_strike(name), step=step, precision=0).classes("w-28")
                 w_t = ui.input("Candle (HH:MM)", value="09:40").classes("w-32")
+                for el, key in ((w_ce, "ce"), (w_pe, "pe"), (w_t, "t")):          # remembered until a restart
+                    page_memory.keep(el, f"cross_check:{name}", key)
 
                 async def check(name=name, w_ce=w_ce, w_pe=w_pe, w_t=w_t):
                     try:
@@ -2425,6 +2428,12 @@ def pair_star_page():
                 auto_sw = ui.switch("Auto order", value=False).tooltip(AUTO_TIP)
                 auto_sw.on_value_change(lambda e, tf=tf: sync_tf(tf, e.value))
                 ui.timer(15, lambda tf=tf, auto_sw=auto_sw: sync_tf(tf, auto_sw.value))   # 09:30 passes
+                mem = f"pair_form:{name}"                   # typed values remembered until a restart / Add
+                for el, key in ((p_ce, "ce"), (p_pe, "pe"), (p_price, "price"), (p_pe_price, "pe_price"),
+                                (p_buffer, "buffer"), (trig, "trig"), (omode, "omode"), (auto_sw, "auto"), (tf, "tf")):
+                    page_memory.keep(el, mem, key)
+                if page_memory.store(mem):
+                    ui.timer(0.6, ltp_refresh, once=True)
 
                 def add(name=name, step=step, p_ce=p_ce, p_pe=p_pe, p_price=p_price, p_pe_price=p_pe_price,
                         p_buffer=p_buffer, tf=tf, omode=omode, trig=trig, auto_sw=auto_sw):
@@ -2443,11 +2452,15 @@ def pair_star_page():
                     tf_min, tf_sec = tf_split(tf.value, auto_sw.value)
                     engine.add_pair(name, ce, pe, price, pe_price, buffer, tf_min, om, trig.value,
                                     bool(auto_sw.value), tf_sec)
+                    page_memory.clear(f"pair_form:{name}")   # next visit: a fresh form (no double add)
                     ui.notify(f"Watching pair {ce}CE / {pe}PE at {price:g}, "
                               + ("AUTO ORDER ON, " if auto_sw.value else "")
                               + ("STOP-LIMIT order at the fired leg's price." if om == "stoplimit" else
                                  "LIMIT order at the fired leg's price." if om else "strategy order."), type="positive")
                 ui.button("Add", icon="add", on_click=add)
+                ui.button("Clear form", icon="restart_alt",
+                          on_click=lambda name=name: page_memory.clear_and_reload(f"pair_form:{name}")) \
+                    .props("flat dense no-caps").tooltip("Typed values stay until the app restarts or you Add.")
 
         def draw(place, live, compact, name=name):
             rows = om_rows("pairstar", name)
@@ -2606,6 +2619,10 @@ def manual_page():
                     price.set_value(v)                    # trigger must be above the LTP, so you type it
                 return v
             strike.on("blur", get_ltp)
+            mem = f"manual_form:{name}"                     # typed values remembered until a restart / Add
+            for el, key in ((strike, "strike"), (opt, "opt"), (lots, "lots"), (mode, "mode"), (trigger, "trigger"),
+                            (price, "price")):
+                page_memory.keep(el, mem, key)
             opt.on_value_change(get_ltp)
 
             def validated(name=name, step=step, strike=strike, opt=opt, lots=lots, mode=mode, price=price,
@@ -2658,6 +2675,7 @@ def manual_page():
                 v = await checked()
                 if v:
                     engine.add_manual(name, *v)
+                    page_memory.clear(f"manual_form:{name}")
                     ui.notify(f"Manual entry card added: {v[0]}{v[1]}. Set Target / SL / Trailing on the card, "
                               "then ⚡.", type="positive")
 
@@ -2666,11 +2684,15 @@ def manual_page():
                 if not v:
                     return
                 r = engine.add_manual(name, *v)
+                page_memory.clear(f"manual_form:{name}")
                 await make_place(name)(r["id"])
             with ui.row().classes("items-center gap-3"):
                 ui.button("LTP", icon="refresh", on_click=get_ltp).props("flat dense")
                 ui.button("Add card", icon="add", on_click=add)
                 ui.button("Add & place", icon="bolt", on_click=add_and_place).props("color=green")
+                ui.button("Clear form", icon="restart_alt",
+                          on_click=lambda name=name: page_memory.clear_and_reload(f"manual_form:{name}")) \
+                    .props("flat dense no-caps").tooltip("Typed values stay until the app restarts or you Add.")
                 ui.label("Add card lets you set Target / SL / Trailing first; Add & place uses the defaults.") \
                     .classes("text-xs opacity-60")
             ui.timer(0.5, get_ltp, once=True)              # LTP + BEP once when the page opens (PR #48)
