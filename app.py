@@ -242,11 +242,36 @@ def logout():
     ui.navigate.to("/login")
 
 
+# Header clock (user, 1 Dec): the app server's IST time, ticking in the browser and re-synced from the server
+# every minute (CLOCK_SYNC_SECONDS), so a device whose clock is off still shows the server's time.
+CLOCK_SYNC_SECONDS = 60
+CLOCK_JS = """<script>
+window.bepClock = window.bepClock || {off: 0, t: null,
+  sync(ms) { this.off = ms - Date.now(); if (!this.t) { this.t = setInterval(() => this.draw(), 200); } this.draw(); },
+  draw() {
+    const el = document.getElementById('bep-clock'); if (!el) return;
+    const d = new Date(Date.now() + this.off + 19800000), p = n => String(n).padStart(2, '0');
+    const h = p(d.getUTCHours()) + ':' + p(d.getUTCMinutes()) + ':<b>' + p(d.getUTCSeconds()) + '</b>';
+    if (el.innerHTML !== h) el.innerHTML = h;
+  }};
+</script>"""
+
+
+def clock_sync_js(now_ms=None) -> str:
+    return f"window.bepClock && window.bepClock.sync({int(now_ms if now_ms is not None else time.time() * 1000)})"
+
+
+def clock_tip(now=None) -> str:
+    now = now or datetime.now(market_utils.IST)
+    return (f"{now.strftime('%a %d %b %Y')} · IST (app server time) · market "
+            + ("open" if market_utils.is_market_open(now) else "closed"))
+
+
 # ====================================================================== shell: header + navigation
 @ui.page("/")
 @ui.page("/{_:path}")
 def root():
-    ui.add_head_html(CSS)
+    ui.add_head_html(CSS + CLOCK_JS)
     dark = ui.dark_mode(True)
     ui.colors(primary="#3b82f6")
     ui.run_javascript('if (Notification.permission === "default") { Notification.requestPermission(); }')
@@ -269,6 +294,9 @@ def root():
     with ui.header().classes("items-center gap-3 px-4 py-2 bg-[#0f172a] text-white border-b border-slate-800"):
         ui.button(icon="menu", on_click=lambda: drawer.toggle()).props("flat round color=white dense")
         ui.label(config.APP_NAME).classes("text-lg font-bold tracking-wide")
+        with ui.row().classes("items-center no-wrap bg-slate-800 rounded px-2 py-1") as clock_chip:
+            ui.html('<span id="bep-clock" class="text-sm tabular-nums">--:--:--</span>', sanitize=False)
+            clock_tt = ui.tooltip("")
         with ui.row().classes("items-center gap-2 no-wrap bg-slate-800 rounded px-2 py-1"):
             ltp_lbl = ui.label("").classes("text-sm")
             chg_lbl = ui.label("").classes("text-sm font-medium")
@@ -296,7 +324,17 @@ def root():
         ui.button(icon="dark_mode", on_click=lambda: dark.toggle()).props("flat round color=white dense") \
             .tooltip("Light / dark")
 
+    clock_state = {"synced": 0.0}
+    ui.run_javascript(clock_sync_js())
+
     def refresh_header():
+        if time.time() - clock_state["synced"] >= CLOCK_SYNC_SECONDS:
+            clock_state["synced"] = time.time()
+            ui.run_javascript(clock_sync_js())
+        now_ist = datetime.now(market_utils.IST)
+        is_open = market_utils.is_market_open(now_ist)
+        clock_chip.classes(remove="bg-slate-800 bg-green-900", add="bg-green-900" if is_open else "bg-slate-800")
+        clock_tt.set_text(clock_tip(now_ist))
         names = engine.active()
         parts = [f"{n} {engine.ltp[n]:,.2f}" if engine.ltp[n] is not None else f"{n} --" for n in names]
         ltp_lbl.set_text(" · ".join(parts) or "--")
