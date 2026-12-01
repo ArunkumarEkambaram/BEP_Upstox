@@ -25,6 +25,7 @@ import gift_nifty
 import limit_orders
 import market_feed
 import market_utils
+import near_bep
 import notifier
 import positions
 import replay
@@ -74,6 +75,8 @@ class Engine:
         self._gift_busy = False
         self.option_ltp = {}                                 # (index, strike, opt) -> live LTP for Order Management cards
         self._opt_ltp_busy = False
+        self.near = {}                                       # name -> BEP Support > Near BEP state (refresh_near_bep)
+        self._near_candles = {}                              # instrument key -> (fetched epoch s, 5-min candles)
         self.option_ltp_at = None                            # when the last 2 s LTP batch was read (shown in exit lines)
         self._round_stats = None                              # slow 2 s rounds, summarised in the Log once a minute
         self._fast_busy = False                              # check_candle_rules_fast running
@@ -881,6 +884,11 @@ class Engine:
         for o in self.order_log:                     # limit orders / app trails keep their live LTP without a card
             if o.get("index") in self.monitors and (self.entry_open(o) or self.is_open(o)):
                 wanted.add((o["index"], int(float(o["strike"])), o["opt"]))
+        for name in self.active():                   # BEP Support > Near BEP: ATM +- 2 strikes, CE and PE
+            nifty = (getattr(self, "ltp", None) or {}).get(name)
+            if nifty:
+                _atm, ks = near_bep.atm_strikes(nifty, config.INDEXES[name]["strike_interval"])
+                wanted.update((name, k, o) for k in ks for o in ("CE", "PE"))
         if not wanted:
             return
         self._opt_ltp_busy = True
@@ -1221,6 +1229,9 @@ class Engine:
             parts.append((label, time.monotonic() - t))
 
         await timed("LTP", self.refresh_option_ltps())
+        if not getattr(self, "_near_busy", False) and getattr(self, "near", None) is not None:
+            self._near_busy = True                   # Near BEP in its own task: never delays exits in this round
+            background_tasks.create(self._near_task())
         if self.connected and market_utils.is_market_open():
             await timed("cards", self.check_live_watch())
             await timed("pending", self.check_pending_entries())
@@ -1229,6 +1240,70 @@ class Engine:
             await timed("candle SL", self.check_candle_rules_fast())   # CANDLE SL / Target right after the candle close
             await timed("positions", self.broker_tick())
             self._note_round(time.monotonic() - t0, parts, prev_read)
+
+    NEAR_CANDLE_TTL = 30          # Near BEP: the shown options' 5-min candles are read again after this many s
+
+    async def _near_task(self):
+        try:
+            await self.refresh_near_bep()
+        except Exception as ex:                      # display only: never break the round
+            if str(ex) != getattr(self, "_near_err", None):
+                self._near_err = str(ex)
+                self.log(f"Near BEP refresh failed: {ex}")
+        finally:
+            self._near_busy = False
+
+    async def refresh_near_bep(self, now=None):
+        """BEP Support > Near BEP (near_bep.py): from the live NIFTY LTP, the ATM +- 2 strikes' CE / PE vs their BEP
+        (uploaded CSV, else calculated; cached); keeps the CE / PE closest above and below their BEP, with the last
+        closed 5-min candle (its close from the live feed when it has it) and the forming one. Uses the 2 s option
+        LTPs (no extra LTP call); one candle call per shown option at most every NEAR_CANDLE_TTL s."""
+        if not self.connected:
+            return
+        now = now or _now()
+        if not market_utils.is_market_open(now) and self.near:
+            return                                   # outside market hours: keep the last view, no candle calls
+        for name in self.active():
+            nifty, mon = self.ltp.get(name), self.monitors.get(name)
+            if not nifty or not mon or not mon.expiry:
+                continue
+            atm, ks = near_bep.atm_strikes(nifty, config.INDEXES[name]["strike_interval"])
+            legs = []
+            for k in ks:
+                try:
+                    b, src = await run.io_bound(mon.get_bep, self.client, k)
+                except Exception:
+                    b, src = None, None
+                for o in ("CE", "PE"):
+                    legs.append({"strike": k, "opt": o, "ltp": self.option_ltp.get((name, k, o)),
+                                 "bep": float(b) if b is not None else None, "src": src})
+            picked = near_bep.pick(legs)
+            rows = []
+            for slot in near_bep.SLOTS:
+                g = picked[slot]
+                if g is None:
+                    rows.append({"opt": slot[0], "side": slot[1]})
+                    continue
+                ik = self.option_ik.get((name, g["strike"], g["opt"]))
+                last = forming = None
+                if ik:
+                    got = self._near_candles.get(ik)
+                    if not got or now.timestamp() - got[0] > self.NEAR_CANDLE_TTL:
+                        candles, _err = await run.io_bound(self.client.fetch_intraday_candles, ik,
+                                                           near_bep.CANDLE_MIN)
+                        if candles is not None:
+                            got = self._near_candles[ik] = (now.timestamp(), candles)
+                    last, forming = near_bep.candle_parts((got or (0, []))[1], now)
+                    bnd = near_bep.boundary(now)
+                    feed = getattr(self, "feed", None)
+                    fs, fc = feed.close_at(ik, bnd.timestamp()) if feed else ("none", None)
+                    if fs == "ok" and (last is None or last["end"] < bnd):   # REST not out yet: the feed's close
+                        last = {"start": bnd - timedelta(minutes=near_bep.CANDLE_MIN), "end": bnd, "c": fc,
+                                "o": None, "h": None, "l": None, "feed": True}
+                    elif fs == "ok" and last is not None and last["end"] == bnd:
+                        last = {**last, "c": fc, "feed": True}
+                rows.append({**g, "side": slot[1], "last": last, "forming": forming})
+            self.near[name] = {"rows": rows, "atm": atm, "nifty": nifty, "strikes": ks, "at": now}
 
     ROUND_SLOW_SEC = 3.0          # a 2 s round longer than this is counted as slow
     ROUND_GAP_SEC = 4.0           # a gap between two LTP reads longer than this is reported

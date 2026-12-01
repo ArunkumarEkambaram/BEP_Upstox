@@ -23,6 +23,7 @@ import brokers
 from brokers import base as bk
 import bs_pages
 import gift_pages
+import near_bep
 import page_memory
 import config
 import exit_rules
@@ -99,6 +100,7 @@ SUPPORT_ROOT = "/support"
 SUPPORT_SUB = [
     (SUPPORT_ROOT + "/board", "stacked_line_chart", "Support board", "board"),
     (SUPPORT_ROOT + "/pair-cross", "call_split", "BEP Pair cross", "cross"),
+    (SUPPORT_ROOT + "/near-bep", "my_location", "Near BEP", "near"),
 ]
 BS_ROOT = "/black-scholes"
 # Black-Scholes sub-pages (read-only calculator, bs_pages.py): (path, icon, label, badge key; None = no badge).
@@ -463,6 +465,10 @@ def root():
         support_badges["cross"].set_text(str(len(rows)))
         support_badges["cross"].props("color=" + ("green-7" if any(r["status"] == "watching" for r in rows)
                                                   else "grey-7"))
+        near = sum(1 for n in engine.active() for r in (engine.near.get(n) or {}).get("rows", [])
+                   if r.get("diff") is not None and abs(r["diff"]) <= near_bep.NEAR_PTS)
+        support_badges["near"].set_text(str(near))
+        support_badges["near"].props("color=" + ("green-7" if near else "grey-7"))
     ui.timer(1.0, refresh_support_badges)
 
     def page(path, builder):
@@ -474,6 +480,7 @@ def root():
 
     routes = {path: page(path, b) for path, b in (
         ("/", dashboard_page), (SUPPORT_SUB[0][0], support_page), (SUPPORT_SUB[1][0], pair_cross_page),
+        (SUPPORT_SUB[2][0], near_bep_page),
         (BS_SUB[0][0], bs_pages.strike_page), (BS_SUB[1][0], bs_pages.chain_page),
         (OM_SUB[0][0], pair_star_page), (OM_SUB[1][0], manual_page),
         (gift_pages.PATH, gift_pages.gift_page),
@@ -673,6 +680,88 @@ def support_page():
                 table.rows = rows
                 table.update()
         when_changed(["board", "replay"], render)
+
+
+NEAR_COLUMNS = [
+    {"name": "opt", "label": "Option", "field": "opt", "align": "left"},
+    {"name": "side", "label": "LTP vs BEP", "field": "side", "align": "left"},
+    {"name": "ltp", "label": "LTP", "field": "ltp", "align": "right"},
+    {"name": "bep", "label": "BEP", "field": "bep", "align": "right"},
+    {"name": "diff", "label": "LTP − BEP", "field": "diff", "align": "right"},
+    {"name": "last", "label": "Last 5-min candle", "field": "last", "align": "left"},
+    {"name": "forming", "label": "Forming 5-min candle", "field": "forming", "align": "left"},
+]
+
+
+def near_rows(st):
+    """Engine.near[name] -> table rows for BEP Support > Near BEP."""
+    out = []
+    best = {}
+    for r in st.get("rows", []):
+        if r.get("diff") is not None and (r["opt"] not in best or abs(r["diff"]) < abs(best[r["opt"]])):
+            best[r["opt"]] = r["diff"]
+    for i, r in enumerate(st.get("rows", [])):
+        side = "Above BEP" if r["side"] == "above" else "Below BEP"
+        if r.get("diff") is None:
+            out.append({"id": i, "opt": f"-- {r['opt']}", "side": side, "ltp": "--", "bep": "--", "diff": "--",
+                        "last": f"no {r['opt']} {'above' if r['side'] == 'above' else 'below'} its BEP in ATM ± 2",
+                        "forming": "", "near": False, "up": None})
+            continue
+        b, last, fm = r["bep"], r.get("last"), r.get("forming")
+        lt = "--"
+        if last:
+            lt = (f"{last['start']:%H:%M}–{last['end']:%H:%M} close {last['c']:.2f} "
+                  f"{'above' if last['c'] > b else 'below' if last['c'] < b else 'at'} BEP "
+                  f"({last['c'] - b:+.2f})" + (" · feed" if last.get("feed") else ""))
+        ft = (f"{fm['start']:%H:%M}– O {fm['o']:.2f} H {fm['h']:.2f} L {fm['l']:.2f} · LTP {r['ltp']:.2f}"
+              + (" · touched BEP" if fm["l"] <= b <= fm["h"] else "")) if fm else "--"
+        star = " ⭐" if best.get(r["opt"]) == r["diff"] else ""
+        out.append({"id": i, "opt": f"{r['strike']} {r['opt']}{star}", "side": side, "ltp": f"{r['ltp']:.2f}",
+                    "bep": f"{b:.2f}" + (" (calc)" if r.get("src") == "calc" else ""), "diff": f"{r['diff']:+.2f}",
+                    "last": lt, "forming": ft, "near": abs(r["diff"]) <= near_bep.NEAR_PTS, "up": r["diff"] >= 0})
+    return out
+
+
+def near_bep_page():
+    ui.label("BEP Support — Near BEP").classes("text-2xl font-bold")
+    ui.label(f"No inputs: from the live NIFTY LTP, the ATM ± {near_bep.STRIKES_EACH_SIDE} strikes' CE and PE are compared "
+             "with their BEP (uploaded CSV, else calculated). Shown: the CE and the PE trading closest ABOVE their BEP and "
+             "closest BELOW it, with the last closed 5-min candle and the one forming, to check the candle before "
+             f"placing. Highlighted = within ±{near_bep.NEAR_PTS} points of the BEP; ⭐ = the nearest CE / PE. "
+             "Updates every 2 s from the same LTPs as the cards (live feed when connected); display only, no alerts, no "
+             "orders.").classes("text-xs opacity-70")
+    for name in engine.active():
+        with ui.card().classes("w-full"):
+            head = ui.label("").classes("text-md font-bold")
+            t = ui.table(columns=NEAR_COLUMNS, rows=[], row_key="id").classes("w-full").props("dense flat")
+            t.add_slot("body", """
+                <q-tr :props="props" :style="props.row.near ? {backgroundColor: 'rgba(245,158,11,0.16)', boxShadow: 'inset 4px 0 0 #f59e0b'} : {}">
+                  <q-td key="opt" :props="props"><span class="text-weight-bold">{{ props.row.opt }}</span></q-td>
+                  <q-td key="side" :props="props">{{ props.row.side }}</q-td>
+                  <q-td key="ltp" :props="props">{{ props.row.ltp }}</q-td>
+                  <q-td key="bep" :props="props">{{ props.row.bep }}</q-td>
+                  <q-td key="diff" :props="props" :class="props.row.up === null ? '' : (props.row.up ? 'text-green-5 text-weight-bold' : 'text-red-5 text-weight-bold')">{{ props.row.diff }}</q-td>
+                  <q-td key="last" :props="props">{{ props.row.last }}</q-td>
+                  <q-td key="forming" :props="props">{{ props.row.forming }}</q-td>
+                </q-tr>""")
+            note = ui.label("").classes("text-xs opacity-60")
+
+        def render(name=name, head=head, t=t, note=note):
+            st = engine.near.get(name) or {}
+            if not st:
+                head.set_text(f"{name} — waiting for NIFTY, the option LTPs and the BEPs"
+                              + ("" if engine.connected else " (connect on Setup)"))
+                t.rows = []
+                t.update()
+                return
+            ks = st["strikes"]
+            head.set_text(f"{name} {st['nifty']:,.2f} · ATM {st['atm']} · strikes {ks[0]}–{ks[-1]} · "
+                          f"updated {st['at']:%H:%M:%S}")
+            t.rows = near_rows(st)
+            t.update()
+            note.set_text("" if market_utils.is_market_open() else "Market closed: the last values are shown.")
+        render()
+        ui.timer(2.0, render)
 
 
 def pair_cross_page():
