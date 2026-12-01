@@ -53,6 +53,8 @@ def load() -> str:
         config.BS_MODEL = data["bs_model"]
     if data.get("bs_time") in ("cal", "trade"):
         config.BS_TIME = data["bs_time"]
+    if data.get("near_strikes") in config.NEAR_BEP_CHOICES:
+        config.NEAR_BEP_STRIKES = data["near_strikes"]
     gg = data.get("gift_gap")
     if isinstance(gg, dict) and isinstance(gg.get("gap"), (int, float)):
         config.GIFT_LAST_GAP = gg
@@ -73,6 +75,7 @@ def save() -> str:
         "bs_model": config.BS_MODEL,
         "bs_time": config.BS_TIME,
         "gift_gap": config.GIFT_LAST_GAP,
+        "near_strikes": config.NEAR_BEP_STRIKES,
     }
     try:
         tmp = PATH + ".tmp"

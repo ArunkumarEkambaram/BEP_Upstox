@@ -1302,7 +1302,7 @@ class Engine:
                                 "o": None, "h": None, "l": None, "feed": True}
                     elif fs == "ok" and last is not None and last["end"] == bnd:
                         last = {**last, "c": fc, "feed": True}
-                rows.append({**g, "side": slot[1], "last": last, "forming": forming})
+                rows.append({**g, "side": slot[1], "last": last, "forming": near_bep.with_ltp(forming, g["ltp"])})
             self.near[name] = {"rows": rows, "atm": atm, "nifty": nifty, "strikes": ks, "at": now}
 
     ROUND_SLOW_SEC = 3.0          # a 2 s round longer than this is counted as slow

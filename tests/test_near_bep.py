@@ -17,7 +17,32 @@ import near_bep as nb  # noqa: E402
 
 class PickTest(unittest.TestCase):
     def test_atm_strikes(self):
-        self.assertEqual(nb.atm_strikes(25936.4, 50), (25950, [25850, 25900, 25950, 26000, 26050]))
+        self.assertEqual(nb.atm_strikes(25936.4, 50, 2), (25950, [25850, 25900, 25950, 26000, 26050]))
+
+    def test_strike_count(self):
+        saved = config.NEAR_BEP_STRIKES
+        try:
+            config.NEAR_BEP_STRIKES = 7                    # 1 Dec 14:12: NIFTY 25,910 -> 25750 is ATM - 3
+            atm, ks = nb.atm_strikes(25910.95, 50)
+            self.assertEqual((atm, ks[0], ks[-1], len(ks)), (25900, 25750, 26050, 7))
+            config.NEAR_BEP_STRIKES = 11
+            self.assertEqual(len(nb.atm_strikes(25910.95, 50)[1]), 11)
+            config.NEAR_BEP_STRIKES = 6                     # not a choice -> 5
+            self.assertEqual(len(nb.atm_strikes(25910.95, 50)[1]), 5)
+        finally:
+            config.NEAR_BEP_STRIKES = saved
+        # the user's case: 25750CE -0.80 is nearer below its BEP than 25800CE -20.18
+        legs = [{"strike": 25750, "opt": "CE", "ltp": 158.90, "bep": 159.70},
+                {"strike": 25800, "opt": "CE", "ltp": 120.70, "bep": 140.88},
+                {"strike": 25700, "opt": "CE", "ltp": 207.25, "bep": 180.50}]
+        p = nb.pick(legs)
+        self.assertEqual((p[("CE", "below")]["strike"], p[("CE", "above")]["strike"]), (25750, 25700))
+
+    def test_forming_includes_ltp(self):
+        f = {"o": 116.4, "h": 118.5, "l": 101.35, "c": 102.0}
+        g = nb.with_ltp(f, 96.05)                          # 26000PE: LTP below the 30 s old candle low
+        self.assertEqual((g["l"], g["h"], g["c"]), (96.05, 118.5, 96.05))
+        self.assertIsNone(nb.with_ltp(None, 96.0))
 
     def test_one_above_one_below_per_side(self):
         legs = [{"strike": 25850, "opt": "CE", "ltp": 160.0, "bep": 150.0},    # +10
