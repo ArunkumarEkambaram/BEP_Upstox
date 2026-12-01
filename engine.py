@@ -1044,6 +1044,77 @@ class Engine:
         self.bump("watch")
         return True, f"{what}: waiting for {price:.2f} {arrow}"
 
+    @staticmethod
+    def _age_sec(stamp, now):
+        """Seconds since a stamp: an ISO time, or today's HH:MM[:SS] (None if unreadable)."""
+        if not stamp:
+            return None
+        try:
+            if "T" in str(stamp):
+                t = datetime.fromisoformat(str(stamp))
+                if t.tzinfo is None and now.tzinfo is not None:
+                    t = now.tzinfo.localize(t) if hasattr(now.tzinfo, "localize") else t.replace(tzinfo=now.tzinfo)
+            else:
+                parts = [int(x) for x in str(stamp)[:8].split(":")]
+                t = now.replace(hour=parts[0], minute=parts[1], second=parts[2] if len(parts) > 2 else 0,
+                                microsecond=0)
+            return (now - t).total_seconds()
+        except (ValueError, TypeError, IndexError):
+            return None
+
+    def _expire_row(self, name, r, why):
+        r.update(expired=_stamp(), expire_why=why)
+        if r.get("status") == "triggered" and r.get("order_status") not in ORDER_LOCKED:
+            r["status"] = "expired"
+        what = CommonWatch.pair_title(r) if r.get("kind") == "pair" else f"{r.get('strike')}{r.get('opt')}"
+        msg = f"{name} {what}: {why} - expired"
+        self.log(msg + " (moved to Expired on Pair & \u2b50).")
+        if not config.ALERTS_PAUSED:
+            self.notify(msg, "warning")
+
+    async def expire_cards(self, now=None):
+        """Pair & \u2b50 (user, 1 Dec: "if I didn't place it within 15 min the price has gone too far"): a TRIGGERED
+        card not placed, an armed entry (PENDING) not hit, or a Limit / Stop-limit sent and not filled at all within
+        Setup "expire after" (expire_min, 15; 0 = never) is cancelled and marked expired (shown under Expired).
+        A partly filled entry is left alone (its filled part is a position). Manual Entry is not affected."""
+        now = now or _now()
+        for name in self.active():
+            mins = int(config.AUTO_ORDER.get(name, {}).get("expire_min", 15) or 0)
+            cw = self.watches.get(name)
+            if mins <= 0 or not cw:
+                continue
+            limit, dirty = mins * 60, False
+            for r in list(cw.rows):
+                if r.get("source") == "manual" or r.get("expired"):
+                    continue
+                os_ = r.get("order_status") or ""
+                if r.get("status") == "triggered" and os_ not in ORDER_LOCKED + ("PENDING",):
+                    if not r.get("trig_at"):              # first seen TRIGGERED: the clock starts now
+                        r["trig_at"], dirty = now.isoformat(), True
+                    elif (self._age_sec(r["trig_at"], now) or 0) >= limit:
+                        self._expire_row(name, r, f"not placed within {mins} min of the trigger")
+                        dirty = True
+                elif os_ == "PENDING":
+                    p = r.get("pending") or {}
+                    if (self._age_sec(p.get("armed_at"), now) or 0) >= limit:
+                        self.cancel_watch_entry(name, r["id"], reason=f"expired (price not reached within {mins} min)")
+                        r["status"] = "triggered"
+                        self._expire_row(name, r, f"entry at {p.get('price', 0):.2f} not hit within {mins} min")
+                        dirty = True
+                elif os_ in ("SENT", "DRY RUN"):
+                    o = self.row_order(r)
+                    st = self._bk(o)
+                    if not st or st.get("fill") is not None or not self.entry_open(o) or st.get("cancel_req") \
+                            or not self.entry_cancellable(o):
+                        continue
+                    if (self._age_sec(o.get("time"), now) or 0) >= limit:
+                        await self.cancel_limit(o["id"], f"not filled within {mins} min")
+                        self._expire_row(name, r, f"limit not filled within {mins} min")
+                        dirty = True
+            if dirty:
+                cw.save()
+                self.bump("watch")
+
     def cancel_watch_entry(self, name, row_id, reason="cancelled") -> bool:
         cw = self.watches[name]
         r = cw.get(row_id)
@@ -1235,6 +1306,7 @@ class Engine:
         if self.connected and market_utils.is_market_open():
             await timed("cards", self.check_live_watch())
             await timed("pending", self.check_pending_entries())
+            await timed("expire", self.expire_cards())
             await timed("limits", self.check_limits())
             await timed("trails", self.check_app_trails())
             await timed("candle SL", self.check_candle_rules_fast())   # CANDLE SL / Target right after the candle close
