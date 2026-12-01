@@ -53,11 +53,12 @@ ORDER_COLUMNS = [
     {"name": "pnl", "label": "P&L ₹", "field": "pnl", "align": "left"},
     {"name": "status", "label": "Status", "field": "status", "align": "left"},
     {"name": "rules", "label": "SL / Target", "field": "rules_text", "align": "left"},
-    {"name": "detail", "label": "Detail", "field": "detail", "align": "left"},
     {"name": "action", "label": "Action", "field": "sq_text", "align": "left"},
 ]
+# The Detail text is not a table column (user, 1 Dec: the Log has it): an ⓘ next to the order name shows it, and
+# the CSV / XLSX downloads keep it as a column.
 ORDER_EXPORT_COLUMNS = [(c["field"], c["label"]) for c in ORDER_COLUMNS if c["name"] != "action"] + \
-    [("sq", "Square-off"), ("payload", "JSON")]
+    [("detail", "Detail"), ("sq", "Square-off"), ("payload", "JSON")]
 BEP_EXPORT_COLUMNS = [
     ("index", "Index"), ("opt", "Type"), ("strike", "Strike"), ("first", "First of day"),
     ("bep", "BEP"), ("time", "Support time"), ("setup", "Setup"), ("fail_level", "Fail level"),
@@ -2703,11 +2704,18 @@ def orders_page():
         for col in ("points", "pnl"):
             table.add_slot(f"body-cell-{col}", f'''
             <q-td key="{col}" :props="props" :class="typeof props.value === 'number' ? (props.value >= 0 ? 'text-green-6 text-weight-bold' : 'text-red-6 text-weight-bold') : (typeof props.row.open_{col} === 'number' ? (props.row.open_{col} >= 0 ? 'text-green-6' : 'text-red-6') : '')">{{{{ typeof props.value === 'number' ? props.value : (typeof props.row.open_{col} === 'number' ? props.row.open_{col} + ' (open)' : props.value) }}}}</q-td>''')
-        table.add_slot("body-cell-detail", '''
-            <q-td key="detail" :props="props" style="max-width: 260px; white-space: normal; word-break: break-word">{{ props.value }}</q-td>''')
         table.add_slot("body-cell-kind", '''
             <q-td key="kind" :props="props" :class="props.row.partial ? 'text-deep-orange-4 text-italic' : ''"
-                  :style="props.row.partial ? 'padding-left: 28px' : ''">{{ props.value }}</q-td>''')
+                  :style="props.row.partial ? 'padding-left: 28px' : ''">{{ props.value }}
+                <q-icon v-if="props.row.detail" name="info_outline" size="16px" class="q-ml-xs cursor-pointer od-info"
+                        color="grey-5">
+                    <q-tooltip v-if="!$q.platform.has.touch" max-width="460px" class="text-body2"
+                               style="white-space: pre-line">{{ props.row.detail.split(' | ').join('\\n') }}</q-tooltip>
+                    <q-menu v-else max-width="92vw">
+                        <div class="q-pa-sm text-body2" style="white-space: pre-line; max-width: 460px">{{ props.row.detail.split(' | ').join('\\n') }}</div>
+                    </q-menu>
+                </q-icon>
+            </q-td>''')
         with ui.row().classes("w-full items-baseline justify-end gap-3 px-2 pt-2 border-t border-slate-700"):
             total_lbl = ui.label("").classes("text-lg font-bold")      # bottom of the table: total P&L (user, 1 Dec)
             total_sub = ui.label("").classes("text-xs opacity-70")
