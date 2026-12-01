@@ -1631,8 +1631,9 @@ class Engine:
                 self.log(f"Upstox trade book unavailable ({t_err}); Entry/Exit not updated.")
         expiries = {n: self.monitors[n].expiry for n in self.monitors}
         try:
+            live_ids = {r["id"] for r in self.order_log if self.is_open(r) or self.entry_open(r)}
             updates, _err = await run.io_bound(trade_tracker.compute, self.client, self.order_log, expiries, trades,
-                                               None, dict(self.option_ltp))
+                                               None, dict(self.option_ltp), live_ids)
         except Exception as ex:
             self.log(f"Order tracking error: {ex}")
             return
