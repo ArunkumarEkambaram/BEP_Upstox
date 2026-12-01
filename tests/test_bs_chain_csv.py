@@ -85,6 +85,30 @@ class ChainCsvTest(unittest.TestCase):
         st.snap = None
         self.assertEqual(bs_pages.chain_data(st, 2), [])
 
+    def test_target_and_decay(self):
+        st = FakeInputs()
+        lot = bs_pages.lot_size()
+        rows = {d["Strike"]: d for d in bs_pages.chain_data(st, 1)}
+        atm = rows[25600]
+        self.assertIsNone(atm["CE at target Rs/lot"])        # no target typed
+        self.assertLess(atm["CE decay Rs/lot/day"], 0)       # theta per lot, a loss
+        rows = {d["Strike"]: d for d in bs_pages.chain_data(st, 1, 25700)}
+        atm = rows[25600]
+        self.assertGreater(atm["CE at target Rs/lot"], 0)    # NIFTY up: CE gains, PE loses
+        self.assertLess(atm["PE at target Rs/lot"], 0)
+        # priced from its own LTP: at the current spot the P/L is 0
+        same = {d["Strike"]: d for d in bs_pages.chain_data(st, 1, st.spot())}[25600]
+        self.assertAlmostEqual(same["CE at target Rs/lot"], 0, delta=1)
+        # equals the beginner view's formula (own IV, move at once)
+        Sm, T, r = st.S_model(), st.T(), st.r()
+        iv = bs.implied_vol(150.0, Sm, 25600, T, r, bs.CE)
+        exp = (bs.target_row(st.spot(), 25700, 25600, T, 0.0, r, iv, bs.CE, Sm - st.spot())["price"] - 150.0) * lot
+        self.assertAlmostEqual(atm["CE at target Rs/lot"], exp, delta=1)
+        csv_rows = list(csv.DictReader(io.StringIO(bs_pages.chain_csv(st, 1, target=25700).decode("utf-8"))))
+        self.assertEqual(csv_rows[0]["Target NIFTY"], "25700.0")
+        float(csv_rows[1]["CE at target Rs/lot"])
+        float(csv_rows[1]["PE decay Rs/lot/day"])
+
     def test_file_name(self):
         when = datetime(2026, 11, 30, 10, 5, tzinfo=market_utils.IST)
         self.assertEqual(bs_pages.chain_csv_name("2026-12-01", when),

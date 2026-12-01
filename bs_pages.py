@@ -858,16 +858,25 @@ def _frac(v):
     return None if v is None else v / 100.0
 
 
-CHAIN_LEG_FIELDS = ("LTP", "fair", "IV (BS) %", "IV Upstox %", "delta", "ITM %", "vol used %")
+CHAIN_LEG_FIELDS = ("LTP", "fair", "IV (BS) %", "IV Upstox %", "delta", "ITM %", "vol used %",
+                    "at target Rs/lot", "decay Rs/lot/day")
 
 
-def chain_data(st, n):
+def lot_size():
+    return int(config.INDEXES.get("NIFTY", {}).get("lot_size", 1) or 1)
+
+
+def chain_data(st, n, target=None):
     """The option chain as plain numbers (one dict per strike, ATM +- n strikes) from the last snapshot; the
-    table and the CSV both use it. Empty when there is no spot / time / snapshot."""
+    table and the CSV both use it. Empty when there is no spot / time / snapshot.
+    Like the Strike calculator's beginner view, each option is priced from its own LTP (its IV; the vol used
+    when there is no LTP): 'at target' = profit / loss per lot if NIFTY reaches `target` at once, vs buying at
+    the LTP; 'decay' = theta per lot (per calendar or trading day, the Time setting)."""
     S, T, r = st.spot(), st.T(), st.r()
     if not S or not T or not st.snap:
         return []
     Sm, yd = st.S_model(), st.year_days()
+    basis, lot = Sm - S, lot_size()
     atm = market_utils.nearest_strike(S)
     out = []
     for k in range(atm - n * config.STRIKE_INTERVAL, atm + (n + 1) * config.STRIKE_INTERVAL, config.STRIKE_INTERVAL):
@@ -881,7 +890,15 @@ def chain_data(st, n):
             sig = st.sigma(iv)
             g = bs.greeks(Sm, k, T, r, sig, o, yd) if sig else None
             up_iv = rw[o].get("iv")
-            d.update({f"{o} LTP": _r(ltp), f"{o} fair": _r(bs.price(Sm, k, T, r, sig, o)) if sig else None,
+            own = iv or sig                              # priced from its own LTP (as the beginner view)
+            tgt = dec = None
+            if own:
+                base = ltp if ltp else bs.price(Sm, k, T, r, own, o)
+                if target and (iv or not ltp):         # an LTP whose IV can't be solved (below intrinsic): "--"
+                    tgt = (bs.target_row(S, float(target), k, T, 0.0, r, own, o, basis)["price"] - base) * lot
+                dec = bs.greeks(Sm, k, T, r, own, o, yd)["theta"] * lot
+            d.update({f"{o} at target Rs/lot": _r(tgt, 0), f"{o} decay Rs/lot/day": _r(dec, 0),
+                      f"{o} LTP": _r(ltp), f"{o} fair": _r(bs.price(Sm, k, T, r, sig, o)) if sig else None,
                       f"{o} IV (BS) %": _r(iv * 100) if iv else None,
                       f"{o} IV Upstox %": _r(up_iv * 100) if up_iv else None,
                       f"{o} delta": _r(g["delta"], 4) if g else None,
@@ -891,17 +908,18 @@ def chain_data(st, n):
     return out
 
 
-def chain_csv(st, n, when=None):
+def chain_csv(st, n, when=None, target=None):
     """CSV bytes of chain_data plus the inputs on every row (saved time, expiry, spot, forward, VIX, vol source,
-    rate, model, time)."""
+    rate, model, time, target NIFTY)."""
     when = when or now_ist()
     vix = st.vix()
     fwd, _ = st.forward()
     ctx = {"Saved at": when.strftime("%Y-%m-%d %H:%M:%S"), "Expiry": st.expiry, "NIFTY spot": _r(st.spot()),
            "Forward": _r(fwd), "India VIX %": _r(vix * 100) if vix else None,
            "Vol source": SIGMA_SOURCES[st.sigma_source], "Rate %": config.BS_RISK_FREE_PCT,
-           "Model": MODELS[config.BS_MODEL], "Time": TIMES[config.BS_TIME]}
-    rows = [{**ctx, **d} for d in chain_data(st, n)]
+           "Model": MODELS[config.BS_MODEL], "Time": TIMES[config.BS_TIME],
+           "Target NIFTY": _r(float(target)) if target else None}
+    rows = [{**ctx, **d} for d in chain_data(st, n, target)]
     keys = (list(ctx) + ["Strike", "ATM"]
             + [f"{o} {f}" for o in (bs.CE, bs.PE) for f in CHAIN_LEG_FIELDS])
     return export_utils.build_csv([{k: ("" if v is None else v) for k, v in r.items()} for r in rows],
@@ -914,7 +932,7 @@ def chain_csv_name(expiry, when=None):
 
 def chain_page():
     st = Inputs()
-    opts = {"n": config.BS_STRIKES_EACH_SIDE}
+    opts = {"n": config.BS_STRIKES_EACH_SIDE, "target": None}
     with ui.row().classes("w-full items-center justify-between"):
         ui.label("Black-Scholes — Option chain").classes("text-2xl font-bold")
         ui.label("Read-only: no orders from this page").classes("text-xs opacity-60")
@@ -926,8 +944,14 @@ def chain_page():
             safe_draw(draw, body)
 
     exp_sel, status = common_controls(st, redraw)
-    ui.number("Strikes each side of ATM", value=opts["n"], min=1, max=20, step=1, format="%d",
-              on_change=lambda e: (opts.update(n=int(e.value or 5)), redraw())).classes("w-48")
+    with ui.row().classes("w-full items-end gap-3"):
+        ui.number("Strikes each side of ATM", value=opts["n"], min=1, max=20, step=1, format="%d",
+                  on_change=lambda e: (opts.update(n=int(e.value or 5)), redraw())).classes("w-48")
+        ui.number("Target NIFTY", value=None, step=config.STRIKE_INTERVAL, format="%.0f",
+                  on_change=lambda e: (opts.update(target=e.value or None), redraw())).classes("w-48") \
+            .tooltip("A level you expect NIFTY to reach. The 'At target ₹/lot' columns show each option's profit / "
+                     "loss per lot if NIFTY gets there right now (vs buying at the LTP). For later times see the "
+                     "Strike calculator.")
     body = ui.column().classes("w-full gap-4")
 
     def draw(box):
@@ -949,25 +973,35 @@ def chain_page():
                 if idx_sig:
                     stat("1σ move by expiry", f"±{bs.one_sd_points(S, T, idx_sig):,.0f} pts",
                          f"vol {pct(idx_sig, 2)}")
-            data = chain_data(st, opts["n"])
+            tgt = opts["target"]
+            data = chain_data(st, opts["n"], tgt)
             rows = []
+
+            def rs(v):
+                return "--" if v is None else _money(v)
             for d in data:
                 ce, pe = (([f2(d[f"{o} LTP"]), f2(d[f"{o} fair"]), pct(_frac(d[f"{o} IV (BS) %"]), 1),
                             pct(_frac(d[f"{o} IV Upstox %"]), 1), f2(d[f"{o} delta"]),
-                            pct(_frac(d[f"{o} ITM %"]))]) for o in (bs.CE, bs.PE))
+                            pct(_frac(d[f"{o} ITM %"])), rs(d[f"{o} decay Rs/lot/day"]),
+                            rs(d[f"{o} at target Rs/lot"])]) for o in (bs.CE, bs.PE))
                 strike_txt = f"{d['Strike']}" + (" ATM" if d["ATM"] == "Y" else "")
-                rows.append([ce[5], ce[4], ce[3], ce[2], ce[1], ce[0], strike_txt,
-                             pe[0], pe[1], pe[2], pe[3], pe[4], pe[5]])
+                rows.append(([ce[7]] if tgt else []) + [ce[6], ce[5], ce[4], ce[3], ce[2], ce[1], ce[0], strike_txt,
+                                                        pe[0], pe[1], pe[2], pe[3], pe[4], pe[5], pe[6]]
+                            + ([pe[7]] if tgt else []))
             ms = MODEL_SHORT[config.BS_MODEL]
-            cols = ["CE ITM %", "CE Δ", "CE IV Upstox", f"CE IV ({ms})", "CE fair", "CE LTP", "Strike",
-                    "PE LTP", "PE fair", f"PE IV ({ms})", "PE IV Upstox", "PE Δ", "PE ITM %"]
+            day = "trading day" if config.BS_TIME == "trade" else "day"
+            at = f"at {float(tgt):,.0f} ₹/lot" if tgt else ""
+            cols = (([f"CE {at}"] if tgt else []) + [f"CE decay ₹/lot/{day}", "CE ITM %", "CE Δ", "CE IV Upstox",
+                                                     f"CE IV ({ms})", "CE fair", "CE LTP", "Strike",
+                    "PE LTP", "PE fair", f"PE IV ({ms})", "PE IV Upstox", "PE Δ", "PE ITM %",
+                    f"PE decay ₹/lot/{day}"] + ([f"PE {at}"] if tgt else []))
             with ui.card().classes("w-full"):
                 with ui.row().classes("w-full items-center justify-between"):
                     title(f"NIFTY {st.expiry} · fair price at {SIGMA_SOURCES[st.sigma_source]} · "
                           f"{MODELS[config.BS_MODEL]}, {TIMES[config.BS_TIME].lower()} time", "table_chart")
                     if data:
                         ui.button("CSV", icon="download", on_click=lambda: ui.download(
-                            chain_csv(st, opts["n"]), chain_csv_name(st.expiry))) \
+                            chain_csv(st, opts["n"], target=opts["target"]), chain_csv_name(st.expiry))) \
                             .props("dense outline").tooltip("Download this table (the prices of the last refresh)")
                 if rows:
                     table(cols, rows)
@@ -976,6 +1010,10 @@ def chain_page():
                 ui.label(f"IV ({ms}) = implied volatility solved from the LTP with this app's inputs (model and time "
                          "above); IV Upstox = "
                          "Upstox's own figure. ITM % = risk-neutral chance of ending in the money (N(d2)). "
-                         "Higher PE IV below ATM = the volatility skew.").classes("text-xs opacity-60")
+                         "Higher PE IV below ATM = the volatility skew. "
+                         f"Decay = what one lot ({lot_size()} units) loses per {day} if NIFTY does not move (theta). "
+                         "At target = profit / loss per lot if NIFTY reaches the Target NIFTY right now, vs buying "
+                         "at the LTP. Both priced from each option's own LTP (its IV), like the Strike calculator; "
+                         "the timeline (+30 min … expiry) is on the Strike calculator.").classes("text-xs opacity-60")
 
     start(st, exp_sel, status, redraw)
