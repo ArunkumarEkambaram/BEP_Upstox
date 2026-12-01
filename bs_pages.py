@@ -15,6 +15,7 @@ import bs_calc as bs
 import bs_market
 import config
 import export_utils
+import gift_pages
 import market_utils
 import settings_store
 from engine import engine
@@ -493,7 +494,7 @@ def strike_page():
             app.storage.user["bs_" + key] = bool(value)
         except Exception:
             pass
-    view = {"strike": None, "ce": None, "pe": None, "target": None}
+    view = {"strike": None, "ce": None, "pe": None, "target": gift_pages.take_target()}   # GIFT page's "Use as"
     with ui.row().classes("w-full items-center justify-between"):
         ui.label("Black-Scholes — Strike calculator").classes("text-2xl font-bold")
         ui.label("Read-only: no orders from this page").classes("text-xs opacity-60")
@@ -512,7 +513,7 @@ def strike_page():
                   on_change=lambda e: (view.update(ce=e.value), redraw())).classes("w-40")
         ui.number("PE LTP (empty = live)", value=None, step=0.05, format="%.2f",
                   on_change=lambda e: (view.update(pe=e.value), redraw())).classes("w-40")
-        ui.number("Target NIFTY", value=None, step=config.STRIKE_INTERVAL, format="%.0f",
+        ui.number("Target NIFTY", value=view["target"], step=config.STRIKE_INTERVAL, format="%.0f",
                   on_change=lambda e: (view.update(target=e.value), redraw())).classes("w-48") \
             .tooltip("A level you expect NIFTY to reach (e.g. a support / resistance). Shows the strike's CE / PE "
                      "value if it gets there at once, later today, on later days or at expiry, and your chance "

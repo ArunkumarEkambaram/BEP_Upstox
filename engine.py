@@ -158,6 +158,23 @@ class Engine:
             self._gift_busy = False
         for m in logs:
             self.log(m)
+        self.record_gift_gap()
+
+    def record_gift_gap(self, now=None):
+        """Keeps the last GIFT - NIFTY gap seen in market hours (GIFT updating) for the GIFT -> NIFTY page before
+        the open; saved in settings.json at most every GIFT_GAP_SAVE_SECONDS (and from 15:25 on every change)."""
+        now = now or _now()
+        nifty = self.ltp.get("NIFTY")
+        gap = self.gift.gap(nifty)
+        if gap is None or self.gift.stale() or not market_utils.is_market_open(now):
+            return False
+        config.GIFT_LAST_GAP = {"gap": gap, "gift": round(float(self.gift.ltp), 2), "nifty": round(float(nifty), 2),
+                                "date": now.strftime("%Y-%m-%d"), "time": now.strftime("%H:%M:%S")}
+        t = now.timestamp()
+        if t - getattr(self, "_gift_gap_saved", 0) >= config.GIFT_GAP_SAVE_SECONDS or now.strftime("%H:%M") >= "15:25":
+            self._gift_gap_saved = t
+            settings_store.save()
+        return True
 
     def index_change(self, name):
         """(points, percent) vs the previous close, or None."""
