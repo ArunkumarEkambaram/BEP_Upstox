@@ -1353,6 +1353,23 @@ def card_rule_box(name, r, kind, locked):
                 engine.set_order_custom(oid, kind, rule)
                 engine.bump("watch")
             guarded_sl_set(kind, new_rule, entry, apply)
+        src = engine.sl_source(order) if kind == "sl" else None
+        if src:                                       # the trailing SL is in charge (most recent setting, 1 Dec)
+            st_b = engine._bk(order) or {}
+            with card_box(what, "edit" if editable else None):
+                with ui.row().classes("items-center gap-1 no-wrap"):
+                    ui.icon("trending_up").classes("text-sm text-green-5")
+                    v = ui.label(f"{st_b['sl_trg']:.2f}" if st_b.get("sl_trg") is not None else "--") \
+                        .classes("text-lg font-bold")
+                    if editable:
+                        v.classes("cursor-pointer").tooltip("Set a new SL: it replaces the trailing SL")
+                        v.on("click", lambda: rule_dialog(f"{what} (replaces the trailing SL)", kind, None,
+                                                          on_order_set))
+                ui.label(f"Trailing SL (set {src['since'][:5]}) \u00b7 exchange "
+                         + (st_b.get("sl_kind") or "SL-M")).classes("text-xs font-bold text-green-5")
+                if src["replaced"]:
+                    ui.label(f"replaced: {src['replaced']}").classes("text-xs opacity-50 line-through")
+            return
         with card_box(what, "edit" if editable else None):
             with ui.row().classes("items-center gap-1 no-wrap"):
                 if o_rule:
@@ -2954,6 +2971,10 @@ def orders_page():
                                                         for x in st["parts"]))
             if engine.trail_text(r):
                 parts.append(engine.trail_text(r))
+            src = engine.sl_source(r)
+            if src:                                     # the trailing SL replaced the SL rule (most recent wins)
+                parts.append(f"SL by the trail since {src['since'][:5]}"
+                             + (f" (replaced {src['replaced']})" if src["replaced"] else ""))
             r["rules_text"] = " \u00b7 ".join(parts) + (f" \u2192 {r['c_done']}" if r.get("c_done") else "")
             r["cx_action"] = ("Retry cancel" if m and m["state"] == "CANCEL FAILED" else "Cancel order") \
                 if engine.entry_cancellable(r) else ""

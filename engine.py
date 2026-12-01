@@ -2502,13 +2502,39 @@ class Engine:
         if not o or not self.order_rule_editable(o):
             return False
         st = self._bk(o)
-        if st:                                           # broker position: replaces its trail (moves the exchange SL)
+        if st:                                           # broker position: the most recent SL setting wins (1 Dec)
             on = bool(trail and trail.get("on"))
-            st.setdefault("plan", {})["trail"] = {"trigger": float(trail["trigger"]), "gap": float(trail["gap"]),
-                                   "step": float(trail.get("point") or 1)} if on else None
-            self.log(f"{o['index']} {o['strike']}{o['opt']} #{o['id']}: trailing SL " + (
-                f"set (trigger {trail['trigger']:g}, gap {trail['gap']:g}, point {trail.get('point', 1):g}); it "
-                "moves the exchange SL" if on else "removed (the exchange SL stays where it is)") + ".")
+            plan = st.setdefault("plan", {})
+            was_on = bool(plan.get("trail"))
+            what = f"{o['index']} {o['strike']}{o['opt']} #{o['id']}"
+            note = ""
+            if on:
+                if not was_on and st.get("fill") is not None:
+                    # the trail takes over: the SL rule set before it stops (kept to come back when the trail is
+                    # turned off); the exchange SL stays where it is and the trail only raises it
+                    plan["sl_prev"] = {"sl": plan.get("sl"), "max_sl": plan.get("max_sl"), "c_sl": o.get("c_sl") or ""}
+                    floor = st.get("sl_trg") or positions.sl_trigger(plan, st.get("fill"))
+                    plan.update(sl=None, max_sl=None, floor=floor)
+                    o["c_sl"] = ""
+                    prev = self.sl_rule_text(plan["sl_prev"])
+                    note = f"; it replaces the SL ({prev})" if prev else ""
+                plan["trail"] = {"trigger": float(trail["trigger"]), "gap": float(trail["gap"]),
+                                 "step": float(trail.get("point") or 1)}
+                plan["trail_set"] = _stamp()
+                self.log(f"{what}: trailing SL set (trigger {trail['trigger']:g}, gap {trail['gap']:g}, point "
+                         f"{trail.get('point', 1):g}); it moves the exchange SL{note}.")
+            else:
+                plan["trail"] = None
+                prev = plan.pop("sl_prev", None)
+                if prev is not None:                     # back to the SL set before the trail
+                    plan.update(sl=prev.get("sl"), max_sl=prev.get("max_sl"))
+                    o["c_sl"] = prev.get("c_sl") or ""
+                plan["floor"] = None
+                if was_on and st.get("fill") is not None and (plan.get("sl") or plan.get("max_sl")):
+                    positions.PositionManager.reset_sl(st)   # the exchange SL goes back to that SL (may go down)
+                back = self.sl_rule_text({"sl": plan.get("sl"), "max_sl": plan.get("max_sl"), "c_sl": o.get("c_sl")})
+                self.log(f"{what}: trailing SL removed; " + (f"the SL is {back} again (the exchange SL follows)."
+                                                             if back else "the exchange SL stays where it is."))
             self._rewrite_orders_file()
             self.bump("orders", "watch")
             return True
@@ -2615,6 +2641,31 @@ class Engine:
         return rule
 
     @staticmethod
+    def sl_rule_text(prev):
+        """'candle 148 (5m close below)' / 'LTP 150' / 'max SL 17 pts' of a saved SL setup, or ''."""
+        if not prev:
+            return ""
+        rule = exit_rules.parse(prev.get("c_sl"))
+        if rule:
+            return exit_rules.describe(rule)
+        sl = prev.get("sl")
+        if sl and sl.get("value") is not None:
+            return exit_rules.describe(exit_rules.make_rule("sl", sl["type"], sl["value"], custom=False))
+        if prev.get("max_sl"):
+            return f"max SL {float(prev['max_sl']):g} pts"
+        return ""
+
+    def sl_source(self, o):
+        """Which SL is in charge of a broker position now (user, 1 Dec: the most recent setting wins):
+        {"by": "trail", "since": "14:25:14", "replaced": "148 on 5m candle close below"} or None (the SL rule)."""
+        st = self._bk(o)
+        plan = (st or {}).get("plan") or {}
+        if not st or not plan.get("trail") or st.get("fill") is None or plan.get("sl") or plan.get("max_sl") \
+                or exit_rules.parse(o.get("c_sl")):
+            return None
+        return {"by": "trail", "since": plan.get("trail_set") or "", "replaced": self.sl_rule_text(plan.get("sl_prev"))}
+
+    @staticmethod
     def order_trail(o):
         """App trailing SL of an order as {"trigger", "gap", "step", ...} (limit orders: from mg) or None."""
         st = Engine._bk(None, o)
@@ -2647,6 +2698,13 @@ class Engine:
             plan = st["plan"]
             if exit_rules.is_none(rule):
                 rule = None
+            trail_off = ""
+            if kind == "sl" and rule and plan.get("trail") and st.get("fill") is not None:
+                plan.update(trail=None, floor=None)       # most recent wins (1 Dec): a new SL ends the trail
+                plan.pop("sl_prev", None)
+                trail_off = "; the trailing SL is switched off (turn it on again to trail from this SL)"
+            elif kind == "sl" and not rule:
+                plan.pop("sl_prev", None)
             if rule and rule["type"] == "CANDLE":
                 r["c_" + kind] = json.dumps({**rule, "set_at": _stamp()})
                 plan[kind] = None
@@ -2660,7 +2718,8 @@ class Engine:
             what = "SL" if kind == "sl" else "Target"
             self.log(f"{r['index']} {r['strike']}{r['opt']} #{r['id']}: {what} "
                      + (f"changed to {exit_rules.describe(rule)}" if rule else "removed")
-                     + (" (the exchange SL is moved)" if kind == "sl" and rule and rule["type"] != "CANDLE" else ""))
+                     + (" (the exchange SL is moved)" if kind == "sl" and rule and rule["type"] != "CANDLE" else "")
+                     + trail_off)
             self._rewrite_orders_file()
             self.bump("orders", "watch")
             return True
