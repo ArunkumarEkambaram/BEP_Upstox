@@ -236,27 +236,6 @@ def target_row(S, target, K, T, dt, r, sigma, opt=CE, basis=0.0) -> dict:
     return {"price": later, "change": later - now_px, "move": at_once - now_px, "decay": later - at_once}
 
 
-def level_for_price(S, want, K, T, r, sigma, opt=CE, basis=0.0, span=0.1):
-    """The NIFTY level at which the option would be worth `want` if NIFTY got there at once (vol held), or None
-    when it is not within S x (1 +- span). The price rises with NIFTY for a CE and falls for a PE."""
-    if not want or not sigma or not T or T <= 0:
-        return None
-
-    def px(y):
-        return price(y + basis, K, T, r, sigma, opt)
-    lo, hi = S * (1 - span), S * (1 + span)
-    up = opt == CE
-    if (px(lo) - want) * (px(hi) - want) > 0:
-        return None
-    for _ in range(80):
-        mid = (lo + hi) / 2.0
-        if (px(mid) < want) == up:
-            lo = mid
-        else:
-            hi = mid
-    return (lo + hi) / 2.0
-
-
 def must_reach_within(S, target, K, T, r, sigma, opt=CE, basis=0.0):
     """How long (years) NIFTY can take to reach `target` and the option still be worth at least today's price.
     None = it loses even if reached at once; T = it still gains when reached at expiry."""

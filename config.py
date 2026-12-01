@@ -80,7 +80,6 @@ BS_RISK_FREE_PCT = 5.88
 GIFT_LAST_GAP = None
 GIFT_EXPIRY_WEEKDAY = 1
 GIFT_GAP_SAVE_SECONDS = 300
-BS_STRIKES_EACH_SIDE = 5
 # BEP Support > Near BEP: strikes compared around ATM (5 / 7 / 9 / 11 = ATM +- 2 .. 5); saved ("near_strikes")
 NEAR_BEP_STRIKES = 5
 NEAR_BEP_CHOICES = (5, 7, 9, 11)
