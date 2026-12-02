@@ -4,7 +4,7 @@ config.py — central configuration for the BEP Support monitor.
 
 # App identity (BEP Upstox, PR 1). It runs next to the BEP AlgoDelta app (port 8083) on its own port; each app
 # keeps its own settings.json, upstox_token.json, orders_*.csv and common_watch_*.json in its own folder.
-APP_NAME = "BEP Upstox"
+APP_NAME = "BEP Algo"          # shown name (user, 2 Dec; was "BEP Upstox"); service / repo names unchanged
 APP_PORT = 8084
 # PR 5: the cloud server runs the app behind Tailscale with BEP_HOST=127.0.0.1 (deploy/bep-upstox.service); on the
 # PC the default stays NiceGUI's 0.0.0.0 (reachable from this PC and the home network).
