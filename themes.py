@@ -1,5 +1,6 @@
-"""Colour themes (user, 2 Dec 2026): Dark (the original look) and three soft light themes taken from the
-user's mockups: Soft Cobalt ("Soft / System"), Ember (clay) and Amber.
+"""Colour themes (user, 2 Dec 2026): Dark (the original look) and two soft light themes taken from the
+user's mockups: Soft Cobalt ("Soft / System") and Ember (clay). (Amber was removed the same day: too close
+to Ember; a browser that chose it gets Ember.)
 
 Display only. Each theme is a set of CSS variables on <body> (class "theme-<name>"); the light themes also get
 the class "bep-soft", which turns on the soft look (ivory background, raised rounded cards, pill buttons, inset
@@ -56,27 +57,16 @@ THEMES = {
             "--bep-orange": "#c2410c", "--bep-info": "#1d4ed8",
         },
     },
-    "amber": {
-        "label": "Amber",
-        "desc": "Warm ivory with an amber accent. Note: the accent is close to warning amber / orange labels.",
-        "dark": False,
-        "vars": {
-            "--q-primary": "#c2560c",
-            "--bep-bg": "#f4efe8", "--bep-surface": "#f9f6f1", "--bep-inset": "#ede6dc",
-            "--bep-header": "#f4efe8", "--bep-chip": "#ebe3d8", "--bep-chip-open": "#dcefdf",
-            "--bep-edge": "rgba(60,35,10,.07)", "--bep-shade": "rgba(135,100,60,.20)",
-            "--bep-text": "#222020", "--bep-muted": "#776b5e",
-            "--bep-nav-fg": "#b04d0a", "--bep-nav-bg": "rgba(194,86,12,.11)", "--bep-accent-soft": "#f3a35e",
-            "--bep-pos": "#15803d", "--bep-neg": "#c62828", "--bep-warn": "#a16207",
-            "--bep-orange": "#c2410c", "--bep-info": "#1d4ed8",
-        },
-    },
 }
 OPTIONS = {k: v["label"] for k, v in THEMES.items()}
 
 
+RENAMED = {"amber": "ember"}                              # Amber removed (user, 2 Dec: same as Ember)
+
+
 def normal(name) -> str:
-    """A known theme name (an unknown / missing one = Dark)."""
+    """A known theme name (an unknown / missing one = Dark; a removed one = its replacement)."""
+    name = RENAMED.get(name, name)
     return name if name in THEMES else DEFAULT
 
 
@@ -181,10 +171,20 @@ SOFT_CSS = """
   body.bep-soft .q-field--error .q-field__control { box-shadow: var(--bep-shadow-in), 0 0 0 2px var(--bep-neg); }
   body.bep-soft .q-field__bottom { padding-left: 10px; }
   /* switches: fat pill track, thumb inside */
-  body.bep-soft .q-toggle__track { height: .62em; border-radius: .31em; opacity: 1; background: #d6d1c9;
-                                   box-shadow: var(--bep-shadow-in); }
+  body.bep-soft .q-toggle__track { top: 0; height: 100%; margin: 0; border-radius: 999px; opacity: 1;
+                                   background: #d6d1c9; box-shadow: var(--bep-shadow-in); }
   body.bep-soft .q-toggle__inner--truthy .q-toggle__track { background: var(--q-primary); }
-  body.bep-soft .q-toggle__thumb:after { background: #fff !important; box-shadow: 0 2px 5px rgba(0,0,0,.25); }
+  body.bep-soft .q-toggle__thumb:after { top: 15%; left: 15%; right: 15%; bottom: 15%; background: #fff !important;
+                                         box-shadow: 0 1px 3px rgba(0,0,0,.3); }
+  body.bep-soft .q-toggle__thumb:before { display: none; }
+  /* number boxes: no native up / down arrows (a white block on the inset field); arrow keys still step */
+  body.bep-soft input[type=number]::-webkit-inner-spin-button,
+  body.bep-soft input[type=number]::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }
+  body.bep-soft input[type=number] { -moz-appearance: textfield; appearance: textfield; }
+  /* header: compact like Dark so it stays on one line */
+  body.bep-soft .bep-header .q-badge { padding: 2px 6px; font-weight: 500; }
+  body.bep-soft .bep-header .q-btn:not(.q-btn--round) { padding: 2px 10px; }
+  body.bep-soft .bep-header { font-family: Roboto, -apple-system, 'Segoe UI', sans-serif; }
   body.bep-soft .q-checkbox__bg { border-radius: 6px; }
   /* tabs, badges, chips */
   body.bep-soft .q-tab { text-transform: none; }

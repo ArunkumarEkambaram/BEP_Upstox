@@ -343,7 +343,7 @@ def root():
                 exp.set_value(True)
             exp.props("header-class=" + ("nav-group-active" if inside else '""'))
 
-    with ui.header().classes("items-center gap-3 px-4 py-2 bep-header"):
+    with ui.header().classes("items-center no-wrap gap-3 px-4 py-2 bep-header"):
         ui.button(icon="menu", on_click=lambda: drawer.toggle(), color=None).props("flat round dense")
         ui.label(config.APP_NAME).classes("text-lg font-bold tracking-wide")
         with ui.row().classes("items-center no-wrap bep-hchip rounded px-2 py-1") as clock_chip:
@@ -357,7 +357,7 @@ def root():
             gift_chg = ui.label("").classes("text-sm font-medium")
             gift_gap = ui.label("").classes("text-xs opacity-80")
             gift_tip = ui.tooltip("")
-        status_lbl = ui.label("").classes("text-sm opacity-80")
+        status_lbl = ui.label("").classes("text-sm opacity-80 min-w-0 ellipsis")   # shrinks first (one line)
         ui.space()
         conn_badge = ui.badge("").props("rounded")
         with ui.badge("").props("rounded") as feed_badge:
