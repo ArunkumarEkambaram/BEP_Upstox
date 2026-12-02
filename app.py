@@ -3335,6 +3335,13 @@ def order_defaults_card(name):
                     .tooltip("A card whose SL is CANDLE only (exit on a candle close) also gets an SL-M order at the "
                              "exchange this many points below the fill: it covers a fast fall inside a candle and the "
                              "app being down.")
+                ad_candle_gap = ui.number("CANDLE SL: exchange SL this many points below the candle level "
+                                          "(0 = at the level)", value=ad_cfg.get("candle_sl_gap", 5), min=0, step=1) \
+                    .classes("w-full") \
+                    .tooltip("The SL you set last is in charge. With a CANDLE SL (e.g. 5 min close below 237) the "
+                             "exchange SL-M goes under that level (237 - 5 = 232), never above it, so the candle "
+                             "close exits first; the SL-M only covers a crash inside the candle or the app being "
+                             "down. The 'Max SL' points above are used only when there is no candle level.")
 
             # ---- Order Management
             with setup_section("Order Management", "list_alt"):
@@ -3405,6 +3412,9 @@ def order_defaults_card(name):
         if max_loss is None or max_loss < 0:
             return None, "Max loss per day must be a number of 0 or more (0 = off)."
         candle_max = num(ad_candle_max.value)
+        candle_gap = num(ad_candle_gap.value)
+        if candle_gap is None or candle_gap < 0:
+            return None, "CANDLE SL gap must be 0 or more."
         if candle_max is None or candle_max < 0:
             return None, "The max SL for CANDLE-SL cards must be a number of 0 or more (0 = none)."
         trail = bool(ad_trail.value)
@@ -3415,7 +3425,8 @@ def order_defaults_card(name):
             if t_gap > t_trig:
                 return None, "Gap must not be larger than Trigger (Gap = Trigger moves the SL to cost at the trigger)."
         return {"tgt": tgt, "sl": sl, "qty": int(qty), "tgt_type": ad_tgt_type.value, "sl_type": ad_sl_type.value,
-                "trail": trail, **defaults, "candle_max_sl": candle_max, "warn_above_bep": warn_bep,
+                "trail": trail, **defaults, "candle_max_sl": candle_max, "candle_sl_gap": candle_gap,
+                "warn_above_bep": warn_bep,
                 "pair_open_max": pair_open,
                 "star_window": int(star_win),
                 "expire_min": int(expire),
@@ -3434,7 +3445,7 @@ def order_defaults_card(name):
                      if nums["trail"] else "trail OFF")
         ad_status.set_text(f"✅ {saved} Target {nums['tgt']} ({nums['tgt_type']}; rows: pair {nums['tgt_pair']:g}, \u2b50 {nums['tgt_star']:g}, manual {nums['tgt_manual']:g}), "
                            f"SL {nums['sl']} ({nums['sl_type']}), qty {nums['qty']}; {trail_txt}; "
-                           f"CANDLE-SL cards: max SL {nums['candle_max_sl']:g} pts at the exchange; "
+                           f"CANDLE-SL cards: exchange SL {nums['candle_sl_gap']:g} pts under the candle level; "
                            + (f"max loss per day ₹{nums['max_loss_day']:,.0f} (Dry run)." if nums['max_loss_day']
                               else "max loss per day OFF."))
 

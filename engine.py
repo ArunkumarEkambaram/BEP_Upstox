@@ -1878,10 +1878,12 @@ class Engine:
                                                    "value": float(p.get("sl", cfg.get("sl")))}
         tgt = None if p.get("is_tgt") is False else {"type": p.get("tgt_type", cfg.get("tgt_type", "POINT")),
                                                      "value": float(p.get("tgt", cfg.get("tgt")))}
-        max_sl = None
+        max_sl = c_lvl = c_gap = None
         c_sl = exit_rules.parse(app.get("c_sl"))
         if sl is None and c_sl and c_sl.get("type") == "CANDLE" and sig.get("kind") != "opening":
             max_sl = float(cfg.get("candle_max_sl", 17) or 0) or None       # safety SL for a CANDLE-only SL
+            if max_sl:                                   # ... placed under the candle level (user, 2 Dec)
+                c_lvl, c_gap = float(c_sl["value"]), float(cfg.get("candle_sl_gap", 5) or 0)
         trail = None
         t = self.app_trail({"c_trail": app.get("c_trail", "")})
         if t:
@@ -1890,7 +1892,7 @@ class Engine:
             trail = {"trigger": float(p.get("trail_trigger", cfg.get("trail_trigger", 20))),
                      "gap": float(p.get("trail_gap", cfg.get("trail_gap", 20))),
                      "step": float(p.get("trail_point", cfg.get("trail_point", 1)) or 1)}
-        return {"sl": sl, "max_sl": max_sl, "tgt": tgt, "trail": trail}
+        return {"sl": sl, "max_sl": max_sl, "c_lvl": c_lvl, "c_gap": c_gap, "tgt": tgt, "trail": trail}
 
     @staticmethod
     def _payload(sig, plan, mode, broker_name, tag, lots, units) -> dict:
@@ -2453,9 +2455,10 @@ class Engine:
                 if not was_on and st.get("fill") is not None:
                     # the trail takes over: the SL rule set before it stops (kept to come back when the trail is
                     # turned off); the exchange SL stays where it is and the trail only raises it
-                    plan["sl_prev"] = {"sl": plan.get("sl"), "max_sl": plan.get("max_sl"), "c_sl": o.get("c_sl") or ""}
+                    plan["sl_prev"] = {"sl": plan.get("sl"), "max_sl": plan.get("max_sl"), "c_sl": o.get("c_sl") or "",
+                                       "c_lvl": plan.get("c_lvl"), "c_gap": plan.get("c_gap")}
                     floor = st.get("sl_trg") or positions.sl_trigger(plan, st.get("fill"))
-                    plan.update(sl=None, max_sl=None, floor=floor)
+                    plan.update(sl=None, max_sl=None, c_lvl=None, floor=floor)
                     o["c_sl"] = ""
                     prev = self.sl_rule_text(plan["sl_prev"])
                     note = f"; it replaces the SL ({prev})" if prev else ""
@@ -2468,7 +2471,8 @@ class Engine:
                 plan["trail"] = None
                 prev = plan.pop("sl_prev", None)
                 if prev is not None:                     # back to the SL set before the trail
-                    plan.update(sl=prev.get("sl"), max_sl=prev.get("max_sl"))
+                    plan.update(sl=prev.get("sl"), max_sl=prev.get("max_sl"), c_lvl=prev.get("c_lvl"),
+                                c_gap=prev.get("c_gap"))
                     o["c_sl"] = prev.get("c_sl") or ""
                 plan["floor"] = None
                 if was_on and st.get("fill") is not None and (plan.get("sl") or plan.get("max_sl")):
@@ -2569,11 +2573,17 @@ class Engine:
             if rule and rule["type"] == "CANDLE":
                 r["c_" + kind] = json.dumps({**rule, "set_at": _stamp()})
                 plan[kind] = None
-                if kind == "sl" and not plan.get("max_sl"):
-                    plan["max_sl"] = float(config.AUTO_ORDER[r["index"]].get("candle_max_sl", 17) or 0) or None
+                if kind == "sl":
+                    cfg = config.AUTO_ORDER[r["index"]]
+                    if not plan.get("max_sl"):
+                        plan["max_sl"] = float(cfg.get("candle_max_sl", 17) or 0) or None
+                    if plan.get("max_sl"):                   # the exchange SL goes under the new candle level
+                        plan.update(c_lvl=float(rule["value"]), c_gap=float(cfg.get("candle_sl_gap", 5) or 0))
             else:
                 r["c_" + kind] = ""
                 plan[kind] = {"type": rule["type"], "value": float(rule["value"])} if rule else None
+                if kind == "sl":
+                    plan["c_lvl"] = None                     # no candle level in charge any more
             if kind == "sl":
                 positions.PositionManager.reset_sl(st)      # move / place the exchange SL on the next tick
             what = "SL" if kind == "sl" else "Target"
