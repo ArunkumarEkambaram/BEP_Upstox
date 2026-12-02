@@ -2145,6 +2145,24 @@ class Engine:
             return None
         return next((r for r in cw.rows if r.get("order_id") == o["id"]), None)
 
+    def _paper_ticks(self, items):
+        """Dry run (user, 2 Dec, Bug 2): every live-feed trade of the open positions' options since the last round,
+        {ik: [(ltt ms, ltp)]}, so a Limit / Stop-limit / SL fills on a dip that bounced back between two 2 s reads.
+        Trades from before an order was placed are skipped by the paper broker (placed_ms)."""
+        seen = self.__dict__.setdefault("_paper_seen", {})
+        out = {}
+        for _k, _st, ik, _ltp in items:
+            if not ik or ik in out:
+                continue
+            last = self.feed.last_ltt(ik)
+            if last is None:                             # feed down / option not on the feed: 2 s LTP only
+                seen.pop(ik, None)
+                out[ik] = []
+                continue
+            out[ik] = self.feed.ticks_since(ik, seen.get(ik, 0))   # the paper broker skips trades before an order
+            seen[ik] = last
+        return out
+
     async def broker_tick(self):
         """Every OPTION_LTP_SECONDS (market hours): moves every open broker position on (positions.py)."""
         if self._bk_busy:
@@ -2163,7 +2181,8 @@ class Engine:
         try:
             now = _now()
             eod = now.strftime("%H:%M") >= config.EOD_EXIT_TIME
-            events = await run.io_bound(self._manager().tick, items, _stamp(), eod)
+            ticks = self._paper_ticks(items) if config.BROKER_MODE == "dry" else None
+            events = await run.io_bound(self._manager().tick, items, _stamp(), eod, ticks)
         except Exception as ex:
             self.log(f"Broker tick error: {ex}")
             return
