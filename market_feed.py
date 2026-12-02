@@ -168,6 +168,17 @@ class TickStore:
         d = self.data.get(key)
         return d["ticks"][-1][1] if d and d["ticks"] else None
 
+    def since(self, key, after_ms):
+        """Trades of `key` after `after_ms` (ltt, epoch ms), oldest first: [(ltt, ltp)]."""
+        d = self.data.get(key)
+        if not d:
+            return []
+        return [(t, p) for t, p in d["ticks"] if t > after_ms]
+
+    def last_ltt(self, key):
+        d = self.data.get(key)
+        return d["ticks"][-1][0] if d and d["ticks"] else None
+
     def close_at(self, key, boundary: float, grace: float, now=None):
         """The last trade before `boundary` (epoch seconds). Returns ("ok", price), ("wait", None) until it can be
         known, or ("none", None) when this connection did not see the time before the boundary."""
@@ -219,6 +230,13 @@ class MarketFeed:
 
     def ltp(self, key):
         return self.store.ltp(key) if self.live() else None
+
+    def ticks_since(self, key, after_ms):
+        """Every trade of `key` after `after_ms` while the feed is live (Dry run fills, decision 38), else []."""
+        return self.store.since(key, after_ms) if self.live() else []
+
+    def last_ltt(self, key):
+        return self.store.last_ltt(key) if self.live() else None
 
     def close_at(self, key, boundary: float):
         if not self.live():
