@@ -79,7 +79,7 @@ def title(text, icon=None):
     with ui.row().classes("items-center gap-2"):
         if icon:
             ui.icon(icon).classes("text-xl text-blue-5")
-        ui.label(text).classes("text-md font-bold")
+        ui.label(text).classes("text-md font-bold sec-title")
 
 
 def stat(label, value, sub=""):
@@ -525,7 +525,7 @@ def strike_page():
     if sent:
         view["target"] = sent
     with ui.row().classes("w-full items-center justify-between"):
-        ui.label("Black-Scholes — Strike calculator").classes("text-2xl font-bold")
+        ui.label("Black-Scholes — Strike calculator").classes("text-2xl font-bold page-title")
         with ui.row().classes("items-center gap-3"):
             clear_button("bs_strike", "bs_strike_view")
             ui.label("Read-only: no orders from this page").classes("text-xs opacity-60")
