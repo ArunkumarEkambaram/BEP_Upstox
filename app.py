@@ -9,7 +9,9 @@ All trading logic runs once in the background engine (engine.py); pages only rea
 matching version number changes.
 """
 import json
+import os
 import time
+import weakref
 from datetime import datetime, timedelta
 
 from fastapi import Request
@@ -31,6 +33,7 @@ import export_utils
 import market_utils
 import positions
 import settings_store
+import themes
 import trade_tracker
 from common_watch import CommonWatch
 from engine import engine
@@ -85,9 +88,9 @@ CROSS_COLUMNS = [
     {"name": "status", "label": "Status", "field": "status", "align": "left"},
     {"name": "also", "label": "Also", "field": "also", "align": "left"},
 ]
-CROSS_HELD = ("rgba(34,197,94,0.14)", "#4ade80")
+CROSS_HELD = ("rgba(34,197,94,0.14)", "var(--bep-pos)")      # colours by theme (themes.py)
 SUPPORT_HELD = ("", "")                                   # default table colours (white text in dark mode)
-SUPPORT_RED = ("rgba(239,68,68,0.16)", "#f87171")
+SUPPORT_RED = ("rgba(239,68,68,0.16)", "var(--bep-neg)")
 
 OM_ROOT = "/order-management"
 # Order Management sub-pages: (path, icon, label, row kind). Add a tuple here (and a page builder) for a new one.
@@ -127,7 +130,6 @@ CSS = """
   .body--dark .q-table__card { background: #111a2e; }
   .q-card { border-radius: 12px; }
   .nav-item { border-radius: 8px; margin: 2px 8px; }
-  .nav-active { background: rgba(59,130,246,.18); color: #60a5fa; font-weight: 600; }
   /* alerts (PR #36): small toasts top-right, below the header */
   .q-notifications__list--top.items-end { top: 60px; }
   .om-trig { border: 2px solid #22c55e !important; background: rgba(34,197,94,0.13) !important;
@@ -138,7 +140,6 @@ CSS = """
   .bep-toast { max-width: 360px; min-width: 0; font-size: 13px; white-space: pre-line; padding: 4px 10px; }
   .bep-toast .q-notification__actions .q-btn { color: #fff !important; min-height: 0; padding: 0 4px; }
   .nav-sub { margin-left: 24px; min-height: 36px; white-space: nowrap; }
-  .nav-group-active { color: #60a5fa; font-weight: 600; }
   .stat-label { font-size: 12px; opacity: .65; text-transform: uppercase; letter-spacing: .04em; }
   .stat-value { font-size: 22px; font-weight: 700; }
   .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
@@ -182,7 +183,7 @@ def card_title(text, icon=None):
     with ui.row().classes("items-center gap-2"):
         if icon:
             ui.icon(icon).classes("text-xl text-blue-5")
-        ui.label(text).classes("text-md font-bold")
+        ui.label(text).classes("text-md font-bold sec-title")
 
 
 def setup_section(title, icon=None, classes="flex-1 min-w-[320px]"):
@@ -191,6 +192,34 @@ def setup_section(title, icon=None, classes="flex-1 min-w-[320px]"):
     with card:
         card_title(title, icon)
     return card
+
+
+# ====================================================================== themes (user, 2 Dec: themes.py)
+# (before the catch-all page route, else "/{_:path}" answers /static/...)
+app.add_static_files("/static", os.path.join(os.path.dirname(os.path.abspath(__file__)), "static"))   # themes font
+_DARK_MODE = weakref.WeakValueDictionary()             # client id -> its ui.dark_mode element
+
+
+def theme_name() -> str:
+    """This browser's theme (Setup › Appearance; Dark until chosen)."""
+    return themes.normal(app.storage.user.get("theme"))
+
+
+def apply_theme(name):
+    """Show `name` in this tab and remember it for this browser (the light / dark button and Setup)."""
+    name = themes.normal(name)
+    app.storage.user["theme"] = name
+    if not themes.is_dark(name):
+        app.storage.user["light_theme"] = name
+    cid = ui.context.client.id
+    dm = _DARK_MODE.get(cid)
+    if dm is None:
+        dm = ui.dark_mode(themes.is_dark(name))
+        _DARK_MODE[cid] = dm
+    else:
+        dm.set_value(themes.is_dark(name))
+    ui.query("body").classes(remove=themes.ALL_BODY_CLASSES, add=themes.body_classes(name))
+    return name
 
 
 # ====================================================================== login (PR 5)
@@ -220,7 +249,8 @@ def login_page():
     if logged_in():
         ui.navigate.to("/")
         return
-    ui.dark_mode(True)
+    ui.add_head_html(themes.css())
+    apply_theme(theme_name())
     client_ip = ui.context.client.request.client.host if ui.context.client.request.client else ""
 
     def try_login():
@@ -273,7 +303,7 @@ window.bepClock = window.bepClock || {off: 0, t: null,
       }
       if (b.textContent !== t) b.textContent = t;
       b.style.display = t ? '' : 'none';
-      b.style.color = warn ? '#fbbf24' : '#94a3b8';
+      b.style.color = warn ? 'var(--bep-warn)' : 'var(--bep-muted)';
     });
   }};
 </script>"""
@@ -293,9 +323,9 @@ def clock_tip(now=None) -> str:
 @ui.page("/")
 @ui.page("/{_:path}")
 def root():
-    ui.add_head_html(CSS + CLOCK_JS)
-    dark = ui.dark_mode(True)
-    ui.colors(primary="#3b82f6")
+    ui.add_head_html(CSS + themes.css() + CLOCK_JS)
+    ui.colors(primary="#3b82f6")                         # the themes set --q-primary on <body> (themes.py)
+    apply_theme(theme_name())
     ui.run_javascript('if (Notification.permission === "default") { Notification.requestPermission(); }')
     nav_items = {}
     nav_state = {"path": None}
@@ -313,16 +343,16 @@ def root():
                 exp.set_value(True)
             exp.props("header-class=" + ("nav-group-active" if inside else '""'))
 
-    with ui.header().classes("items-center gap-3 px-4 py-2 bg-[#0f172a] text-white border-b border-slate-800"):
-        ui.button(icon="menu", on_click=lambda: drawer.toggle()).props("flat round color=white dense")
+    with ui.header().classes("items-center gap-3 px-4 py-2 bep-header"):
+        ui.button(icon="menu", on_click=lambda: drawer.toggle(), color=None).props("flat round dense")
         ui.label(config.APP_NAME).classes("text-lg font-bold tracking-wide")
-        with ui.row().classes("items-center no-wrap bg-slate-800 rounded px-2 py-1") as clock_chip:
+        with ui.row().classes("items-center no-wrap bep-hchip rounded px-2 py-1") as clock_chip:
             ui.html('<span id="bep-clock" class="text-sm tabular-nums">--:--:--</span>', sanitize=False)
             clock_tt = ui.tooltip("")
-        with ui.row().classes("items-center gap-2 no-wrap bg-slate-800 rounded px-2 py-1"):
+        with ui.row().classes("items-center gap-2 no-wrap bep-hchip rounded px-2 py-1"):
             ltp_lbl = ui.label("").classes("text-sm")
             chg_lbl = ui.label("").classes("text-sm font-medium")
-        with ui.row().classes("items-center gap-2 no-wrap bg-slate-800 rounded px-2 py-1") as gift_chip:
+        with ui.row().classes("items-center gap-2 no-wrap bep-hchip rounded px-2 py-1") as gift_chip:
             gift_lbl = ui.label("").classes("text-sm")
             gift_chg = ui.label("").classes("text-sm font-medium")
             gift_gap = ui.label("").classes("text-xs opacity-80")
@@ -346,9 +376,10 @@ def root():
         alert_btn = ui.button("", on_click=engine.toggle_alerts).props("dense no-caps")
         algo_btn = ui.button("", on_click=engine.toggle_algo_pause).props("dense no-caps")
         if auth.enabled():
-            ui.button(icon="logout", on_click=logout).props("flat round color=white dense").tooltip("Log out")
-        ui.button(icon="dark_mode", on_click=lambda: dark.toggle()).props("flat round color=white dense") \
-            .tooltip("Light / dark")
+            ui.button(icon="logout", on_click=logout, color=None).props("flat round dense").tooltip("Log out")
+        ui.button(icon="contrast", on_click=lambda: apply_theme(
+            themes.toggled(theme_name(), app.storage.user.get("light_theme"))), color=None).props("flat round dense") \
+            .tooltip("Light / dark (the light theme is chosen on Setup › Appearance)")
 
     clock_state = {"synced": 0.0}
     ui.run_javascript(clock_sync_js())
@@ -359,7 +390,7 @@ def root():
             ui.run_javascript(clock_sync_js())
         now_ist = datetime.now(market_utils.IST)
         is_open = market_utils.is_market_open(now_ist)
-        clock_chip.classes(remove="bg-slate-800 bg-green-900", add="bg-green-900" if is_open else "bg-slate-800")
+        clock_chip.classes(remove="bep-hchip bep-hchip-open", add="bep-hchip-open" if is_open else "bep-hchip")
         clock_tt.set_text(clock_tip(now_ist))
         names = engine.active()
         parts = [f"{n} {engine.ltp[n]:,.2f}" if engine.ltp[n] is not None else f"{n} --" for n in names]
@@ -518,7 +549,7 @@ def root():
 
 # ====================================================================== Dashboard
 def dashboard_page():
-    ui.label("Dashboard").classes("text-2xl font-bold")
+    ui.label("Dashboard").classes("text-2xl font-bold page-title")
     if not engine.connected:
         with ui.card().classes("w-full bg-orange-1"):
             with ui.row().classes("items-center gap-3"):
@@ -617,7 +648,7 @@ def last_trading_day() -> str:
 def support_toolbar(title):
     """Title, Download XLSX (Support board + BEP Pair cross sheets) and the Replay bar of both BEP Support pages."""
     with ui.row().classes("w-full items-center justify-between"):
-        ui.label(title).classes("text-2xl font-bold")
+        ui.label(title).classes("text-2xl font-bold page-title")
 
         def download_bep_xlsx():
             board, cross = [], []
@@ -753,7 +784,7 @@ def near_bep_page():
             settings_store.save()
             engine.log(f"Near BEP: comparing {e.value} strikes (ATM ± {near_bep.each_side()}).")
     with ui.row().classes("w-full items-center justify-between"):
-        ui.label("BEP Support — Near BEP").classes("text-2xl font-bold")
+        ui.label("BEP Support — Near BEP").classes("text-2xl font-bold page-title")
         ui.select({n: f"{n} strikes (ATM ± {(n - 1) // 2})" for n in config.NEAR_BEP_CHOICES},
                   value=config.NEAR_BEP_STRIKES, label="Strikes to compare", on_change=set_strikes) \
             .classes("w-56").tooltip("How many strikes around ATM are compared (saved). The table still shows the "
@@ -2186,7 +2217,7 @@ def card_list(name, rows, place, live, empty_text, ranked=False, notes=None):
 
 def om_header(title, help_text):
     with ui.row().classes("w-full items-center justify-between"):
-        ui.label(f"Order Management — {title}").classes("text-2xl font-bold")
+        ui.label(f"Order Management — {title}").classes("text-2xl font-bold page-title")
         sw = ui.switch("Compact view", value=OM_VIEW["compact"]).props("dense")
 
         def flip(ev):
@@ -2824,7 +2855,7 @@ def manual_page():
 # ====================================================================== Orders
 def orders_page():
     with ui.row().classes("w-full items-center justify-between"):
-        ui.label("Order Details").classes("text-2xl font-bold")
+        ui.label("Order Details").classes("text-2xl font-bold page-title")
         with ui.row().classes("gap-2"):
             ui.button("Square off all", icon="logout", on_click=square_off_all_dialog).props("dense color=red-8")
             ui.button("CSV", icon="download", on_click=lambda: ui.download(
@@ -2975,7 +3006,7 @@ def orders_page():
 
 # ====================================================================== Setup (once a day)
 def setup_page():
-    ui.label("Setup").classes("text-2xl font-bold")
+    ui.label("Setup").classes("text-2xl font-bold page-title")
     ui.label("Needed once a day. Everything here is saved on this computer and comes back after a restart "
              "(the Upstox token only for the same day); the app always starts in Dry run.").classes("text-xs opacity-70")
 
@@ -3052,6 +3083,15 @@ def setup_page():
             ui.number("Max orders/day", value=config.AUTO_ORDER_DAILY_LIMIT, min=1, precision=0, step=1,
                       on_change=lambda ev: engine.set_daily_limit(int(ev.value or 1))).classes("w-full")
             ui.label("Pause alerts / Pause algo are in the header.").classes("text-xs opacity-70")
+        # ---- Appearance (user, 2 Dec: themes.py; per browser, display only)
+        with setup_section("Appearance", "palette", "flex-1 min-w-[250px]"):
+            desc = ui.label(themes.THEMES[theme_name()]["desc"]).classes("text-xs opacity-70")
+
+            def pick(ev):
+                desc.set_text(themes.THEMES[apply_theme(ev.value)]["desc"])
+            ui.select(themes.OPTIONS, value=theme_name(), label="Theme", on_change=pick).classes("w-full max-w-xs")
+            ui.label("Remembered in this browser (PC and phone each keep their own). The round button at the "
+                     "right of the header switches between Dark and the last light theme.").classes("text-xs opacity-70")
 
     broker_card()
     for name in config.INDEXES:
@@ -3402,7 +3442,7 @@ def order_defaults_card(name):
 # ====================================================================== Logs
 def logs_page():
     with ui.row().classes("w-full items-center justify-between"):
-        ui.label("Logs").classes("text-2xl font-bold")
+        ui.label("Logs").classes("text-2xl font-bold page-title")
         ui.button("Download", icon="download", on_click=lambda: ui.download(
             "\n".join(engine.log_lines).encode("utf-8"), f"bep_log_{datetime.now().strftime('%Y-%m-%d')}.txt")) \
             .props("dense outline")

@@ -61,7 +61,7 @@ def gift_page():
         page_memory.clear("gift")
         ui.navigate.reload()
     with ui.row().classes("w-full items-center justify-between"):
-        ui.label("GIFT NIFTY → NIFTY levels").classes("text-2xl font-bold")
+        ui.label("GIFT NIFTY → NIFTY levels").classes("text-2xl font-bold page-title")
         with ui.row().classes("items-center gap-3"):
             ui.button("Clear inputs", icon="restart_alt", on_click=clear).props("dense flat no-caps size=sm") \
                 .tooltip("Inputs on this page are remembered until the app restarts (shared by your browsers). "
@@ -138,7 +138,7 @@ def gift_page():
                 ui.label("Type GIFT levels (or NIFTY levels) above, e.g. 25935, 26080.").classes("opacity-70")
             if g_levels:
                 with ui.card().classes("w-full"):
-                    ui.label(f"GIFT level → NIFTY (gap {gap:+,.2f})").classes("text-md font-bold")
+                    ui.label(f"GIFT level → NIFTY (gap {gap:+,.2f})").classes("text-md font-bold sec-title")
                     with ui.grid(columns=6).classes("w-full items-center gap-x-4 gap-y-1 mono text-sm"):
                         for h in ("GIFT level", "GIFT move", "NIFTY level", "NIFTY move", "Nearest strike", ""):
                             ui.label(h).classes("text-xs opacity-60")
@@ -153,7 +153,7 @@ def gift_page():
                                       on_click=lambda n=n: use_as_target(n)).props("flat dense no-caps size=sm")
             if n_levels:
                 with ui.card().classes("w-full"):
-                    ui.label(f"NIFTY level → GIFT (gap {gap:+,.2f})").classes("text-md font-bold")
+                    ui.label(f"NIFTY level → GIFT (gap {gap:+,.2f})").classes("text-md font-bold sec-title")
                     with ui.grid(columns=4).classes("w-full items-center gap-x-4 gap-y-1 mono text-sm"):
                         for h in ("NIFTY level", "NIFTY move", "GIFT level", "GIFT move"):
                             ui.label(h).classes("text-xs opacity-60")
