@@ -127,6 +127,8 @@ ORDER_DONE = ("SENT", "DRY RUN", "sending")
 CSS = """
 <style>
   body.body--dark { background: #0b1220; }
+  .bep-logo { width: 28px; height: 28px; object-fit: contain; flex: none; }
+  .body--dark .bep-logo { filter: invert(1); }
   .body--dark .q-drawer { background: #0f172a; }
   .body--dark .q-card { background: #111a2e; border: 1px solid #1e293b; }
   .body--dark .q-table__card { background: #111a2e; }
@@ -251,7 +253,8 @@ def login_page():
     if logged_in():
         ui.navigate.to("/")
         return
-    ui.add_head_html(themes.css())
+    ui.add_head_html(themes.css() + "<style>.bep-logo{width:28px;height:28px;object-fit:contain;flex:none}"
+                     ".body--dark .bep-logo{filter:invert(1)}</style>")
     apply_theme(theme_name())
     client_ip = ui.context.client.request.client.host if ui.context.client.request.client else ""
 
@@ -266,7 +269,9 @@ def login_page():
             err.set_text(msg)
             pw.set_value("")
     with ui.card().classes("absolute-center w-80 gap-3"):
-        ui.label(config.APP_NAME).classes("text-xl font-bold")
+        with ui.row().classes("items-center gap-2 no-wrap"):
+            ui.image("/static/logo.png").classes("bep-logo")
+            ui.label(config.APP_NAME).classes("text-xl font-bold")
         pw = ui.input("Password", password=True, password_toggle_button=True).classes("w-full") \
             .on("keydown.enter", try_login)
         err = ui.label("").classes("text-sm text-red-5")
@@ -400,6 +405,7 @@ def root():
     with ui.header().classes("no-wrap p-0 bep-header"), ui.column().classes("w-full gap-0"):
       with ui.row().classes("w-full items-center no-wrap gap-3 px-4 py-1"):
         ui.button(icon="menu", on_click=lambda: drawer.toggle(), color=None).props("flat round dense")
+        ui.image("/static/logo.png").classes("bep-logo")      # the user's logo (static/logo.png, 2 Dec)
         ui.label(config.APP_NAME).classes("text-lg font-bold tracking-wide whitespace-nowrap")
         with ui.row().classes("items-center no-wrap bep-hchip rounded px-2 py-1") as clock_chip:
             ui.html('<span id="bep-clock" class="text-sm tabular-nums">--:--:--</span>', sanitize=False)
@@ -3603,6 +3609,17 @@ def _ticker_tick():                                             # header ticker 
 
 app.timer(1.0, _ticker_tick)
 
-ui.run(title=config.APP_NAME, host=config.APP_HOST, port=config.APP_PORT, reload=False, dark=True,
+def _logo_data_url():
+    """The browser-tab icon: static/logo.png as a data URL (a file path gave a 404 for /favicon.ico here)."""
+    import base64
+    try:
+        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "static", "logo.png"), "rb") as f:
+            return "data:image/png;base64," + base64.b64encode(f.read()).decode()
+    except OSError:
+        return None
+
+
+ui.run(title=config.APP_NAME, favicon=_logo_data_url(),
+       host=config.APP_HOST, port=config.APP_PORT, reload=False, dark=True,
        storage_secret=auth.storage_secret(),
        session_middleware_kwargs={"max_age": auth.REMEMBER_DAYS * 86400, "same_site": "lax"})
