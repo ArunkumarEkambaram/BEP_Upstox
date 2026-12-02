@@ -83,7 +83,7 @@ def gift_page():
         for k, lbl in (("nifty", "NIFTY now (empty = live)"), ("gift", "GIFT now (empty = live)")):
             page_memory.mark_override(
                 ui.number(lbl, value=opts[k], step=0.05, format="%.2f",
-                          on_change=lambda e, k=k: (opts.update({k: e.value or None}), page_memory.mark_override(e.sender),
+                          on_change=lambda e, k=k: (opts.update({k: e.value or None}),
                                                     redraw())).classes("w-48"))
 
     def sync_mode():

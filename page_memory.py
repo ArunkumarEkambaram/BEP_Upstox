@@ -50,10 +50,18 @@ def clear_and_reload(*names):
 
 
 def mark_override(box, on=None):
-    """Orange label + 'override' suffix while an override box holds a value (call on change)."""
+    """Orange label + 'override' suffix while an override box holds a value. Call once when the box is made: it
+    updates itself when you leave the box (blur), not on every key, because changing the props re-renders the
+    box and a format like %.2f then rewrote '2' to '2.00' while typing (user, 2 Dec: Spot showed 2.005)."""
     on = box.value not in (None, "") if on is None else on
-    if on:
-        box.props('label-color=orange-6 color=orange-6 suffix="override"')
-    else:
-        box.props(remove="label-color color suffix")
+    state = bool(on)
+    if getattr(box, "_ovr_state", None) != state:
+        box._ovr_state = state
+        if state:
+            box.props('label-color=orange-6 color=orange-6 suffix="override"')
+        else:
+            box.props(remove="label-color color suffix")
+    if not getattr(box, "_ovr_hooked", False):
+        box._ovr_hooked = True
+        box.on("blur", lambda _e, b=box: mark_override(b))
     return box

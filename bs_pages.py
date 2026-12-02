@@ -406,7 +406,7 @@ def common_controls(st: Inputs, redraw, with_spot=True):
         if with_spot:
             page_memory.mark_override(
                 ui.number("Spot (empty = live)", value=st.spot_override, step=1, format="%.2f",
-                          on_change=lambda e: (setattr(st, "spot_override", e.value), page_memory.mark_override(e.sender),
+                          on_change=lambda e: (setattr(st, "spot_override", e.value),
                                                st.sync_manual(), st.draw_hv(), redraw())).classes("w-40"))
         def set_source(e):
             st.sigma_source = e.value
@@ -544,7 +544,7 @@ def strike_page():
         for leg in ("ce", "pe"):
             page_memory.mark_override(
                 ui.number(f"{leg.upper()} LTP (empty = live)", value=view[leg], step=0.05, format="%.2f",
-                          on_change=lambda e, leg=leg: (view.update({leg: e.value}), page_memory.mark_override(e.sender),
+                          on_change=lambda e, leg=leg: (view.update({leg: e.value}),
                                                         redraw())).classes("w-40"))
         ui.number("Target NIFTY", value=view["target"], step=config.STRIKE_INTERVAL, format="%.0f",
                   on_change=lambda e: (view.update(target=e.value), redraw())).classes("w-48") \
