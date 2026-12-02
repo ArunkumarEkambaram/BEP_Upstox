@@ -9,7 +9,8 @@ Orders live in memory:
              read was on the other side of the trigger, the price went through the trigger-limit band between two
              reads (2 s apart), where the exchange would have filled it: filled at the limit price.
   SL-M    -> TRIGGER_PENDING; triggers the same way, then fills at the LTP.
-`on_ltp(instrument_key, ltp)` moves them on; the engine will call it with the 2 s LTP batch (PR 3).
+`on_ltp(instrument_key, ltp)` moves them on with the 2 s LTP batch (PR 3); in Dry run every live-feed trade since the
+last round is passed first (`at_ms`, decision 38), so a dip between two 2 s reads fills a limit as the exchange would.
 `exit_by_tag` sells (or buys back) the net filled quantity of that tag's orders at the last LTP.
 """
 import itertools
@@ -49,7 +50,7 @@ class PaperBroker:
              "order_type": req.order_type, "price": base.round_tick(req.price) if req.price else 0.0,
              "trigger_price": base.round_tick(req.trigger_price) if req.trigger_price else 0.0, "tag": req.tag,
              "status": base.OPEN, "filled_qty": 0, "pending_qty": req.quantity, "avg_price": 0.0,
-             "triggered": False, "seen_before": False, "message": "dry run"}
+             "triggered": False, "seen_before": False, "message": "dry run", "placed_ms": time.time() * 1000}
         ltp = req.ref_price if req.ref_price is not None else self.last_ltp.get(req.instrument_key)
         if req.order_type == base.MARKET:
             if ltp is None:
@@ -137,16 +138,21 @@ class PaperBroker:
         return base.OrderResult(True, ids, "dry run: exit filled")
 
     # ------------------------------------------------------------------ price updates
-    def on_ltp(self, instrument_key, ltp):
-        """Moves this option's open paper orders on with a new LTP. Returns the IDs that filled."""
+    def on_ltp(self, instrument_key, ltp, at_ms=None):
+        """Moves this option's open paper orders on with a new LTP. Returns the IDs that filled.
+        at_ms = the trade time (epoch ms) of a live-feed tick (decision 38): orders placed after it are skipped,
+        and it does not change last_ltp (the 2 s snapshot read that follows does)."""
         if ltp is None:
             return []
         ltp = float(ltp)
-        self.last_ltp[instrument_key] = ltp
+        if at_ms is None:
+            self.last_ltp[instrument_key] = ltp
         filled = []
         for o in self.orders.values():
             if o["instrument_key"] != instrument_key or o["status"] in base.FINAL:
                 continue
+            if at_ms is not None and at_ms < o.get("placed_ms", 0):
+                continue                                    # a trade from before this order was placed
             buy = o["side"] == base.BUY
             if o["status"] == base.TRIGGER_PENDING:
                 hit = ltp >= o["trigger_price"] if buy else ltp <= o["trigger_price"]

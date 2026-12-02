@@ -305,12 +305,18 @@ class PositionManager:
         st["sl_reset"] = True
 
     # ------------------------------------------------------------------ the 2 s step
-    def tick(self, items: list, now_text: str, eod: bool = False) -> list:
+    def tick(self, items: list, now_text: str, eod: bool = False, ticks: dict = None) -> list:
         """items = [(key, st, instrument_key, ltp)]. Returns events: {"key", "kind", ...} with kind
-        fill / exit / failed / alert / log."""
+        fill / exit / failed / alert / log. ticks = {instrument_key: [(ltt ms, ltp)]}: Dry run only, every
+        live-feed trade since the last round, played into the paper broker before the 2 s LTP (decision 38)."""
         events = []
         if self.paper:
+            done = set()
             for _k, _st, ik, ltp in items:
+                if ik and ik not in done:
+                    done.add(ik)
+                    for ltt, p in (ticks or {}).get(ik, ()):
+                        self.broker.on_ltp(ik, p, at_ms=ltt)
                 if ik and ltp is not None:
                     self.broker.on_ltp(ik, ltp)
         book = self._book(items)
