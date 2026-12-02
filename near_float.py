@@ -6,12 +6,14 @@ behind it stays clickable, it can be dragged by its title bar and stays open whi
 macOS-style buttons: red = close, yellow = minimise (title bar only), green = larger text. Open / closed,
 minimised, larger and the position are remembered per browser (app.storage.user). The header icon opens /
 closes it. Content: the 4 rows of BEP Support > Near BEP (CE / PE closest above and below their BEP), with only
-Strike, ▲ / ▼ and LTP - BEP. Data from Engine.near (the same 2 s refresh as the page): no Upstox calls of its own.
+Strike, ▲ / ▼ and LTP - BEP; clicking a row adds a Market Manual Entry card for it (not placed) and opens
+Manual Entry. Data from Engine.near (the same 2 s refresh as the page): no Upstox calls of its own.
 """
 from nicegui import app, ui
 
 import near_bep
 
+MANUAL_PATH = "/order-management/manual-entry"
 KEY = "near_float"                      # app.storage.user: {"open", "min", "big", "x", "y"}
 
 CSS = """<style>
@@ -37,6 +39,7 @@ CSS = """<style>
 .bep-float tr.near td:first-child { box-shadow: inset 3px 0 0 #f59e0b; }
 .bep-float .up { color: var(--bep-pos, #4ade80); } .bep-float .dn { color: var(--bep-neg, #f87171); }
 .bep-float .empty { opacity: .45; }
+.bep-float tr.pick { cursor: pointer; } .bep-float tr.pick:hover td { background: rgba(127,127,127,.18); }
 .bep-float-foot { font-size: 10px; opacity: .55; padding: 2px 9px 5px; }
 @media (max-width: 600px) { .bep-float { width: 200px; font-size: 12px; } .bep-float.big { width: 240px; font-size: 14px; } }
 </style>
@@ -80,22 +83,28 @@ def mini_rows(st: dict) -> list:
         if r.get("diff") is None:
             above = r.get("side") == "above"
             out.append({"opt": f"-- {r['opt']}", "arrow": "▲" if above else "▼", "up": above, "diff": "--",
-                        "near": False, "empty": True})
+                        "near": False, "empty": True, "strike": None, "o": r["opt"]})
             continue
         d = float(r["diff"])
         out.append({"opt": f"{r['strike']}{r['opt']}", "arrow": "▲" if d >= 0 else "▼", "up": d >= 0,
-                    "diff": f"{d:+.2f}", "near": abs(d) <= near_bep.NEAR_PTS, "empty": False})
+                    "diff": f"{d:+.2f}", "near": abs(d) <= near_bep.NEAR_PTS, "empty": False,
+                    "strike": int(r["strike"]), "o": r["opt"]})
     return out
 
 
 def table_html(rows: list) -> str:
     if not rows:
         return '<div class="bep-float-foot" style="padding:8px 9px">Waiting for NIFTY, the LTPs and the BEPs…</div>'
-    body = "".join(
-        f'<tr class="{"near" if r["near"] else ""}{" empty" if r["empty"] else ""}">'
-        f'<td>{r["opt"]}</td><td class="a {"up" if r["up"] else "dn"}">{r["arrow"]}</td>'
-        f'<td class="d {"" if r["empty"] else ("up" if r["up"] else "dn")}">{r["diff"]}</td></tr>' for r in rows)
-    return f"<table>{body}</table>"
+
+    def tr(r):
+        cls = ("near " if r["near"] else "") + ("empty" if r["empty"] else "pick")
+        click = "" if r["empty"] or r.get("strike") is None else (
+            f' title="Add {r["opt"]} to Manual Entry (Market, not placed)"'
+            f' onclick="emitEvent(\'bep_float_pick\', {{strike: {r["strike"]}, opt: \'{r["o"]}\'}})"')
+        return (f'<tr class="{cls.strip()}"{click}>'
+                f'<td>{r["opt"]}</td><td class="a {"up" if r["up"] else "dn"}">{r["arrow"]}</td>'
+                f'<td class="d {"" if r["empty"] else ("up" if r["up"] else "dn")}">{r["diff"]}</td></tr>')
+    return "<table>" + "".join(tr(r) for r in rows) + "</table>"
 
 
 def _state() -> dict:
@@ -165,6 +174,18 @@ def build(engine):
             _save(s)
             panel.style(f"left:{s['x']}px;top:{s['y']}px")
     ui.on("bep_float_pos", on_pos)
+
+    def on_pick(e):                              # a strike clicked: a Market Manual Entry card (user, 2 Dec)
+        a = e.args if isinstance(e.args, dict) else {}
+        names = engine.active()
+        if not names or a.get("strike") is None or a.get("opt") not in ("CE", "PE"):
+            return
+        r, added = engine.pick_manual(names[0], int(a["strike"]), a["opt"])
+        what = f"{r['strike']}{r['opt']}"
+        ui.notify(f"{what} added to Manual Entry (Market, not placed: ⚡ on the card)" if added else
+                  f"{what} is already on Manual Entry (not placed yet)", type="positive" if added else "info")
+        ui.navigate.to(MANUAL_PATH)
+    ui.on("bep_float_pick", on_pick)
 
     seen = {"sig": None}
 
