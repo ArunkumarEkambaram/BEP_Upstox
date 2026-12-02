@@ -98,6 +98,13 @@ BS_STALE_INTRINSIC = 2.0
 BS_STALE_FWD_PTS = 30
 BS_STALE_DATA_SEC = 60
 
+# Header ticker (user, 2 Dec 2026; ticker.py): NIFTY + GIFT NIFTY and up to TICKER_MAX items of your own (index /
+# stock / future, found with the Upstox instrument search), one quote call every TICKER_SECONDS in market hours.
+TICKER_ITEMS = []                    # [{"key": "NSE_INDEX|Nifty Bank", "label": "BANKNIFTY"}, ...] (saved)
+TICKER_MAX = 10
+TICKER_SECONDS = 5
+TICKER_CLOSED_SECONDS = 300          # outside market hours: refreshed this rarely (last values shown)
+
 # Market hours (IST).
 MARKET_OPEN = "09:15"
 MARKET_CLOSE = "15:40"

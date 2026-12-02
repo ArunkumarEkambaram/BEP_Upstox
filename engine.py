@@ -151,6 +151,29 @@ class Engine:
             out[names[0]] = next(iter(ltp_map.values()))
         return out, err
 
+    def ticker_due(self, now=None) -> bool:
+        """Header ticker (ticker.py): every TICKER_SECONDS in market hours, TICKER_CLOSED_SECONDS outside."""
+        if not self.connected or getattr(self, "_ticker_busy", False):
+            return False
+        every = config.TICKER_SECONDS if market_utils.is_market_open() else config.TICKER_CLOSED_SECONDS
+        return time.monotonic() - getattr(self, "_ticker_at", -1e9) >= every
+
+    async def refresh_ticker(self):
+        """One full-quote call for NIFTY + the ticker items (Setup › Ticker); never delays the scan."""
+        self._ticker_busy = True
+        try:
+            keys = [config.INDEXES[n]["index_key"] for n in self.active()] + [t["key"] for t in config.TICKER_ITEMS]
+            quotes, err = await run.io_bound(self.client.fetch_quote, keys)
+            if quotes:
+                self.ticker_quotes = {**getattr(self, "ticker_quotes", {}), **quotes}
+                self.ticker_at = _now()
+            if err and err != getattr(self, "_ticker_err", None):
+                self.log(f"Ticker: quote unavailable ({err}).")
+            self._ticker_err = err
+        finally:
+            self._ticker_at = time.monotonic()
+            self._ticker_busy = False
+
     async def refresh_gift(self):
         """GIFT Nifty for the header (gift_nifty.py): at most one quote call per 30 s; the key is read once a day."""
         logs = []

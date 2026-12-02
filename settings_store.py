@@ -55,6 +55,10 @@ def load() -> str:
         config.BS_TIME = data["bs_time"]
     if data.get("near_strikes") in config.NEAR_BEP_CHOICES:
         config.NEAR_BEP_STRIKES = data["near_strikes"]
+    ti = data.get("ticker")
+    if isinstance(ti, list):
+        config.TICKER_ITEMS = [{"key": str(t["key"]), "label": str(t.get("label") or t["key"])}
+                               for t in ti if isinstance(t, dict) and t.get("key")][:config.TICKER_MAX]
     gg = data.get("gift_gap")
     if isinstance(gg, dict) and isinstance(gg.get("gap"), (int, float)):
         config.GIFT_LAST_GAP = gg
@@ -76,6 +80,7 @@ def save() -> str:
         "bs_time": config.BS_TIME,
         "gift_gap": config.GIFT_LAST_GAP,
         "near_strikes": config.NEAR_BEP_STRIKES,
+        "ticker": config.TICKER_ITEMS,
     }
     try:
         tmp = PATH + ".tmp"

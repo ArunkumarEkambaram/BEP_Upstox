@@ -16,7 +16,7 @@ from datetime import datetime, timedelta
 
 from fastapi import Request
 from fastapi.responses import RedirectResponse
-from nicegui import app, ui
+from nicegui import app, background_tasks, run, ui
 from starlette.middleware.base import BaseHTTPMiddleware
 
 import auth
@@ -27,6 +27,7 @@ import bs_pages
 import gift_pages
 import near_bep
 import near_float
+import ticker
 import page_memory
 import config
 import exit_rules
@@ -321,10 +322,62 @@ def clock_tip(now=None) -> str:
 
 
 # ====================================================================== shell: header + navigation
+def ticker_entries():
+    """The header ticker's entries now (ticker.py): NIFTY, GIFT NIFTY + gap, then Setup › Ticker items."""
+    names = engine.active()
+    n = names[0] if names else None
+    q = getattr(engine, "ticker_quotes", {})
+    nq = q.get(config.INDEXES[n]["index_key"]) if n else None          # 5 s quote, else the scan's LTP
+    n_ltp = (nq or {}).get("ltp", engine.ltp.get(n) if n else None)
+    n_chg = (nq or {}).get("net_change") if nq else (engine.index_change(n) or (None,))[0] if n else None
+    g = engine.gift
+    gch = g.change()
+    return ticker.entries(n_ltp, n_chg, g.ltp, gch[0] if gch else None, g.gap(n_ltp) if n_ltp else None,
+                          config.TICKER_ITEMS, q)
+
+
+def ticker_bar():
+    """The ticker row under the header (user, 2 Dec, like Dext T3): scrolling; ‖ pause, ⚙ Setup › Ticker,
+    ✕ hide in this browser (Setup › Ticker shows it again)."""
+    row = ui.element("div").classes("bep-ticker")
+    with row:
+        ui.html('<div class="bep-tick-view"><div id="bep-tick-track" class="bep-tick-track"></div></div>',
+                sanitize=False).classes("min-w-0").style("flex:1;min-width:0")
+        st = {"paused": False, "html": None}
+
+        def pause():
+            st["paused"] = not st["paused"]
+            ui.run_javascript(f"window.bepTickerPause({'true' if st['paused'] else 'false'})")
+            pbtn.props("icon=" + ("play_arrow" if st["paused"] else "pause"))
+        pbtn = ui.button(icon="pause", on_click=pause, color=None).props("flat round dense size=sm") \
+            .tooltip("Pause / play the scrolling")
+        ui.button(icon="settings", on_click=lambda: ui.navigate.to("/setup#ticker"), color=None) \
+            .props("flat round dense size=sm").tooltip("Add / remove ticker items (Setup › Ticker)")
+
+        def hide():
+            app.storage.user["ticker_hidden"] = True
+            row.set_visibility(False)
+            ui.notify("Ticker hidden in this browser: Setup › Ticker shows it again.")
+        ui.button(icon="close", on_click=hide, color=None).props("flat round dense size=sm") \
+            .tooltip("Hide the ticker in this browser")
+
+    def push():
+        if not row.visible:
+            return
+        h = ticker.html_of(ticker_entries())
+        if h != st["html"]:
+            st["html"] = h
+            ui.run_javascript(f"window.bepTicker({json.dumps(h)})")
+    row.set_visibility(not app.storage.user.get("ticker_hidden"))
+    ui.timer(2.0, push)
+    ui.timer(0.3, push, once=True)
+    return row
+
+
 @ui.page("/")
 @ui.page("/{_:path}")
 def root():
-    ui.add_head_html(CSS + themes.css() + CLOCK_JS + near_float.CSS)
+    ui.add_head_html(CSS + themes.css() + CLOCK_JS + near_float.CSS + ticker.CSS)
     ui.colors(primary="#3b82f6")                         # the themes set --q-primary on <body> (themes.py)
     apply_theme(theme_name())
     ui.run_javascript('if (Notification.permission === "default") { Notification.requestPermission(); }')
@@ -344,24 +397,20 @@ def root():
                 exp.set_value(True)
             exp.props("header-class=" + ("nav-group-active" if inside else '""'))
 
-    with ui.header().classes("items-center no-wrap gap-3 px-4 py-2 bep-header"):
+    with ui.header().classes("no-wrap p-0 bep-header"), ui.column().classes("w-full gap-0"):
+      with ui.row().classes("w-full items-center no-wrap gap-3 px-4 py-1"):
         ui.button(icon="menu", on_click=lambda: drawer.toggle(), color=None).props("flat round dense")
-        ui.label(config.APP_NAME).classes("text-lg font-bold tracking-wide")
+        ui.label(config.APP_NAME).classes("text-lg font-bold tracking-wide whitespace-nowrap")
         with ui.row().classes("items-center no-wrap bep-hchip rounded px-2 py-1") as clock_chip:
             ui.html('<span id="bep-clock" class="text-sm tabular-nums">--:--:--</span>', sanitize=False)
             clock_tt = ui.tooltip("")
-        with ui.row().classes("items-center gap-2 no-wrap bep-hchip rounded px-2 py-1"):
-            ltp_lbl = ui.label("").classes("text-sm")
-            chg_lbl = ui.label("").classes("text-sm font-medium")
-        with ui.row().classes("items-center gap-2 no-wrap bep-hchip rounded px-2 py-1") as gift_chip:
-            gift_lbl = ui.label("").classes("text-sm")
-            gift_chg = ui.label("").classes("text-sm font-medium")
-            gift_gap = ui.label("").classes("text-xs opacity-80")
-            gift_tip = ui.tooltip("")
-        status_lbl = ui.label("").classes("text-sm opacity-80 min-w-0 ellipsis")   # shrinks first (one line)
+        # market open / closed (user, 2 Dec: a tick or a cross; the hours and the app status in the tooltip)
+        with ui.badge("").props("rounded").classes("text-sm px-2 py-1") as market_badge:
+            market_tip = ui.tooltip("")
         ui.space()
-        conn_badge = ui.badge("").props("rounded")
-        with ui.badge("").props("rounded") as feed_badge:
+        with ui.icon("circle").classes("text-sm") as conn_dot:      # Upstox: green / red light, name in the tooltip
+            conn_tip = ui.tooltip("")
+        with ui.icon("bolt").classes("text-lg") as feed_dot:        # live feed
             feed_tip = ui.tooltip("")
         mode_badge = ui.badge("").props("rounded")
         app_sl_badge = ui.badge("").props("rounded color=red-9").classes("text-sm px-2 py-1")
@@ -373,9 +422,8 @@ def root():
         loss_badge = ui.badge("").props("rounded color=red-9").classes("text-sm px-2 py-1")
         loss_badge.tooltip("Max loss per day (Dry run orders, closed + open P&L): new orders ask first; a PENDING "
                            "card that fires is not placed")
-        alerts_badge = ui.badge("ALERTS PAUSED").props("rounded color=red")
-        alert_btn = ui.button("", on_click=engine.toggle_alerts).props("dense no-caps")
-        algo_btn = ui.button("", on_click=engine.toggle_algo_pause).props("dense no-caps")
+        with ui.button(on_click=engine.toggle_alerts, color=None).props("flat round dense") as alert_btn:
+            alert_tip = ui.tooltip("")
         if auth.enabled():
             ui.button(icon="logout", on_click=logout, color=None).props("flat round dense").tooltip("Log out")
         ui.button(icon="my_location", on_click=lambda: float_toggle(), color=None) \
@@ -383,6 +431,7 @@ def root():
         ui.button(icon="contrast", on_click=lambda: apply_theme(
             themes.toggled(theme_name(), app.storage.user.get("light_theme"))), color=None).props("flat round dense") \
             .tooltip("Light / dark (the light theme is chosen on Setup › Appearance)")
+      ticker_bar()                                                 # the scrolling ticker (ticker.py)
 
     clock_state = {"synced": 0.0}
     ui.run_javascript(clock_sync_js())
@@ -396,34 +445,17 @@ def root():
         clock_chip.classes(remove="bep-hchip bep-hchip-open", add="bep-hchip-open" if is_open else "bep-hchip")
         clock_tt.set_text(clock_tip(now_ist))
         names = engine.active()
-        parts = [f"{n} {engine.ltp[n]:,.2f}" if engine.ltp[n] is not None else f"{n} --" for n in names]
-        ltp_lbl.set_text(" · ".join(parts) or "--")
-        ch = engine.index_change(names[0]) if names else None       # NIFTY change vs the previous close
-        chg_lbl.set_text(f"{ch[0]:+,.2f} ({ch[1]:+.2f}%)" if ch else "")
-        chg_lbl.classes(remove="text-green-5 text-red-5")
-        if ch:
-            chg_lbl.classes(add="text-green-5" if ch[0] >= 0 else "text-red-5")
-        g = engine.gift                                              # GIFT Nifty (gift_nifty.py, every 30 s)
-        gift_lbl.set_text(f"GIFT NIFTY {g.ltp:,.2f}" if g.ltp is not None else "GIFT NIFTY --")
-        gch = g.change()
-        gift_chg.set_text(f"{gch[0]:+,.2f} ({gch[1]:+.2f}%)" if gch else "")
-        gift_chg.classes(remove="text-green-5 text-red-5")
-        if gch:
-            gift_chg.classes(add="text-green-5" if gch[0] >= 0 else "text-red-5")
-        gap = g.gap(engine.ltp.get(names[0])) if names else None
-        gift_gap.set_text(f"{gap:+,.2f} vs NIFTY" if gap is not None else "")
-        gift_chip.classes(remove="opacity-50")
-        if g.stale():
-            gift_chip.classes(add="opacity-50")
-        gift_tip.set_text(g.tooltip())
-        status_lbl.set_text(engine.status)
-        conn_badge.set_text("UPSTOX ✓ " + engine.user_name if engine.connected else "UPSTOX ✗")
-        conn_badge.props("color=" + ("green-8" if engine.connected else "grey-7"))
+        market_badge.set_text("✓ Open" if is_open else "✗ Closed")
+        market_badge.props("color=" + ("green-8" if is_open else "red-8"))
+        market_tip.set_text(f"Market {'open' if is_open else 'closed'} (Mon–Fri {config.MARKET_OPEN}–"
+                            f"{config.MARKET_CLOSE} IST) · {engine.status}")
+        conn_dot.classes(remove="text-green-5 text-red-5", add="text-green-5" if engine.connected else "text-red-5")
+        conn_tip.set_text(f"Upstox connected · {engine.user_name}" if engine.connected else
+                          "Upstox not connected: enter today's token on Setup")
         f = engine.feed                                              # Upstox WebSocket feed (market_feed.py)
-        feed_badge.set_visibility(engine.connected and config.FEED_ENABLED)
-        feed_badge.set_text("FEED ✓" if f.live() else "FEED ✗")
-        feed_badge.props("color=" + ("teal-7" if f.live() else "grey-7"))
-        feed_tip.set_text(("Live feed: option LTPs pushed by Upstox; candle SL / Target decided about "
+        feed_dot.set_visibility(engine.connected and config.FEED_ENABLED)
+        feed_dot.classes(remove="text-teal-5 text-grey-6", add="text-teal-5" if f.live() else "text-grey-6")
+        feed_tip.set_text(("FEED ✓ " if f.live() else "FEED ✗ ") + ("Live feed: option LTPs pushed by Upstox; candle SL / Target decided about "
                            f"{config.FEED_CLOSE_GRACE_SEC:g} s after the close. " if f.live() else
                            "Live feed off: option LTPs from the 2 s Upstox call; candle SL / Target wait for "
                            f"Upstox's candle (~15 s). Runs on trading days {config.FEED_FROM}-{config.FEED_TO}. ")
@@ -445,12 +477,9 @@ def root():
         ml = engine.max_loss_state(names[0] if names else None)
         loss_badge.set_text(f"MAX LOSS ₹{ml['loss']:,.0f} / {ml['limit']:,.0f}")
         loss_badge.set_visibility(ml["hit"])
-        alerts_badge.set_visibility(config.ALERTS_PAUSED)
-        alert_btn.set_text("Resume alerts" if config.ALERTS_PAUSED else "Pause alerts")
-        alert_btn.props("icon=" + ("notifications_active color=green" if config.ALERTS_PAUSED
-                                   else "notifications_off color=primary"))
-        algo_btn.set_text("Resume algo" if config.AUTO_ORDER_PAUSED else "Pause algo")
-        algo_btn.props("icon=" + ("play_arrow color=green" if config.AUTO_ORDER_PAUSED else "pause color=orange-8"))
+        alert_btn.props("icon=" + ("notifications_off color=red" if config.ALERTS_PAUSED else "notifications"))
+        alert_tip.set_text("Alerts PAUSED: click to resume" if config.ALERTS_PAUSED else
+                           "Pause alerts (toasts / notifications)")
 
     ui.timer(1.0, refresh_header)
 
@@ -3097,7 +3126,88 @@ def setup_page():
                 .classes("text-sm")
             ui.number("Max orders/day", value=config.AUTO_ORDER_DAILY_LIMIT, min=1, precision=0, step=1,
                       on_change=lambda ev: engine.set_daily_limit(int(ev.value or 1))).classes("w-full")
-            ui.label("Pause alerts / Pause algo are in the header.").classes("text-xs opacity-70")
+            def algo_text():
+                return "Resume algo" if config.AUTO_ORDER_PAUSED else "Pause algo"
+
+            def toggle_algo():
+                engine.toggle_algo_pause()
+                algo_btn.set_text(algo_text())
+                algo_btn.props("icon=" + ("play_arrow" if config.AUTO_ORDER_PAUSED else "pause")
+                               + (" color=green" if config.AUTO_ORDER_PAUSED else " color=orange-8"))
+            algo_btn = ui.button(algo_text(), on_click=toggle_algo).props(
+                "icon=" + ("play_arrow color=green" if config.AUTO_ORDER_PAUSED else "pause color=orange-8")) \
+                .classes("w-full").tooltip("Pause algo: no new entry orders (exits, SL and square-off still work); "
+                                           "the header shows ALGO PAUSED")
+            ui.label("Pause alerts is the bell in the header.").classes("text-xs opacity-70")
+        # ---- Ticker (user, 2 Dec: ticker.py; up to 10 own items, saved)
+        with setup_section("Ticker", "view_week", "flex-1 min-w-[300px]").props("id=ticker"):
+            ui.label(f"Scrolling bar under the header: NIFTY, GIFT NIFTY and up to {config.TICKER_MAX} items of "
+                     f"your own (index / stock / future). One Upstox quote call for all every "
+                     f"{config.TICKER_SECONDS} s in market hours.").classes("text-xs opacity-70")
+            ui.switch("Show the ticker in this browser", value=not app.storage.user.get("ticker_hidden"),
+                      on_change=lambda e: (app.storage.user.update(ticker_hidden=not e.value),
+                                           ui.navigate.reload()))
+            items_box = ui.column().classes("w-full gap-1")
+
+            def draw_items():
+                items_box.clear()
+                with items_box:
+                    if not config.TICKER_ITEMS:
+                        ui.label("No items of your own yet.").classes("text-xs opacity-60")
+                    for t in config.TICKER_ITEMS:
+                        with ui.row().classes("w-full items-center no-wrap gap-2"):
+                            ui.label(t["label"]).classes("text-sm font-medium")
+                            ui.label(t["key"]).classes("text-xs opacity-50 ellipsis")
+                            ui.space()
+                            ui.button(icon="close", on_click=lambda k=t["key"]: remove(k), color=None) \
+                                .props("flat round dense size=sm").tooltip("Remove from the ticker")
+
+            def remove(key):
+                config.TICKER_ITEMS = ticker.remove_item(config.TICKER_ITEMS, key)
+                settings_store.save()
+                draw_items()
+            with ui.row().classes("w-full items-end no-wrap gap-2"):
+                q = ui.input("Search (e.g. BANKNIFTY, RELIANCE, NIFTY FUT)").classes("flex-1")
+                found = ui.select({}, label="Pick").classes("flex-1")
+            hits = {}
+
+            async def search():
+                if not engine.connected:
+                    ui.notify("Connect Upstox first (token above).", type="warning")
+                    return
+                text = (q.value or "").strip()
+                if not text:
+                    return
+                res, err = await run.io_bound(engine.client.search_instruments, text)
+                if err or not res:
+                    ui.notify(f"Nothing found for {text}" + (f" ({err})" if err else ""), type="warning")
+                    return
+                hits.clear()
+                hits.update({r["key"]: r for r in res})
+                found.set_options({r["key"]: f"{r['symbol']} · {r['segment']}" + (f" · {r['expiry']}" if r["expiry"]
+                                                                                   else "") for r in res})
+                found.set_value(res[0]["key"])
+            q.on("keydown.enter", search)
+
+            def add():
+                r = hits.get(found.value)
+                if not r:
+                    ui.notify("Search and pick an instrument first.", type="warning")
+                    return
+                label = r["symbol"] if r["type"] != "INDEX" else (r["symbol"] or r["name"])
+                items, err = ticker.add_item(config.TICKER_ITEMS, r["key"], label)
+                if err:
+                    ui.notify(err, type="warning")
+                    return
+                config.TICKER_ITEMS = items
+                settings_store.save()
+                engine._ticker_at = -1e9                     # fetch its price on the next second
+                draw_items()
+                ui.notify(f"{label} added to the ticker.", type="positive")
+            with ui.row().classes("gap-2"):
+                ui.button("Search", icon="search", on_click=search).props("dense no-caps")
+                ui.button("Add", icon="add", on_click=add).props("dense no-caps color=green-7")
+            draw_items()
         # ---- Appearance (user, 2 Dec: themes.py; per browser, display only)
         with setup_section("Appearance", "palette", "flex-1 min-w-[250px]"):
             desc = ui.label(themes.THEMES[theme_name()]["desc"]).classes("text-xs opacity-70")
@@ -3483,6 +3593,15 @@ app.on_startup(engine.auto_connect)
 engine.scan_timer = app.timer(config.SCAN_INTERVAL_SECONDS, engine.scan)
 app.timer(config.OPTION_LTP_SECONDS, engine.option_tick)
 app.timer(config.FEED_CHECK_SECONDS, engine.feed_tick)          # live feed: connect + early rounds (market_feed.py)
+
+
+def _ticker_tick():                                             # header ticker quotes (ticker.py), own task
+    if engine.ticker_due():
+        engine._ticker_busy = True
+        background_tasks.create(engine.refresh_ticker())
+
+
+app.timer(1.0, _ticker_tick)
 
 ui.run(title=config.APP_NAME, host=config.APP_HOST, port=config.APP_PORT, reload=False, dark=True,
        storage_secret=auth.storage_secret(),
