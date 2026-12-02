@@ -53,6 +53,7 @@ DEFAULT_SL_GAP = 5.0      # SL limit = trigger - this (config.AUTO_ORDER_SL_LIMI
 def new_state(mode: str, tag: str, ik: str, units: int, plan: dict, ref_price, kind: str = "",
               etype: str = bk.MARKET, eprice: float = 0.0, etrig: float = 0.0) -> dict:
     """plan = {"sl": {"type": "LTP"|"POINT", "value"} | None, "max_sl": points | None,
+               "c_lvl" / "c_gap": the CANDLE SL level and the gap under it for the exchange SL (2 Dec),
                "tgt": {"type": "LTP"|"POINT", "value"} | None, "trail": {"trigger", "gap", "step"} | None}
     etype = the entry order: MARKET, LIMIT (eprice) or SL = stop-limit BUY (etrig -> limit eprice), PR 4."""
     return {"mode": mode, "tag": tag, "ik": ik, "units": int(units), "plan": plan, "ref": ref_price, "kind": kind,
@@ -112,6 +113,10 @@ def sl_trigger(plan: dict, fill):
     if sl and sl.get("value") is not None:
         v = float(sl["value"])
         trg = v if sl.get("type") == "LTP" else fill - v
+    elif plan.get("max_sl") and plan.get("c_lvl") is not None:
+        # CANDLE SL in charge (user, 2 Dec: the latest setting wins): the exchange SL only protects BELOW the
+        # candle level (candle level - c_gap), never above it, so the candle close rule exits first
+        trg = float(plan["c_lvl"]) - float(plan.get("c_gap") or 0)
     elif plan.get("max_sl"):
         trg = fill - float(plan["max_sl"])
     elif plan.get("floor"):                               # trailing SL in charge: the SL it took over (user, 1 Dec)
