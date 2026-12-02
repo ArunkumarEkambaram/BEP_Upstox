@@ -985,6 +985,20 @@ class Engine:
             self.log(f"{name} {strike}{opt} quote error: {ex}")
         return self.option_ltp.get((name, int(strike), opt))
 
+    def pick_manual(self, name, strike, opt):
+        """Near BEP mini panel click (user, 2 Dec): a Market Manual Entry card for this option with the Setup
+        lots, unless an unplaced Manual card for it is already there. Returns (row, added)."""
+        cw = self.watches[name]
+        for r in cw.rows:
+            if (r.get("source") == "manual" and r.get("strike") == int(strike) and r.get("opt") == opt
+                    and r.get("status") == "triggered" and not r.get("order_status") and not r.get("order_id")
+                    and not r.get("expired")):
+                return r, False
+        lots = int(config.AUTO_ORDER[name].get("qty", 1) or 1)
+        r = self.add_manual(name, int(strike), opt, lots)
+        self.log(f"{name} {strike}{opt}: added from the Near BEP mini panel (Market, not placed; ⚡ on the card).")
+        return r, True
+
     def add_manual(self, name, strike, opt, lots, entry_price=None, mode=None, trigger=None):
         r = self.watches[name].add_manual(strike, opt, lots, entry_price, _now(), mode, trigger)
         self.log(f"{name} Manual Entry added: {strike}{opt}, {lots} lot(s), "

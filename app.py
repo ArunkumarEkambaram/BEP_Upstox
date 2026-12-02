@@ -2736,7 +2736,7 @@ def manual_page():
                 strike = ui.number("Strike", value=None, step=step, precision=0).classes("w-32")   # no pre-fill (user, 1 Dec)
                 with ui.column().classes("gap-0"):
                     ui.label("Option").classes("text-xs opacity-70")
-                    opt = ui.radio(["CE", "PE"], value="CE").props("inline dense")
+                    opt = ui.toggle(["CE", "PE"], value="CE").props("dense no-caps")   # like Order (user, 2 Dec)
                 lots = ui.number("Lots", value=config.AUTO_ORDER[name]["qty"], min=1, step=1, precision=0).classes("w-24")
                 with ui.column().classes("gap-0"):
                     ui.label("Order").classes("text-xs opacity-70")
