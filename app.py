@@ -26,6 +26,7 @@ from brokers import base as bk
 import bs_pages
 import gift_pages
 import near_bep
+import near_float
 import page_memory
 import config
 import exit_rules
@@ -323,7 +324,7 @@ def clock_tip(now=None) -> str:
 @ui.page("/")
 @ui.page("/{_:path}")
 def root():
-    ui.add_head_html(CSS + themes.css() + CLOCK_JS)
+    ui.add_head_html(CSS + themes.css() + CLOCK_JS + near_float.CSS)
     ui.colors(primary="#3b82f6")                         # the themes set --q-primary on <body> (themes.py)
     apply_theme(theme_name())
     ui.run_javascript('if (Notification.permission === "default") { Notification.requestPermission(); }')
@@ -377,6 +378,8 @@ def root():
         algo_btn = ui.button("", on_click=engine.toggle_algo_pause).props("dense no-caps")
         if auth.enabled():
             ui.button(icon="logout", on_click=logout, color=None).props("flat round dense").tooltip("Log out")
+        ui.button(icon="my_location", on_click=lambda: float_toggle(), color=None) \
+            .props("flat round dense").tooltip("Near BEP mini panel (open / close): floats above every page")
         ui.button(icon="contrast", on_click=lambda: apply_theme(
             themes.toggled(theme_name(), app.storage.user.get("light_theme"))), color=None).props("flat round dense") \
             .tooltip("Light / dark (the light theme is chosen on Setup › Appearance)")
@@ -545,6 +548,7 @@ def root():
     for old in ("", "/chain"):                                    # the group link / the removed Option chain
         routes[BS_ROOT + old] = page(BS_SUB[0][0], bs_pages.strike_page)
     ui.sub_pages(routes).classes("w-full")
+    FLOAT_TOGGLE[ui.context.client] = near_float.build(engine)   # the floating Near BEP panel (all pages)
 
 
 # ====================================================================== Dashboard
@@ -748,6 +752,14 @@ NEAR_COLUMNS = [
 ]
 
 
+FLOAT_TOGGLE = weakref.WeakKeyDictionary()               # browser tab (client) -> open / close its mini panel
+
+
+def float_toggle():
+    """Header 📍 / Near BEP "Mini panel": opens / closes this tab's floating Near BEP panel (near_float.py)."""
+    FLOAT_TOGGLE.get(ui.context.client, lambda: None)()
+
+
 def near_rows(st):
     """Engine.near[name] -> table rows for BEP Support > Near BEP."""
     out = []
@@ -785,6 +797,9 @@ def near_bep_page():
             engine.log(f"Near BEP: comparing {e.value} strikes (ATM ± {near_bep.each_side()}).")
     with ui.row().classes("w-full items-center justify-between"):
         ui.label("BEP Support — Near BEP").classes("text-2xl font-bold page-title")
+        ui.button("Mini panel", icon="picture_in_picture_alt", on_click=lambda: float_toggle()) \
+            .props("dense flat no-caps").tooltip("Open / close the floating Near BEP panel (stays on every page; "
+                                                 "also the 📍 icon in the header)")
         ui.select({n: f"{n} strikes (ATM ± {(n - 1) // 2})" for n in config.NEAR_BEP_CHOICES},
                   value=config.NEAR_BEP_STRIKES, label="Strikes to compare", on_change=set_strikes) \
             .classes("w-56").tooltip("How many strikes around ATM are compared (saved). The table still shows the "
