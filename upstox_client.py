@@ -46,6 +46,26 @@ class UpstoxClient:
         except Exception as e:
             return None, str(e)
 
+    # ---------------------------------------------------------- instrument search (header ticker)
+    def search_instruments(self, query: str, records: int = 15):
+        """GET /v2/instruments/search (Upstox, beta since Mar 2026): ([{"key", "symbol", "name", "segment",
+        "type", "expiry"}], None) or (None, error). Options are left out (the ticker takes index / stock / future)."""
+        try:
+            resp = requests.get(f"{BASE_V2}/instruments/search", headers=self.headers,
+                                params={"query": query[:50], "records": max(1, min(30, int(records)))}, timeout=10)
+            if resp.status_code != 200:
+                return None, f"HTTP {resp.status_code}: {resp.text[:200]}"
+            out = []
+            for v in resp.json().get("data") or []:
+                if v.get("instrument_type") in ("CE", "PE") or not v.get("instrument_key"):
+                    continue
+                out.append({"key": v["instrument_key"], "symbol": v.get("trading_symbol") or v.get("name") or "",
+                            "name": v.get("name") or "", "segment": v.get("segment") or "",
+                            "type": v.get("instrument_type") or "", "expiry": v.get("expiry") or ""})
+            return out, None
+        except Exception as e:
+            return None, str(e)
+
     # ---------------------------------------------------------- full quote (LTP + net change)
     def fetch_quote(self, instrument_keys: list):
         """Full market quote (GET /v2/market-quote/quotes): {instrument_key: {"ltp", "net_change"}}, None
