@@ -1883,7 +1883,7 @@ class Engine:
         if sl is None and c_sl and c_sl.get("type") == "CANDLE" and sig.get("kind") != "opening":
             max_sl = float(cfg.get("candle_max_sl", 17) or 0) or None       # safety SL for a CANDLE-only SL
             if max_sl:                                   # ... placed under the candle level (user, 2 Dec)
-                c_lvl, c_gap = float(c_sl["value"]), float(cfg.get("candle_sl_gap", 5) or 0)
+                c_lvl, c_gap = float(c_sl["value"]), 0.0      # the SL-M AT the candle level (user, 2 Dec)
         trail = None
         t = self.app_trail({"c_trail": app.get("c_trail", "")})
         if t:
@@ -2578,7 +2578,7 @@ class Engine:
                     if not plan.get("max_sl"):
                         plan["max_sl"] = float(cfg.get("candle_max_sl", 17) or 0) or None
                     if plan.get("max_sl"):                   # the exchange SL goes under the new candle level
-                        plan.update(c_lvl=float(rule["value"]), c_gap=float(cfg.get("candle_sl_gap", 5) or 0))
+                        plan.update(c_lvl=float(rule["value"]), c_gap=0.0)   # AT the level (user, 2 Dec)
             else:
                 r["c_" + kind] = ""
                 plan[kind] = {"type": rule["type"], "value": float(rule["value"])} if rule else None
