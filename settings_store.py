@@ -22,7 +22,7 @@ PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "settings.json")
 TOKEN_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "upstox_token.json")
 SANDBOX_TOKEN_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "sandbox_token.json")
 _BROKER_KEYS = ("market_protection", "algo_name")
-_AUTO_KEYS = ("tgt", "sl", "tgt_type", "sl_type", "qty", "trail", "candle_max_sl", "candle_sl_gap",
+_AUTO_KEYS = ("tgt", "sl", "tgt_type", "sl_type", "qty", "trail", "candle_max_sl",
               "trail_type", "trail_trigger", "trail_point", "trail_gap",
               "tgt_pair", "tgt_star", "tgt_manual",
               "warn_above_bep", "pair_open_max", "max_loss_day", "star_window", "expire_min")

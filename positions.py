@@ -114,9 +114,9 @@ def sl_trigger(plan: dict, fill):
         v = float(sl["value"])
         trg = v if sl.get("type") == "LTP" else fill - v
     elif plan.get("max_sl") and plan.get("c_lvl") is not None:
-        # CANDLE SL in charge (user, 2 Dec: the latest setting wins): the exchange SL only protects BELOW the
-        # candle level (candle level - c_gap), never above it, so the candle close rule exits first
-        trg = float(plan["c_lvl"]) - float(plan.get("c_gap") or 0)
+        # CANDLE SL in charge (user, 2 Dec: "whichever SL I keep is the final"): the exchange SL-M sits exactly
+        # AT the candle level (c_gap is no longer used; older plans with a gap are placed at the level too)
+        trg = float(plan["c_lvl"])
     elif plan.get("max_sl"):
         trg = fill - float(plan["max_sl"])
     elif plan.get("floor"):                               # trailing SL in charge: the SL it took over (user, 1 Dec)

@@ -75,7 +75,7 @@ class RecentSlTest(unittest.TestCase):
         rule = exit_rules.make_rule("sl", "CANDLE", 148, tf=5)               # 4. candle SL: app rule + SL-M
         self.assertTrue(e.set_order_custom(11, "sl", rule))
         tick(self.pm, st, self.clock, 186.0, "14:29:00")
-        self.assertEqual(st["sl_trg"], 148 - 5)                                 # under the candle level (2 Dec)
+        self.assertEqual(st["sl_trg"], 148.0)                                  # AT the candle level (2 Dec)
         self.assertTrue(exit_rules.parse(o["c_sl"]))
 
     def test_new_sl_ends_the_trail(self):
@@ -103,7 +103,7 @@ class RecentSlTest(unittest.TestCase):
 
 class CandleUnderLevelTest(unittest.TestCase):
     """2 Dec (Sandbox): 25750PE filled 259.75 with a 5 min close below 237; the max SL fill - 17 = 242.75 sat ABOVE
-    the candle level and exited at 241.35. Now the exchange SL goes under the candle level (237 - 5 = 232)."""
+    the candle level and exited at 241.35. Now the exchange SL-M is AT the candle level (237; user: "the SL I keep is the final")."""
 
     def test_plan_and_trigger(self):
         e = engine_mod.Engine.__new__(engine_mod.Engine)
@@ -111,8 +111,9 @@ class CandleUnderLevelTest(unittest.TestCase):
         rule = json.dumps(exit_rules.make_rule("sl", "CANDLE", 237, tf=5))
         sig = {"index": "NIFTY", "kind": "manual", "params": {"is_sl": False}, "app_rules": {"c_sl": rule}}
         plan = e._order_plan(sig)
-        self.assertEqual((plan["c_lvl"], plan["c_gap"]), (237.0, 5.0))
-        self.assertEqual(P.sl_trigger(plan, 259.75), 232.0)
+        self.assertEqual((plan["c_lvl"], plan["c_gap"]), (237.0, 0.0))
+        self.assertEqual(P.sl_trigger(plan, 259.75), 237.0)
+        self.assertEqual(P.sl_trigger({**plan, "c_gap": 5.0}, 259.75), 237.0)          # an older plan with a gap
         self.assertEqual(P.sl_trigger({**plan, "c_lvl": None}, 259.75), round(259.75 - 17, 2))   # no level: old rule
 
     def test_ltp_sl_after_candle_drops_the_level(self):
