@@ -2117,9 +2117,13 @@ def order_card(name, r, place, live, note=None):
         with ui.row().classes("w-full no-wrap items-stretch overflow-x-auto"):
             entry_lbl = None
             editable = not done and not pending and r["status"] not in ("failed", "exited", "expired")
-            with card_box("Entry (filled)" if done else "Entry Price", "edit" if editable else None):
+            entry_sub = None
+            ev0 = positions.entry_view(engine._bk(order)) if done and order is not None else None
+            with card_box("Entry" if ev0 and not ev0["filled"] else "Entry (filled)" if done else "Entry Price",
+                          "edit" if editable else None):
                 if done or r["status"] in ("failed", "exited", "expired"):
-                    entry_lbl = ui.label("--").classes("text-lg font-bold")
+                    entry_lbl = ui.label("--").classes("text-lg font-bold whitespace-nowrap")
+                    entry_sub = ui.label("").classes("text-xs opacity-70")
                 else:
                     entry_price_box(name, r, pending)
             with card_box("Quantity"):
@@ -2216,7 +2220,14 @@ def order_card(name, r, place, live, note=None):
             bst = engine._bk(o) if o else None
             if trade_tracker._f(entry) is None and bst and bst.get("fill") is not None:
                 entry = bst["fill"]
-            entry_lbl.set_text(_num_text(entry) if o else "--")
+            ev = positions.entry_view(bst)
+            if ev and not ev["filled"]:                  # the typed limit price before the fill (user, 3 Dec)
+                entry_lbl.set_text(ev["main"] or "--")
+            else:
+                entry_lbl.set_text(_num_text(entry) if o else "--")
+            if entry_sub is not None:
+                entry_sub.set_text(ev["sub"] if ev else "")
+                entry_sub.classes(replace="text-xs " + ("text-amber-5" if ev and ev["waiting"] else "opacity-70"))
         pnl = trade_tracker._f(o.get("pnl")) if o else None
         pts = trade_tracker._f(o.get("points")) if o else None
         live = engine.open_pnl(o) if pnl is None else None   # open position: (LTP - Entry) x qty, every 2 s
