@@ -75,7 +75,7 @@ class RecentSlTest(unittest.TestCase):
         rule = exit_rules.make_rule("sl", "CANDLE", 148, tf=5)               # 4. candle SL: app rule + SL-M
         self.assertTrue(e.set_order_custom(11, "sl", rule))
         tick(self.pm, st, self.clock, 186.0, "14:29:00")
-        self.assertEqual(st["sl_trg"], 148.0)                                  # AT the candle level (2 Dec)
+        self.assertEqual(st["sl_trg"], 131.0)                                  # safety SL-M 148 - 17 (3 Dec)
         self.assertTrue(exit_rules.parse(o["c_sl"]))
 
     def test_new_sl_ends_the_trail(self):
@@ -101,20 +101,94 @@ class RecentSlTest(unittest.TestCase):
         self.assertTrue(st["plan"]["max_sl"])
 
 
-class CandleUnderLevelTest(unittest.TestCase):
-    """2 Dec (Sandbox): 25750PE filled 259.75 with a 5 min close below 237; the max SL fill - 17 = 242.75 sat ABOVE
-    the candle level and exited at 241.35. Now the exchange SL-M is AT the candle level (237; user: "the SL I keep is the final")."""
+class CandleSafetyTest(unittest.TestCase):
+    """3 Dec (Sandbox): 25900PE filled 225, SL changed to a 5 min close below 219; the SL-M AT 219 (2 Dec rule)
+    exited at 218.20 inside the candle and read "Trailing SL" with the trail OFF. Now the candle close is the exit
+    and the exchange holds a safety SL-M at level - candle_max_sl (Setup switch)."""
+
+    def setUp(self):
+        self.cfg = dict(config.AUTO_ORDER["NIFTY"])
+
+    def tearDown(self):
+        config.AUTO_ORDER["NIFTY"].clear()
+        config.AUTO_ORDER["NIFTY"].update(self.cfg)
 
     def test_plan_and_trigger(self):
         e = engine_mod.Engine.__new__(engine_mod.Engine)
         e.app_trail = lambda r: None
+        config.AUTO_ORDER["NIFTY"].update(candle_safety=True, candle_max_sl=17)
         rule = json.dumps(exit_rules.make_rule("sl", "CANDLE", 237, tf=5))
         sig = {"index": "NIFTY", "kind": "manual", "params": {"is_sl": False}, "app_rules": {"c_sl": rule}}
         plan = e._order_plan(sig)
-        self.assertEqual((plan["c_lvl"], plan["c_gap"]), (237.0, 0.0))
-        self.assertEqual(P.sl_trigger(plan, 259.75), 237.0)
-        self.assertEqual(P.sl_trigger({**plan, "c_gap": 5.0}, 259.75), 237.0)          # an older plan with a gap
+        self.assertEqual((plan["c_lvl"], plan["max_sl"]), (237.0, 17.0))
+        self.assertEqual(P.sl_trigger(plan, 259.75), 220.0)
         self.assertEqual(P.sl_trigger({**plan, "c_lvl": None}, 259.75), round(259.75 - 17, 2))   # no level: old rule
+        config.AUTO_ORDER["NIFTY"]["candle_safety"] = False                     # switch OFF: no exchange SL
+        plan = e._order_plan(sig)
+        self.assertEqual(plan["c_lvl"], 237.0)
+        self.assertIsNone(P.sl_trigger(plan, 259.75))
+
+    def test_dip_inside_the_candle_does_not_exit(self):
+        saved, b, pm, st, clock, e, o = setup()
+        try:
+            config.AUTO_ORDER["NIFTY"].update(candle_safety=True, candle_max_sl=17)
+            e.set_order_custom(11, "sl", exit_rules.make_rule("sl", "CANDLE", 160, tf=5))
+            tick(pm, st, clock, 165.0, "14:30:00")
+            self.assertEqual(st["sl_trg"], 143.0)                              # 160 - 17, moved down from 150
+            tick(pm, st, clock, 158.0, "14:31:00")                             # below 160 inside the candle
+            self.assertFalse(st.get("closed"))
+            tick(pm, st, clock, 142.0, "14:32:00")                             # a crash: the safety SL-M fills
+            self.assertTrue(st.get("closed"))
+            self.assertEqual(st["exit_reason"], "Safety SL")
+        finally:
+            config.BROKER_MODE = saved
+
+    def test_switch_off_no_exchange_sl_for_a_new_candle_order(self):
+        saved, b, pm, _, clock, e, _o = setup()
+        try:
+            plan = {"sl": None, "max_sl": None, "c_lvl": 160.0, "c_safe": True, "tgt": None, "trail": None}
+            st = P.new_state("dry", "BEP-2", IK, 65, plan, 165.0)
+            pm.place_entry(st, bk.OrderRequest(IK, bk.BUY, 65, tag="BEP-2", ref_price=165.0), "14:24:21")
+            pm.tick([(2, st, IK, 165.0)], "14:24:25")
+            pm.tick([(2, st, IK, 150.0)], "14:25:25")
+            self.assertEqual(st["sl_id"], "")
+            self.assertFalse(st.get("closed"))                                 # only the app's candle close exits
+        finally:
+            config.BROKER_MODE = saved
+
+    def test_old_plan_at_the_level_moves_down_once(self):
+        saved, b, pm, _, clock, e, _o = setup()
+        try:
+            plan = {"sl": None, "max_sl": 17.0, "c_lvl": 219.0, "c_gap": 0.0, "tgt": None, "trail": None}
+            st = P.new_state("dry", "BEP-3", IK, 65, plan, 225.0)
+            pm.place_entry(st, bk.OrderRequest(IK, bk.BUY, 65, tag="BEP-3", ref_price=225.0), "09:26:10")
+            st["plan"].pop("c_safe", None)
+            pm.tick([(3, st, IK, 225.0)], "09:26:17")
+            self.assertEqual(st["sl_trg"], 202.0)
+            self.assertTrue(st["plan"]["c_safe"])
+        finally:
+            config.BROKER_MODE = saved
+
+    def test_reasons(self):
+        self.assertEqual(P.sl_reason({"sl_by": "trail"}), "Trailing SL")
+        self.assertEqual(P.sl_reason({"sl_by": "rule", "sl_first": 213, "sl_trg": 219,
+                                      "plan": {"sl": {"type": "LTP", "value": 219}}}), "SL")
+        self.assertEqual(P.sl_reason({"sl_by": "rule", "plan": {"c_lvl": 219, "max_sl": 17}}), "Safety SL")
+        # older states (no sl_by): "Trailing SL" only with a trail in the plan
+        self.assertEqual(P.sl_reason({"sl_first": 213, "sl_trg": 219, "plan": {"sl": {"value": 1}}}), "SL")
+        self.assertEqual(P.sl_reason({"sl_first": 213, "sl_trg": 219,
+                                      "plan": {"trail": {"trigger": 1}}}), "Trailing SL")
+
+    def test_trail_moves_read_trailing(self):
+        saved, b, pm, st, clock, e, o = setup()
+        try:
+            e.set_order_trail(11, {"on": True, "trigger": 20, "gap": 19, "point": 1})
+            tick(pm, st, clock, 187.0, "14:27:00")
+            self.assertEqual(st["sl_by"], "trail")
+            tick(pm, st, clock, 160.0, "14:28:00")
+            self.assertEqual(st["exit_reason"], "Trailing SL")
+        finally:
+            config.BROKER_MODE = saved
 
     def test_ltp_sl_after_candle_drops_the_level(self):
         saved, b, pm, st, clock, e, o = setup()
