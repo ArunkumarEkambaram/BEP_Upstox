@@ -211,6 +211,36 @@ def entry_open(st) -> bool:
     return bool(st) and bool(st.get("entry_id")) and not st.get("closed") and st.get("entry_st") not in bk.FINAL
 
 
+def entry_view(st):
+    """The Entry box of a card at every stage (user, 3 Dec: the typed limit price vanished between ⚡ and the
+    fill): {"main": big text or None, "sub": small line, "waiting": bool, "filled": bool}. None without a state."""
+    if not st:
+        return None
+    et = st.get("etype") or bk.MARKET
+    ep, tg = float(st.get("eprice") or 0), float(st.get("etrig") or 0)
+    asked = (f"stop {tg:.2f} \u2192 limit {ep:.2f}" if et == bk.SL and tg else
+             f"limit {ep:.2f}" if et in (bk.LIMIT, bk.SL) and ep else "market")
+    fill, fq, units = st.get("fill"), int(st.get("fill_qty") or 0), int(st.get("units") or 0)
+    if fill is None:
+        if et == bk.SL and tg:
+            main = f"{tg:.2f} \u2192 {ep:.2f}"
+        elif et == bk.LIMIT and ep:
+            main = f"{ep:.2f}"
+        else:
+            main = None
+        kind = {bk.SL: "Stop-limit", bk.LIMIT: "Limit"}.get(et, "Market")
+        if entry_open(st):
+            sub = (f"Stop-limit \u00b7 waiting for LTP \u2265 {tg:.2f}" if et == bk.SL and tg and not st.get("triggered")
+                   else f"{kind} \u00b7 waiting for the fill")
+            return {"main": main, "sub": sub, "waiting": True, "filled": False}
+        return {"main": main, "sub": f"{kind} \u00b7 not filled", "waiting": False, "filled": False}
+    if entry_open(st) and units and fq < units:
+        sub = f"{fq} of {units} filled \u00b7 {asked}"
+    else:
+        sub = asked
+    return {"main": f"{float(fill):.2f}", "sub": sub, "waiting": False, "filled": True}
+
+
 def entry_text(st) -> str:
     """Chip text of an unfilled / partly filled Limit or Stop-limit entry ('' for a market entry)."""
     et = st.get("etype", bk.MARKET)

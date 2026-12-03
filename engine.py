@@ -326,6 +326,11 @@ class Engine:
             fill = trade_tracker._f((st or {}).get("fill"))
             live = self.open_pnl(o, booked=False)
             row["open_points"], row["open_pnl"] = live if live else (None, None)
+            ev = positions.entry_view(st)
+            if ev and not ev["filled"] and ev["main"] is not None and trade_tracker._f(row.get("entry")) is None:
+                # the typed limit price while the entry waits (user, 3 Dec)
+                word = "stop" if st.get("etype") == bk.SL else "limit"
+                row["entry"] = f"{word} {ev['main']}" + (" (waiting)" if ev["waiting"] else " (not filled)")
             part_rows = []
             if parts and fill is not None:
                 lot = int(config.INDEXES.get(o.get("index"), {}).get("lot_size", 1) or 1)
