@@ -149,6 +149,9 @@ def _default_auto_order() -> dict:
         # price) is more than this many points above the strike's BEP (PR #43; 0 = off)
         "warn_above_bep": 10,
         "pair_open_max": 10,          # 09:15 Pair Auto order: LTP at most this many points above the price (0 = no limit)
+        # CANDLE SL (user, 3 Dec): the candle close is the real exit (the app); the exchange only holds a far
+        # safety SL-M at candle level - candle_max_sl (switch OFF = no exchange SL for a CANDLE SL)
+        "candle_safety": True,
         "expire_min": 15,             # Pair & ⭐: a TRIGGERED card not placed / an armed or unfilled entry -> EXPIRED
         "star_window": 4,             # ⭐ cards: a first support gets an Order Management card within ATM +- this many strikes
         # Max loss per day (₹, 0 = off; DRY RUN orders only for now): once today's closed + open P&L of the

@@ -1424,12 +1424,22 @@ def card_box(title, icon=None):
 def exchange_sl_text(st):
     """The broker position's exchange SL for the card's Stoploss box (user, 1 Dec: a trailed SL was only shown in
     the Trailing box): ("Exchange SL-M 167.55 · trailed from 151.55", colour class) or None."""
-    if not st or st.get("sl_trg") is None:
+    if not st:
+        return None
+    plan = st.get("plan") or {}
+    candle = plan.get("c_lvl") is not None and not plan.get("sl")
+    if st.get("sl_trg") is None:
+        if candle and not plan.get("max_sl") and st.get("fill") is not None and not st.get("closed"):
+            return ("No exchange SL (safety SL-M OFF on Setup): only the candle close exits", "text-amber-5")
         return None
     trg, first = float(st["sl_trg"]), st.get("sl_first")
-    trailed = first is not None and trg > float(first) + 1e-9
+    trailed = positions.sl_reason({**st, "closed": ""}) == "Trailing SL" and first is not None \
+        and trg > float(first) + 1e-9
+    safety = candle and not trailed
     head = f"{st.get('sl_kind') or 'SL-M'} " + ("was " if st.get("closed") else "") + f"{trg:.2f}"
-    return ("Exchange " + head + (f" \u00b7 trailed from {float(first):.2f}" if trailed else "")
+    return ("Exchange " + ("safety " if safety else "") + head
+            + (f" \u00b7 trailed from {float(first):.2f}" if trailed else "")
+            + (" (crash / app-down cover)" if safety and not st.get("closed") else "")
             + ("" if st.get("closed") or st.get("sl_id") else " \u00b7 not placed"),
             "text-green-5" if trailed else "text-blue-4")
 
@@ -2962,7 +2972,7 @@ def orders_page():
             ui.label(f"{r['index']} {r['strike']}{r['opt']} \u2014 SL / Target").classes("text-lg font-bold")
             lim = bool(engine._bk(r))
             ui.label("A change REPLACES this order's SL / Target. LTP / POINT SL: the exchange SL order is moved; "
-                     "CANDLE: watched by the app on candle closes (the max SL stays at the exchange); Target: watched "
+                     "CANDLE: watched by the app on candle closes (a far safety SL-M stays at the exchange); Target: watched "
                      "by the app, at the target the SL order becomes MARKET.").classes("text-xs opacity-70")
 
             def setter(kind):
@@ -3461,14 +3471,17 @@ def order_defaults_card(name):
                     w.bind_enabled_from(ad_trail, "value")
                 ui.label("Trailing: once the high reaches entry + Trigger, the exchange SL moves to high - Gap (in "
                          "steps of Point), never down.").classes("text-xs opacity-70")
-                ad_candle_max = ui.number("Max SL for cards with a CANDLE SL: points below the fill (exchange, 0 = none)",
-                                          value=ad_cfg.get("candle_max_sl", 17), min=0, step=1).classes("w-full") \
-                    .tooltip("A card whose SL is CANDLE only (exit on a candle close) also gets an SL-M order at the "
-                             "exchange this many points below the fill: it covers a fast fall inside a candle and the "
-                             "app being down.")
-                ui.label("CANDLE SL: the exchange SL-M is placed AT your candle level (e.g. 5 min close below 236 "
-                         "→ SL-M 236): the SL you set is the SL. 'Max SL' above only switches the SL-M on / off "
-                         "(0 = none).").classes("text-xs opacity-70")
+                ad_candle_safe = ui.switch("CANDLE SL: exchange safety SL-M", value=ad_cfg.get("candle_safety", True)) \
+                    .tooltip("ON: a card whose SL is a CANDLE close also gets an SL-M at the exchange this many "
+                             "points BELOW the candle level. It only fires on a crash inside the candle or when the "
+                             "app / server / Upstox API is down. OFF: no exchange SL; only the app's candle close exits.")
+                ad_candle_max = ui.number("Safety SL-M: points below the candle level",
+                                          value=ad_cfg.get("candle_max_sl", 17), min=0, step=1).classes("w-full")
+                ad_candle_max.bind_enabled_from(ad_candle_safe, "value")
+                ui.label("CANDLE SL: your candle close is the exit (the app, ~1 s after the close). The exchange "
+                         "SL-M sits below it, e.g. 5 min close below 219 → safety SL-M 202, so a dip inside the "
+                         "candle does not exit you. Applies to new orders and to a CANDLE SL set after placing.") \
+                    .classes("text-xs opacity-70")
 
             # ---- Order Management
             with setup_section("Order Management", "list_alt"):
@@ -3540,7 +3553,7 @@ def order_defaults_card(name):
             return None, "Max loss per day must be a number of 0 or more (0 = off)."
         candle_max = num(ad_candle_max.value)
         if candle_max is None or candle_max < 0:
-            return None, "The max SL for CANDLE-SL cards must be a number of 0 or more (0 = none)."
+            return None, "The safety SL-M points must be a number of 0 or more (0 = none)."
         trail = bool(ad_trail.value)
         t_trig, t_point, t_gap = num(ad_trail_trigger.value), num(ad_trail_point.value), num(ad_trail_gap.value)
         if trail:
@@ -3550,6 +3563,7 @@ def order_defaults_card(name):
                 return None, "Gap must not be larger than Trigger (Gap = Trigger moves the SL to cost at the trigger)."
         return {"tgt": tgt, "sl": sl, "qty": int(qty), "tgt_type": ad_tgt_type.value, "sl_type": ad_sl_type.value,
                 "trail": trail, **defaults, "candle_max_sl": candle_max,
+                "candle_safety": bool(ad_candle_safe.value),
                 "warn_above_bep": warn_bep,
                 "pair_open_max": pair_open,
                 "star_window": int(star_win),

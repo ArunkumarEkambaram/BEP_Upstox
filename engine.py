@@ -1915,12 +1915,13 @@ class Engine:
                                                    "value": float(p.get("sl", cfg.get("sl")))}
         tgt = None if p.get("is_tgt") is False else {"type": p.get("tgt_type", cfg.get("tgt_type", "POINT")),
                                                      "value": float(p.get("tgt", cfg.get("tgt")))}
-        max_sl = c_lvl = c_gap = None
+        max_sl = c_lvl = None
         c_sl = exit_rules.parse(app.get("c_sl"))
         if sl is None and c_sl and c_sl.get("type") == "CANDLE" and sig.get("kind") != "opening":
-            max_sl = float(cfg.get("candle_max_sl", 17) or 0) or None       # safety SL for a CANDLE-only SL
-            if max_sl:                                   # ... placed under the candle level (user, 2 Dec)
-                c_lvl, c_gap = float(c_sl["value"]), 0.0      # the SL-M AT the candle level (user, 2 Dec)
+            # CANDLE SL (user, 3 Dec): the app exits on the close; the exchange holds a far safety SL-M at
+            # level - max_sl (Setup switch OFF = none)
+            max_sl = self.candle_safety_pts(cfg)
+            c_lvl = float(c_sl["value"])
         trail = None
         t = self.app_trail({"c_trail": app.get("c_trail", "")})
         if t:
@@ -1929,7 +1930,14 @@ class Engine:
             trail = {"trigger": float(p.get("trail_trigger", cfg.get("trail_trigger", 20))),
                      "gap": float(p.get("trail_gap", cfg.get("trail_gap", 20))),
                      "step": float(p.get("trail_point", cfg.get("trail_point", 1)) or 1)}
-        return {"sl": sl, "max_sl": max_sl, "c_lvl": c_lvl, "c_gap": c_gap, "tgt": tgt, "trail": trail}
+        return {"sl": sl, "max_sl": max_sl, "c_lvl": c_lvl, "c_safe": True, "tgt": tgt, "trail": trail}
+
+    @staticmethod
+    def candle_safety_pts(cfg):
+        """Points of the exchange safety SL-M under a CANDLE SL level (Setup), None when the switch is OFF / 0."""
+        if not cfg.get("candle_safety", True):
+            return None
+        return float(cfg.get("candle_max_sl", 17) or 0) or None
 
     @staticmethod
     def _payload(sig, plan, mode, broker_name, tag, lots, units) -> dict:
@@ -1984,7 +1992,8 @@ class Engine:
                               symbol=f"{name} {int(sig['strike'])} {sig['opt']}", ref_price=ref)
         res = await run.io_bound(self._manager().place_entry, st, req, _stamp())
         label = brokers.MODE_LABELS[mode].upper()
-        plan_txt = (("SL" if etype == bk.MARKET else "SL (from the fill)") +
+        candle_txt = (f"candle SL {plan['c_lvl']:g} by the app, " if plan.get("c_lvl") is not None else "")
+        plan_txt = (candle_txt + ("safety SL-M" if candle_txt else "SL" if etype == bk.MARKET else "SL (from the fill)") +
                     f" {positions.sl_trigger(plan, eprice or float(sig['ltp'])) or '-'} at the exchange after the fill"
                     + (f", target {positions.target_level(plan, float(sig['ltp']))}" if plan.get("tgt") else
                        ", no target")
@@ -2318,7 +2327,7 @@ class Engine:
         if read_at is not None:
             bits.append(f"LTP read {read_at.strftime('%H:%M:%S')}")
         sl = ev.get("sl")
-        if sl is not None and ev.get("reason") in ("SL", "Trailing SL") and ev.get("price") is not None:
+        if sl is not None and ev.get("reason") in ("SL", "Trailing SL", "Safety SL") and ev.get("price") is not None:
             diff = round(float(sl) - float(ev["price"]), 2)
             bits.append(f"SL {float(sl):.2f}" + (f", {diff:.2f} below" if diff > 0.004 else ""))
         return f" ({', '.join(bits)})" if bits else ""
@@ -2493,7 +2502,7 @@ class Engine:
                     # the trail takes over: the SL rule set before it stops (kept to come back when the trail is
                     # turned off); the exchange SL stays where it is and the trail only raises it
                     plan["sl_prev"] = {"sl": plan.get("sl"), "max_sl": plan.get("max_sl"), "c_sl": o.get("c_sl") or "",
-                                       "c_lvl": plan.get("c_lvl"), "c_gap": plan.get("c_gap")}
+                                       "c_lvl": plan.get("c_lvl"), "c_safe": plan.get("c_safe")}
                     floor = st.get("sl_trg") or positions.sl_trigger(plan, st.get("fill"))
                     plan.update(sl=None, max_sl=None, c_lvl=None, floor=floor)
                     o["c_sl"] = ""
@@ -2509,7 +2518,7 @@ class Engine:
                 prev = plan.pop("sl_prev", None)
                 if prev is not None:                     # back to the SL set before the trail
                     plan.update(sl=prev.get("sl"), max_sl=prev.get("max_sl"), c_lvl=prev.get("c_lvl"),
-                                c_gap=prev.get("c_gap"))
+                                c_safe=prev.get("c_safe"))
                     o["c_sl"] = prev.get("c_sl") or ""
                 plan["floor"] = None
                 if was_on and st.get("fill") is not None and (plan.get("sl") or plan.get("max_sl")):
@@ -2612,10 +2621,8 @@ class Engine:
                 plan[kind] = None
                 if kind == "sl":
                     cfg = config.AUTO_ORDER[r["index"]]
-                    if not plan.get("max_sl"):
-                        plan["max_sl"] = float(cfg.get("candle_max_sl", 17) or 0) or None
-                    if plan.get("max_sl"):                   # the exchange SL goes under the new candle level
-                        plan.update(c_lvl=float(rule["value"]), c_gap=0.0)   # AT the level (user, 2 Dec)
+                    # the app exits on the close; the exchange safety SL-M at level - max_sl (user, 3 Dec)
+                    plan.update(max_sl=self.candle_safety_pts(cfg), c_lvl=float(rule["value"]), c_safe=True)
             else:
                 r["c_" + kind] = ""
                 plan[kind] = {"type": rule["type"], "value": float(rule["value"])} if rule else None

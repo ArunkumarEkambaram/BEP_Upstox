@@ -66,7 +66,7 @@ class SlRaise(unittest.TestCase):
         tick(pm, st, 260, "09:40:00")                            # LTP above 250: the exchange SL moves
         self.assertEqual((st["exit_req"], st["sl_trg"]), ("", 250.0))
         tick(pm, st, 249, "09:41:00")                            # the exchange SL fills
-        self.assertEqual(st["exit_reason"], "Trailing SL")       # (an SL above the first one reads as trailed)
+        self.assertEqual(st["exit_reason"], "SL")       # raised by hand, not by the trail (3 Dec)
 
     def test_lowered_sl_does_not_exit(self):
         b, pm, st, _ = start({"sl": {"type": "LTP", "value": 210}})

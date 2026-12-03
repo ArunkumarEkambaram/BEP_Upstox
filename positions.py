@@ -7,7 +7,7 @@ calls PositionManager.tick, which reads the broker's order book once and moves e
 
   entry  MARKET BUY (tag BEP-...) -> filled (avg price, quantity)
   SL     right after the fill: an SL-M SELL at the exchange (CLAUDE.md BEP Upstox decision 1). Its trigger:
-         LTP rule = the value, POINT rule = fill - points, CANDLE-only SL = fill - the "max SL" (Setup).
+         LTP rule = the value, POINT rule = fill - points, CANDLE SL = a safety SL-M at level - points (Setup, 3 Dec).
          If placing it fails it is retried (SL_TRIES); after the first SL-M failure the next try is an SL limit
          (trigger, limit = trigger - gap). After SL_TRIES failures: alert "NO SL" (the user decides).
   trail  decision 4's rule (high >= entry + trigger -> SL = high - gap in steps of point, never down): the app
@@ -53,7 +53,8 @@ DEFAULT_SL_GAP = 5.0      # SL limit = trigger - this (config.AUTO_ORDER_SL_LIMI
 def new_state(mode: str, tag: str, ik: str, units: int, plan: dict, ref_price, kind: str = "",
               etype: str = bk.MARKET, eprice: float = 0.0, etrig: float = 0.0) -> dict:
     """plan = {"sl": {"type": "LTP"|"POINT", "value"} | None, "max_sl": points | None,
-               "c_lvl" / "c_gap": the CANDLE SL level and the gap under it for the exchange SL (2 Dec),
+               "c_lvl": the CANDLE SL level (the exchange safety SL-M = c_lvl - max_sl, 3 Dec; c_gap unused),
+               "c_safe": True once the plan uses the 3 Dec safety rule (older plans are moved down once),
                "tgt": {"type": "LTP"|"POINT", "value"} | None, "trail": {"trigger", "gap", "step"} | None}
     etype = the entry order: MARKET, LIMIT (eprice) or SL = stop-limit BUY (etrig -> limit eprice), PR 4."""
     return {"mode": mode, "tag": tag, "ik": ik, "units": int(units), "plan": plan, "ref": ref_price, "kind": kind,
@@ -113,10 +114,13 @@ def sl_trigger(plan: dict, fill):
     if sl and sl.get("value") is not None:
         v = float(sl["value"])
         trg = v if sl.get("type") == "LTP" else fill - v
-    elif plan.get("max_sl") and plan.get("c_lvl") is not None:
-        # CANDLE SL in charge (user, 2 Dec: "whichever SL I keep is the final"): the exchange SL-M sits exactly
-        # AT the candle level (c_gap is no longer used; older plans with a gap are placed at the level too)
-        trg = float(plan["c_lvl"])
+    elif plan.get("c_lvl") is not None:
+        # CANDLE SL in charge (user, 3 Dec): the app exits on the candle close; the exchange holds only a far
+        # SAFETY SL-M at the level - max_sl (a crash inside the candle / the app down). An SL-M AT the level
+        # (2 Dec) fired on the price before the close. No max_sl (Setup switch OFF) = no exchange SL.
+        if not plan.get("max_sl"):
+            return None
+        trg = float(plan["c_lvl"]) - float(plan["max_sl"])
     elif plan.get("max_sl"):
         trg = fill - float(plan["max_sl"])
     elif plan.get("floor"):                               # trailing SL in charge: the SL it took over (user, 1 Dec)
@@ -124,6 +128,22 @@ def sl_trigger(plan: dict, fill):
     else:
         return None
     return bk.round_tick(trg) if trg > 0 else None
+
+
+def sl_reason(st) -> str:
+    """Exit reason when the exchange SL fills (user, 3 Dec: an SL raised by hand read "Trailing SL" with the trail
+    OFF): "Trailing SL" only when the trail set the trigger, "Safety SL" for the CANDLE SL's safety SL-M, else "SL"."""
+    by = st.get("sl_by")
+    if by == "trail":
+        return "Trailing SL"
+    if by is None:                                        # older states: the trail moved it above the first SL
+        plan = st.get("plan") or {}
+        if plan.get("trail") and st.get("sl_first") is not None and (st.get("sl_trg") or 0) > st["sl_first"] + 1e-9:
+            return "Trailing SL"
+    plan = st.get("plan") or {}
+    if by != "trail" and plan.get("c_lvl") is not None and not plan.get("sl"):
+        return "Safety SL"
+    return "SL"
 
 
 def target_level(plan: dict, fill):
@@ -553,8 +573,7 @@ class PositionManager:
             if s:
                 st["sl_st"] = s.status
                 if s.status == bk.COMPLETE:
-                    moved = st.get("sl_first") is not None and (st.get("sl_trg") or 0) > st["sl_first"] + 1e-9
-                    self._closed(st, s.avg_price, "Trailing SL" if moved else "SL", now_text, events, key)
+                    self._closed(st, s.avg_price, sl_reason(st), now_text, events, key)
                     return
                 if s.status in (bk.REJECTED, bk.CANCELLED):
                     self._sold_part(key, st, s, now_text, events, "exchange SL")
@@ -570,8 +589,7 @@ class PositionManager:
             elif lost:
                 st.update(sl_id="", sl_st="")                 # dry run after a restart: place it again
             elif self.assumed and ltp is not None and st.get("sl_trg") is not None and ltp <= st["sl_trg"]:
-                moved = st.get("sl_first") is not None and st["sl_trg"] > st["sl_first"] + 1e-9
-                self._closed(st, ltp, "Trailing SL" if moved else "SL", now_text, events, key)
+                self._closed(st, ltp, sl_reason(st), now_text, events, key)
                 return
 
         # 3b -- partial exit: wait for its SELL, or send it (SL quantity lowered first)
@@ -611,10 +629,14 @@ class PositionManager:
             return
 
         # 5 -- place / move the exchange SL
+        if plan.get("c_lvl") is not None and not plan.get("c_safe"):
+            plan["c_safe"] = True                         # a 2 Dec plan (SL-M AT the level): move it down once
+            st["sl_reset"] = True
         want = sl_trigger(plan, fill)
         lvl = trail_level(plan.get("trail"), fill, st.get("high"))
+        by = "rule"
         if lvl is not None and (want is None or lvl > want):
-            want = lvl
+            want, by = lvl, "trail"
         if st.get("sl_id") and st.get("sl_qty") and st["sl_qty"] != held(st):
             res = self.broker.modify(st["sl_id"], order_type=st.get("sl_kind"), trigger_price=st["sl_trg"],
                                      price=bk.round_tick(st["sl_trg"] - self.gap) if st.get("sl_kind") == bk.SL else None,
@@ -637,6 +659,8 @@ class PositionManager:
                     self._ev(events, key, "alert", text=f"NO SL at the exchange after {SL_TRIES} tries")
                 return
             self._place_sl(key, st, want, events)
+            if st.get("sl_id"):
+                st["sl_by"] = by
         elif st.get("sl_reset") or want > (st.get("sl_trg") or 0) + 1e-9:
             if st.get("sl_reset") and st.get("sl_trg") is not None and abs(want - st["sl_trg"]) < 1e-9:
                 st["sl_reset"] = False                    # the rule changed, the exchange trigger did not: nothing to send
@@ -649,6 +673,7 @@ class PositionManager:
             if res.ok:
                 old = st.get("sl_trg")
                 st["sl_trg"], st["sl_reset"] = want, False
+                st["sl_by"] = by
                 if price is not None:
                     st["sl_limit"] = price
                 self._ev(events, key, "log", text=f"exchange SL moved {old} -> {want:.2f}")
