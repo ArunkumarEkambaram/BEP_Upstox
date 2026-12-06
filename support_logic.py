@@ -1,27 +1,27 @@
 """
-support_logic.py - the BEP Support rules for ONE option leg, shared by the live monitor
-(bep_monitor.py) and the backtest (backtest_support.py) so the two can never drift apart.
+support_logic.py - the BEP Support rules for ONE option leg, used by the live monitor and Replay
+(bep_monitor.py).
 
-Per 5-minute candle of one leg (one strike, CE or PE):
+BEP Support = a test of BEP FROM ABOVE (user, 6 Dec): the price was above BEP, comes back down to it and
+cannot close below it. A cross up from below (e.g. the price under BEP all morning, then a close above)
+is a breakout, not a support, and gets no row.
 
-  TRIGGER  green candle (close > open), low <= BEP + 0.05, close > BEP. The open can be anywhere.
-           Every qualifying candle becomes its own green row.
-  FAIL     a LATER candle whose close is below the row's fail level turns the row red, but only
-           within config.SUPPORT_FAIL_WINDOW_CANDLES candles after the trigger candle (default 3 =
-           15 minutes). Once that window has passed the row stays green for good:
-             rule 1 (a failed-breakdown setup stood behind the trigger):
-                 fail level = the low of the flush candle
-             rule 2 (no setup):
-                 fail level = the low of the trigger candle itself
-  SETUP    flush: a candle closes below BEP.
-           validate: the next candle opens at or below BEP and its low does not break the flush
-           candle's low (if the flush candle is the day's first candle, 09:15, the low check is
-           waived). The trigger candle may itself be the validate candle.
-           A validated setup is broken (back to idle) when a later candle's low goes below the
-           flush low, and it expires config.SUPPORT_SETUP_EXPIRY_CANDLES candles after the
-           validate candle (default 3). A trigger candle whose own low breaks the flush low counts
-           as "no setup" (rule 2).
-           A candle that closes below BEP while a flush/setup is reset starts a NEW flush.
+Per 5-minute candle of one leg (one strike, CE or PE), a SUPPORT candle has low <= BEP + 0.05 and close > BEP
+(red or green), and the price came from above:
+
+  rule 2 "touch and go"      the previous candle closed above BEP (a pullback that touched BEP and held).
+                             The day's first candle (09:15) counts when it OPENED above BEP.
+                             fail level = the support candle's own low
+  rule 1 "failed breakdown"  the previous candle closed at / below BEP (one candle only), and the candle
+                             before it closed above BEP (or it was the 09:15 candle and opened above).
+                             fail level = the lowest low of the dip candle and the support candle
+
+  FAIL  a LATER candle whose close is below the row's fail level turns the row red, but only within
+        config.SUPPORT_FAIL_WINDOW_CANDLES candles after the support candle (default 3 = 15 minutes).
+        Once that window has passed the row stays green for good.
+
+The leg keeps its last two candles; a missing candle (a gap in the 5-minute sequence) means the history is
+unknown, so no support until two consecutive candles are seen again.
 """
 from datetime import timedelta
 
@@ -29,40 +29,61 @@ import config
 
 TOL = 0.05
 CANDLE_MINUTES = 5
+CANDLE = timedelta(minutes=CANDLE_MINUTES)
 
 
 def _within_fail_window(row_start, start) -> bool:
     """True if candle `start` is inside the failure window of a row triggered at `row_start`."""
     n = getattr(config, "SUPPORT_FAIL_WINDOW_CANDLES", 0)
-    if not n:                       # 0 / None = no limit (old behaviour)
+    if not n:                       # 0 / None = no limit
         return True
     try:
         return start <= row_start + timedelta(minutes=CANDLE_MINUTES * n)
-    except TypeError:               # start times are not datetimes: cannot limit, keep old behaviour
-        return True
-
-
-def _within_setup_window(valid_start, start) -> bool:
-    """True if candle `start` may still use a setup validated by the candle at `valid_start`."""
-    n = getattr(config, "SUPPORT_SETUP_EXPIRY_CANDLES", 0)
-    if not n or valid_start is None:     # 0 / None = no expiry
-        return True
-    try:
-        return start <= valid_start + timedelta(minutes=CANDLE_MINUTES * n)
-    except TypeError:
+    except TypeError:               # start times are not datetimes: cannot limit
         return True
 
 
 def new_leg_state() -> dict:
-    return {"state": "idle", "flush_low": None, "flush_start": None, "valid_start": None,
-            "active_row_id": None}
+    """The leg's last two candles: {"start", "o", "l", "c"} each (None = not seen)."""
+    return {"prev": None, "prev2": None}
 
 
-def _reset(st, start, l, c, level):
-    """Drops the current flush/setup. If this candle itself closed below BEP it starts a new flush."""
-    st.update(new_leg_state())
-    if c < level:
-        st.update(state="flushing", flush_low=l, flush_start=start)
+def _before(a, b) -> bool:
+    """Candle a is the 5-minute candle just before b."""
+    try:
+        return a is not None and b is not None and a["start"] + CANDLE == b["start"]
+    except TypeError:
+        return False
+
+
+def _from_above(cdl, level, first_start) -> bool:
+    """The price was above BEP before candle `cdl`: the candle before it closed above (checked by the
+    caller) or `cdl` is the day's first candle and opened above BEP."""
+    return cdl["start"] == first_start and cdl["o"] > level
+
+
+def qualifies(st, level, o, l, c, start, first_start):
+    """(rule, fail_low) when this candle is a BEP Support from above, else None. Does not change `st`."""
+    if not (l <= level + TOL and c > level):
+        return None
+    cur = {"start": start, "o": o, "l": l, "c": c}
+    if start == first_start:
+        return (2, l) if o > level else None          # 09:15: only when it opened above BEP
+    prev = st.get("prev")
+    if not _before(prev, cur):
+        return None                                   # history unknown (missing candle / leg just started)
+    if prev["c"] > level:
+        return 2, l                                   # pullback touch: the previous candle closed above BEP
+    # one candle closed at / below BEP: a failed breakdown if the price was above BEP before it
+    prev2 = st.get("prev2")
+    if (_before(prev2, prev) and prev2["c"] > level) or _from_above(prev, level, first_start):
+        return 1, min(prev["l"], l)
+    return None                                       # longer below / never above: a breakout, not support
+
+
+def remember(st, o, l, c, start):
+    """Adds this candle to the leg's history (call after qualifies)."""
+    st["prev2"], st["prev"] = st.get("prev"), {"start": start, "o": o, "l": l, "c": c}
 
 
 def check_failures(rows: list, strike, start, close, label) -> bool:
@@ -81,40 +102,15 @@ def check_failures(rows: list, strike, start, close, label) -> bool:
     return changed
 
 
-def process_candle(st, rows, strike, opt, level, o, l, c, start, label, first_start, add_row) -> bool:
-    """Trigger check plus the flush/validate state machine for one candle of one leg.
-    `st` is the leg's state dict (mutated in place). `add_row(strike, opt, start, label, level,
-    close, fail_low, rule)` creates and stores a new green row. Returns True if a row was added."""
-    flush_is_first = st.get("flush_start") is not None and st.get("flush_start") == first_start
-
-    # Is a valid setup standing behind this candle? (flush done and validated, not broken, not expired)
-    setup_low = None
-    if st["state"] == "waiting":
-        if l >= st["flush_low"] and _within_setup_window(st.get("valid_start"), start):
-            setup_low = st["flush_low"]
-    elif st["state"] == "flushing" and o <= level + TOL and (l >= st["flush_low"] or flush_is_first):
-        setup_low = st["flush_low"]              # this candle is also the validate candle
-
-    if c > o and c > level and l <= level + TOL:
-        added = False
-        if not any(r["strike"] == strike and r["time"] == label for r in rows):
-            add_row(strike, opt, start, label, level, c,
-                    setup_low if setup_low is not None else l,
-                    1 if setup_low is not None else 2)
-            added = True
-        st.update(new_leg_state())
-        return added
-
-    if st["state"] == "flushing":
-        if o <= level + TOL and (l >= st["flush_low"] or flush_is_first):
-            st["state"] = "waiting"
-            st["valid_start"] = start
-        else:
-            _reset(st, start, l, c, level)
-    elif st["state"] == "waiting":
-        if l < st["flush_low"] or not _within_setup_window(st.get("valid_start"), start):
-            _reset(st, start, l, c, level)
-    elif st["state"] == "idle":
-        if c < level:
-            st.update(state="flushing", flush_low=l, flush_start=start)
-    return False
+def process_candle(st, rows, strike, opt, level, o, l, c, start, label, first_start, add_row,
+                   allow_row=True) -> bool:
+    """Support check for one candle of one leg, then the candle goes into the leg's history.
+    `add_row(strike, opt, start, label, level, close, fail_low, rule)` creates and stores a new green row
+    (only with allow_row: strikes outside the board's window keep their history but get no row).
+    Returns True if a row was added."""
+    q = qualifies(st, level, o, l, c, start, first_start)
+    remember(st, o, l, c, start)
+    if not q or not allow_row or any(r["strike"] == strike and r["time"] == label for r in rows):
+        return False
+    add_row(strike, opt, start, label, level, c, q[1], q[0])
+    return True

@@ -123,9 +123,6 @@ SUPPORT_SCAN_ALL_CSV_STRIKES = True
 # BEP Support failure window: 3 = 15 minutes.
 SUPPORT_FAIL_WINDOW_CANDLES = 3
 
-# BEP Support "Failed breakdown" setup: a validated setup can be used by a trigger only within this
-# many candles after the validate candle (3 = 15 minutes). 0 = no expiry.
-SUPPORT_SETUP_EXPIRY_CANDLES = 3
 
 # BEP Pair cross (BEP Support > BEP Pair cross, pair_cross.py): a CE and a PE near ATM split around their BEPs.
 BEP_CROSS_ITM_STRIKES = 2        # the buy leg (closing above BEP) may be ATM or up to this many strikes ITM
