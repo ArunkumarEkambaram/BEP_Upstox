@@ -272,7 +272,7 @@ class BepMonitor:
 
         if candle is None:
             if any(c[0][:16] > start_key for c in candles):
-                self._reset_leg_state(strike, opt)       # a missing candle breaks the flush/validate sequence
+                self._reset_leg_state(strike, opt)       # a missing candle breaks the candle history
                 return True
             return False
 
@@ -287,7 +287,12 @@ class BepMonitor:
         if window is None:
             window = set(self.strikes or [])
 
-        if (not window or strike in window) and l <= level + support_logic.TOL and c > level and c > o:
+        if (strike, opt) not in self.leg_states:
+            self._reset_leg_state(strike, opt)
+        st = self.leg_states[(strike, opt)]
+        self._seed_history(st, candles, start)
+
+        if (not window or strike in window) and support_logic.qualifies(st, level, o, l, c, start, self.first_start):
             cur, atm = self.first_found[opt], self.candle_atm.get(start)
             if cur is None or (self.first_found_start[opt] == start and atm is not None
                                and abs(strike - atm) < abs(cur - atm)):
@@ -296,18 +301,30 @@ class BepMonitor:
                 self.first_view = {}
 
         changed = support_logic.check_failures(self.support[opt], strike, start, c, label)
-        if not self._scan_all() and window and strike not in window:
-            return "changed" if changed else True
-
-        if (strike, opt) not in self.leg_states:
-            self._reset_leg_state(strike, opt)
-        st = self.leg_states[(strike, opt)]
-
+        # strikes outside the window keep their candle history (support needs the candles before it,
+        # user 6 Dec: only a test of BEP from above counts) but get no row
+        in_window = self._scan_all() or not window or strike in window
         if support_logic.process_candle(
                 st, self.support[opt], strike, opt, level, o, l, c, start, label, self.first_start,
-                lambda s, p, a, lb, lv, cl, fl, rule: self._add_support(s, p, a, lb, lv, cl, fl, rule, now)):
+                lambda s, p, a, lb, lv, cl, fl, rule: self._add_support(s, p, a, lb, lv, cl, fl, rule, now),
+                allow_row=in_window):
             changed = True
         return "changed" if changed else True
+
+    @staticmethod
+    def _seed_history(st, candles, start):
+        """The leg's two candles before `start` from the day's fetched candles, when its history has a gap
+        (a strike that just entered the window, or a restart): support needs them (user, 6 Dec)."""
+        prev = st.get("prev")
+        if prev is not None and prev["start"] + CANDLE == start:
+            return
+        by_key = {c[0][:16]: c for c in candles}
+        seq = []
+        for k in (2, 1):
+            s = start - k * CANDLE
+            c = by_key.get(s.strftime("%Y-%m-%dT%H:%M"))
+            seq.append({"start": s, "o": float(c[1]), "l": float(c[3]), "c": float(c[4])} if c else None)
+        st["prev2"], st["prev"] = seq
 
     def _add_support(self, strike, opt, start, label, level, close, fail_low, rule, now):
         self._support_seq += 1
