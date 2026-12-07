@@ -62,6 +62,10 @@ def load() -> str:
         config.SUPPORT_TF_LOG = {"date": str(tl.get("date") or ""),
                                  "log": [[str(t), int(v)] for t, v in tl["log"]
                                          if int(v) in config.SUPPORT_TF_CHOICES]}
+    if isinstance(data.get("add_star_cards"), bool):
+        config.STAR_ADD_CARDS = data["add_star_cards"]
+    if isinstance(data.get("add_cross_cards"), bool):
+        config.BEP_CROSS_ADD_PAIR = data["add_cross_cards"]
     ti = data.get("ticker")
     if isinstance(ti, list):
         config.TICKER_ITEMS = [{"key": str(t["key"]), "label": str(t.get("label") or t["key"])}
@@ -90,6 +94,8 @@ def save() -> str:
         "ticker": config.TICKER_ITEMS,
         "support_tf": config.SUPPORT_TF,
         "support_tf_log": config.SUPPORT_TF_LOG,
+        "add_star_cards": config.STAR_ADD_CARDS,
+        "add_cross_cards": config.BEP_CROSS_ADD_PAIR,
     }
     try:
         tmp = PATH + ".tmp"

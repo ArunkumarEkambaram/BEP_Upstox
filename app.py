@@ -873,14 +873,54 @@ def support_tf_bar():
         when_changed(["board", "replay"], refresh, 1.0)
 
 
+ADD_CARDS_TEXT = {
+    "star": ("Add ⭐ cards to Order Management",
+             "ON: a first support (⭐) inside the ATM window adds a ⭐ card to Order Management › Pair & ⭐ (ready for ⚡). "
+             "OFF: the board row, the alert and the Log line stay, but no card is added. Cards already there stay. "
+             "Saved and the same on every device. Replay never adds cards."),
+    "cross": ("Add BEP cross cards to Order Management",
+              "ON: a live BEP Pair cross signal adds a TRIGGERED Pair card (prices = BEPs, buffer 0) to Order "
+              "Management › Pair & ⭐ (ready for ⚡). OFF: the table row, the alert and the Log line stay, but no card "
+              "is added. Cards already there stay. Saved and the same on every device. Replay never adds cards."),
+}
+
+
+def add_cards_switch(kind: str):
+    """Decision 60: ON / OFF switch for the Order Management cards made by BEP Support ⭐ ("star") or BEP Pair cross
+    ("cross") signals, above that page's table."""
+    attr, _what, ver = engine.ADD_CARD_KINDS[kind]
+    label, tip = ADD_CARDS_TEXT[kind]
+    with ui.row().classes("w-full items-center gap-2"):
+        sw = ui.switch(label, value=getattr(config, attr, True)).props("dense")
+        sw.tooltip(tip)
+        note = ui.label("").classes("text-xs")
+
+        def changed(e):
+            if engine.set_add_cards(kind, e.value):
+                ui.notify(f"{label}: {'ON' if e.value else 'OFF'}", type="info")
+
+        def refresh():
+            on = getattr(config, attr, True)
+            if sw.value != on:
+                sw.set_value(on)
+            text = "" if on else "cards OFF: signals alert and log only"
+            if note.text != text:
+                note.set_text(text)
+                note.classes(replace="text-xs " + ("" if on else "text-amber-5"))
+        sw.on_value_change(changed)
+        refresh()
+        when_changed([ver], refresh, 1.0)
+
+
 def support_page():
     support_toolbar("BEP Support — Support board")
     support_tf_bar()
+    add_cards_switch("star")
     ui.label("Each row = a candle (red or green) that touched BEP (low <= BEP) and closed above it, coming from above: the "
              "candle before it stayed clear above BEP (a breakout from below counts only after a pullback), or one "
              "candle dipped below BEP and the next closed back above. Red = a later candle of the row's timeframe "
              "closed below the fail level within 15 minutes. ⭐ = first support of the day for that strike, or the first new one after its earlier rows all failed (alerts, and is added to "
-             "Order Management when inside the ATM window). Click a strike for its chart.").classes("text-xs opacity-70")
+             "Order Management when inside the ATM window and the switch above is ON). Click a strike for its chart.").classes("text-xs opacity-70")
 
     for name in engine.active():
         tables = {}
@@ -1030,7 +1070,7 @@ def pair_cross_page():
              f"Both legs must have touched their "
              f"BEP (±{tol:g}) on this candle or the {n_touch - 1} before. Watched 30 min: FAILED if the leg above closes "
              f"below its BEP or the leg below closes above its BEP, else HELD. Live signals alert and are added to "
-             f"Order Management > Pair & ⭐ (prices = BEPs, buffer 0). Independent of the Support board / ⭐.") \
+             f"Order Management > Pair & ⭐ (prices = BEPs, buffer 0) while the switch above the table is ON. Independent of the Support board / ⭐.") \
         .classes("text-xs opacity-70")
     for name in engine.active():
         step = config.INDEXES[name]["strike_interval"]
@@ -1065,6 +1105,7 @@ def pair_cross_page():
                 ui.button("Check", icon="search", on_click=check).props("dense no-caps")
                 ui.label("Checks one CE / PE pair on one candle of the day shown (today or the replayed day) "
                          "against every rule.").classes("text-xs opacity-60 self-center")
+        add_cards_switch("cross")
         with ui.card().classes("w-full"):
             card_title(f"{name} — BEP Pair cross", "call_split")
             t = ui.table(columns=CROSS_COLUMNS, rows=[], row_key="id").classes("w-full").props("dense flat") \
