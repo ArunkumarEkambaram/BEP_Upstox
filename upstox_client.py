@@ -319,6 +319,62 @@ class UpstoxClient:
         except Exception as e:
             return None, str(e)
 
+    # ---------------------------------------------------------- account (read only, Dashboard)
+    def fetch_funds(self):
+        """Equity funds of this Upstox account (GET /v2/user/get-funds-and-margin; read only, no static IP).
+        Returns ({available, used, payin}, None) or (None, error). Upstox switches the funds service off
+        00:00-05:30 IST (UDAPI100072)."""
+        url = f"{BASE_V2}/user/get-funds-and-margin"
+        try:
+            resp = requests.get(url, headers=self.headers, params={"segment": "SEC"}, timeout=10)
+            if resp.status_code != 200:
+                return None, _api_error(resp)
+            eq = (resp.json().get("data") or {}).get("equity") or {}
+            return {"available": _num(eq.get("available_margin")), "used": _num(eq.get("used_margin")),
+                    "payin": _num(eq.get("payin_amount"))}, None
+        except Exception as e:
+            return None, str(e)
+
+    def fetch_positions_pnl(self):
+        """Today's P&L of every position in this Upstox account, as Upstox counts it (GET
+        /v2/portfolio/short-term-positions, the sum of each position's `pnl`; also trades made outside this
+        app). Returns ({pnl, realised, unrealised, n, open}, None) or (None, error)."""
+        url = f"{BASE_V2}/portfolio/short-term-positions"
+        try:
+            resp = requests.get(url, headers=self.headers, timeout=10)
+            if resp.status_code != 200:
+                return None, _api_error(resp)
+            rows = resp.json().get("data") or []
+            out = {"pnl": 0.0, "realised": 0.0, "unrealised": 0.0, "n": len(rows), "open": 0}
+            for r in rows:
+                re_, un = _num(r.get("realised")) or 0.0, _num(r.get("unrealised")) or 0.0
+                pnl = _num(r.get("pnl"))
+                out["pnl"] += pnl if pnl is not None else re_ + un
+                out["realised"] += re_
+                out["unrealised"] += un
+                out["open"] += 1 if int(_num(r.get("quantity")) or 0) != 0 else 0
+            return {k: round(v, 2) if isinstance(v, float) else v for k, v in out.items()}, None
+        except Exception as e:
+            return None, str(e)
+
+
+def _num(v):
+    try:
+        return None if v is None else float(v)
+    except (TypeError, ValueError):
+        return None
+
+
+def _api_error(resp) -> str:
+    """'UDAPI100072: The Funds service is accessible from 5:30 AM ...' from an Upstox error reply."""
+    try:
+        e = (resp.json().get("errors") or [{}])[0]
+        if e.get("message"):
+            return f"{e.get('errorCode') or ('HTTP ' + str(resp.status_code))}: {e['message']}"
+    except Exception:
+        pass
+    return f"HTTP {resp.status_code}: {resp.text[:200]}"
+
 
 def test_connection(access_token: str):
     """Quick sanity check the token works — hits the user profile endpoint."""
