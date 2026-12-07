@@ -588,6 +588,14 @@ def root():
 
 
 # ====================================================================== Dashboard
+HIDDEN_MONEY = "₹ ••••••"
+
+
+def rupee(v) -> str:
+    """-458.5 -> '-₹458.50'."""
+    return f"{'-' if v < 0 else ''}₹{abs(v):,.2f}"
+
+
 def dashboard_page():
     ui.label("Dashboard").classes("text-2xl font-bold page-title")
     if not engine.connected:
@@ -598,24 +606,90 @@ def dashboard_page():
                     .classes("text-orange-10")
                 ui.button("Go to Setup", on_click=lambda: ui.navigate.to("/setup")).props("dense")
 
+    hidden_keys = ("funds", "pnl")                     # 👁 cards (decision 58), remembered per browser
+
+    def is_hidden(key) -> bool:
+        return bool((app.storage.user.get("dash_hide") or {}).get(key))
+
+    def toggle_hidden(key):
+        h = dict(app.storage.user.get("dash_hide") or {})
+        h[key] = not h.get(key)
+        app.storage.user["dash_hide"] = h
+        refresh_stats()
+
+    def read_funds_now():
+        engine._funds_at = -1e9                          # the next second reads the funds again
+        refresh_stats()
+
     with ui.row().classes("w-full gap-4"):
         stats = {}
-        for key, label in (("ltp", "NIFTY LTP"), ("window", "Strike window"), ("pnl", "Today P&L ₹"),
+        for key, label in (("funds", "Funds available ₹"), ("window", "Strike window"), ("pnl", "Today P&L ₹"),
                            ("points", "Captured points"), ("orders", "Orders today")):
             with ui.card().classes("flex-1 min-w-[170px]"):
-                ui.label(label).classes("stat-label")
+                with ui.row().classes("items-center w-full no-wrap gap-0"):
+                    ui.label(label).classes("stat-label")
+                    if key in hidden_keys:
+                        ui.space()
+                        if key == "funds":
+                            ui.button(icon="refresh", on_click=read_funds_now) \
+                                .props("flat round dense size=sm").tooltip("Read the funds from Upstox again now")
+                        with ui.button(icon="visibility", on_click=lambda k=key: toggle_hidden(k)) \
+                                .props("flat round dense size=sm") as eye:
+                            stats[key + "_tip"] = ui.tooltip("Hide")
+                        stats[key + "_eye"], eye.hid = eye, False
                 stats[key] = ui.label("--").classes("stat-value whitespace-nowrap")
                 stats[key + "_sub"] = ui.label("").classes("text-xs opacity-60")
+                if key == "pnl":
+                    stats["pnl_acct"] = ui.label("").classes("text-xs opacity-60")
+
+    def show_eye(key):
+        hid, eye = is_hidden(key), stats[key + "_eye"]
+        if hid != eye.hid:                               # change the icon / tooltip only when it flips
+            eye.hid = hid
+            eye.props(f"icon={'visibility_off' if hid else 'visibility'}")
+            stats[key + "_tip"].set_text("Show" if hid else "Hide")
+        return hid
 
     def refresh_stats():
         name = engine.active()[0] if engine.active() else None
         mon = engine.monitors[name] if name else None
-        stats["ltp"].set_text(str(engine.ltp.get(name)) if name and engine.ltp.get(name) is not None else "--")
+        if engine.funds_due():
+            background_tasks.create(engine.refresh_funds())
+        f = getattr(engine, "funds", None) or {}
+        if show_eye("funds"):
+            stats["funds"].set_text(HIDDEN_MONEY)
+            stats["funds_sub"].set_text("hidden · 👁 to show")
+        elif f.get("available") is not None:
+            stats["funds"].set_text(f"{f['available']:,.2f}")
+            at = f.get("at")
+            stats["funds_sub"].set_text(f"Used ₹{f.get('used') or 0:,.2f} · Pay-in ₹{f.get('payin') or 0:,.2f}"
+                                        f" · Upstox account" + (f" · {at:%H:%M:%S}" if at else "")
+                                        + (f" · {f['err']}" if f.get("err") else ""))
+        else:
+            stats["funds"].set_text("--")
+            stats["funds_sub"].set_text(f.get("err") or ("Upstox account · reading…" if engine.connected
+                                                         else "Connect Upstox on Setup"))
         stats["window"].set_text(f"{min(mon.strikes)}–{max(mon.strikes)}" if mon and mon.strikes else "--")
-        s = engine.pnl_summary()
-        stats["pnl"].set_text(f"{s['pnl']:,.2f}")
+        mp = engine.mode_pnl()
         stats["pnl"].classes(remove="text-green-6 text-red-6")
-        stats["pnl"].classes(add="text-green-6" if s["pnl"] >= 0 else "text-red-6")
+        mode = brokers.MODE_LABELS.get(config.BROKER_MODE, config.BROKER_MODE)
+        acct = getattr(engine, "acct_pnl", None) or {}
+        if show_eye("pnl"):
+            stats["pnl"].set_text(HIDDEN_MONEY)
+            stats["pnl_sub"].set_text(f"{mode} orders · hidden · 👁 to show")
+            stats["pnl_acct"].set_text("")
+        else:
+            stats["pnl"].set_text(f"{mp['total']:,.2f}")
+            stats["pnl"].classes(add="text-green-6" if mp["total"] >= 0 else "text-red-6")
+            stats["pnl_sub"].set_text(f"{mode} orders · closed {rupee(mp['pnl'])} · open {rupee(mp['open_pnl'])}")
+            if config.BROKER_MODE == "live" and acct.get("pnl") is not None:
+                at = acct.get("at")
+                stats["pnl_acct"].set_text(f"Upstox account {rupee(acct['pnl'])} ({acct.get('n', 0)} position(s)"
+                                           + (f", {at:%H:%M:%S}" if at else "") + ")"
+                                           + (f" · {acct['err']}" if acct.get("err") else ""))
+            else:
+                stats["pnl_acct"].set_text((acct.get("err") or "") if config.BROKER_MODE == "live" else "")
+        s = engine.pnl_summary()
         stats["points"].set_text(f"{s['points']:+.2f}")
         stats["points_sub"].set_text(f"{s['wins']} of {s['closed']} closed trades won")
         stats["window_sub"].set_text(f"{len(mon.strikes)} strikes" if mon and mon.strikes else "")

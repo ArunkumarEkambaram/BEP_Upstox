@@ -175,6 +175,42 @@ class Engine:
             self._ticker_at = time.monotonic()
             self._ticker_busy = False
 
+    def funds_due(self) -> bool:
+        """Dashboard funds (decision 58): every FUNDS_SECONDS in market hours, FUNDS_CLOSED_SECONDS outside, only
+        while a Dashboard asks (its 1 s timer)."""
+        if not self.connected or getattr(self, "_funds_busy", False):
+            return False
+        every = config.FUNDS_SECONDS if market_utils.is_market_open() else config.FUNDS_CLOSED_SECONDS
+        return time.monotonic() - getattr(self, "_funds_at", -1e9) >= every
+
+    async def refresh_funds(self):
+        """One funds call (Upstox account, every mode) and, in Live, one positions call (Upstox's own P&L of the
+        day). On an error the last values stay, with the error text next to them."""
+        self._funds_busy = True
+        try:
+            f, err = await run.io_bound(self.client.fetch_funds)
+            old = getattr(self, "funds", None) or {}
+            self.funds = {**old, **(f or {}), "err": err}
+            if f:
+                self.funds["at"] = _now()
+            if err and err != getattr(self, "_funds_err", None):
+                self.log(f"Dashboard: funds unavailable ({err}).")
+            self._funds_err = err
+            if config.BROKER_MODE == "live":
+                p, perr = await run.io_bound(self.client.fetch_positions_pnl)
+                old = getattr(self, "acct_pnl", None) or {}
+                self.acct_pnl = {**old, **(p or {}), "err": perr}
+                if p:
+                    self.acct_pnl["at"] = _now()
+                if perr and perr != getattr(self, "_acct_err", None):
+                    self.log(f"Dashboard: Upstox positions P&L unavailable ({perr}).")
+                self._acct_err = perr
+        except Exception as e:                                # display only: never break anything else
+            self.funds = {**(getattr(self, "funds", None) or {}), "err": str(e)}
+        finally:
+            self._funds_at = time.monotonic()
+            self._funds_busy = False
+
     async def refresh_gift(self):
         """GIFT Nifty for the header (gift_nifty.py): at most one quote call per 30 s; the key is read once a day."""
         logs = []
@@ -372,6 +408,20 @@ class Engine:
                                          if isinstance(r.get("open_points"), (int, float))), 2),
                 "wins": sum(1 for r in closed if r["pnl"] > 0),
                 "partials": sum(1 for r in closed if r.get("partial"))}
+
+    def order_mode(self, o):
+        """The order mode an order was placed in: its broker position's mode, else "dry" for a DRY RUN row."""
+        st = self._bk(o)
+        if st and st.get("mode"):
+            return st["mode"]
+        return "dry" if o.get("status") == "DRY RUN" else None
+
+    def mode_pnl(self, mode=None) -> dict:
+        """pnl_summary over the orders of one order mode (default: the current one; Dashboard, decision 58)."""
+        mode = mode or config.BROKER_MODE
+        ids = {str(o.get("id")) for o in self.order_log if self.order_mode(o) == mode}
+        rows = [r for r in self.display_rows() if str(r.get("id")).split("-p")[0] in ids]
+        return self.pnl_summary(rows)
 
     def booked_pnl(self, o):
         """(P&L, lots) of an order's partial exits so far; None without any."""

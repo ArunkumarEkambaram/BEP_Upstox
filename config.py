@@ -110,6 +110,9 @@ TICKER_ITEMS = []                    # [{"key": "NSE_INDEX|Nifty Bank", "label":
 TICKER_MAX = 10
 TICKER_SECONDS = 5
 TICKER_CLOSED_SECONDS = 300          # outside market hours: refreshed this rarely (last values shown)
+# Dashboard Funds available / Upstox account P&L (decision 58): read while a Dashboard is open
+FUNDS_SECONDS = 30                   # in market hours
+FUNDS_CLOSED_SECONDS = 300           # outside market hours
 
 # Market hours (IST).
 MARKET_OPEN = "09:15"
