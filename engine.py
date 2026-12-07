@@ -76,6 +76,7 @@ class Engine:
         self._opt_ltp_busy = False
         self.near = {}                                       # name -> BEP Support > Near BEP state (refresh_near_bep)
         self._near_candles = {}                              # instrument key -> (fetched epoch s, 5-min candles)
+        self._chart_candles = {}                             # (key, tf, day) -> (fetched epoch s, candles): strike charts
         self.option_ltp_at = None                            # when the last 2 s LTP batch was read (shown in exit lines)
         self._round_stats = None                              # slow 2 s rounds, summarised in the Log once a minute
         self._fast_busy = False                              # check_candle_rules_fast running
@@ -1601,6 +1602,62 @@ class Engine:
                 live["squareoff"] = status
                 cw.save()
             self.bump("watch", "orders")
+
+    # ------------------------------------------------------------------ BEP Support strike chart (support_chart.py)
+    async def chart_data(self, name, strike, opt, tf=5, force=False) -> dict:
+        """Candles of one option for the strike chart popup: the replayed day when a replay is shown, else today.
+        {"candles": [[ts, o, h, l, c, vol], ...] oldest first, "bep", "bep_src", "ik", "day", "replay", "rows"
+        (that option's support rows), "err"}. One Upstox candle call per (option, timeframe), cached
+        config.CHART_REFRESH_SECONDS (30) for today, for good for a replayed day."""
+        mon = self.view_monitor(name)
+        day = self.replay_date if self.replays else datetime.now(market_utils.IST).strftime("%Y-%m-%d")
+        out = {"candles": [], "bep": None, "bep_src": None, "ik": None, "day": day, "replay": bool(self.replays),
+               "rows": [dict(r) for r in mon.support.get(opt, []) if int(r["strike"]) == int(strike)], "err": ""}
+        if not self.connected:
+            out["err"] = "connect Upstox on Setup: the candles come from it"
+            return out
+        if not mon.expiry:
+            out["err"] = "no expiry known yet - wait for the first scan"
+            return out
+        mapping, err = await run.io_bound(market_utils.option_instrument_keys, self.client, mon.expiry,
+                                          config.INDEXES[name]["underlying_key"])
+        ik = (mapping or {}).get(int(strike), {}).get(opt)
+        if not ik:
+            out["err"] = err or f"{strike}{opt} not found for expiry {mon.expiry}"
+            return out
+        out["ik"] = ik
+        try:
+            out["bep"], out["bep_src"] = await run.io_bound(mon.get_bep, self.client, int(strike))
+        except Exception as ex:
+            self.log(f"{name} chart {strike}{opt}: BEP error {ex}")
+        key, now = (ik, int(tf), day), time.time()
+        got = self._chart_candles.get(key)
+        fresh = got and (out["replay"] or now - got[0] < config.CHART_REFRESH_SECONDS)
+        if got and fresh and not force:
+            out["candles"] = got[1]
+            return out
+        if out["replay"]:
+            candles, err = await run.io_bound(self.client.fetch_candles, ik, day, int(tf))
+        else:
+            candles, err = await run.io_bound(self.client.fetch_intraday_candles, ik, int(tf))
+        if candles is None:
+            out["err"] = f"candles unavailable ({err})"
+            out["candles"] = got[1] if got else []
+            return out
+        rows = [[c[0], float(c[1]), float(c[2]), float(c[3]), float(c[4]), float(c[5] or 0)] for c in candles]
+        self._chart_candles[key] = (now, rows)
+        if len(self._chart_candles) > 60:                    # keep the cache small
+            for k in sorted(self._chart_candles, key=lambda k: self._chart_candles[k][0])[:20]:
+                del self._chart_candles[k]
+        out["candles"] = rows
+        return out
+
+    def chart_ltp(self, name, strike, opt, ik=None):
+        """Live LTP of a charted option (no Upstox call): the 2 s LTP batch, else the live feed, else None."""
+        v = self.option_ltp.get((name, int(strike), opt))
+        if v is None and ik:
+            v = self.feed.ltp(ik)
+        return v
 
     # ------------------------------------------------------------------ BEP Support replay (replay.py)
     def view_monitor(self, name):

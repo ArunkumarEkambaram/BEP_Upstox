@@ -27,6 +27,7 @@ import bs_pages
 import gift_pages
 import near_bep
 import near_float
+import support_chart
 import ticker
 import page_memory
 import config
@@ -746,7 +747,7 @@ def support_page():
              "candle before it stayed clear above BEP (a breakout from below counts only after a pullback), or one "
              "candle dipped below BEP and the next closed back above. Red = one of the next 3 candles (15 min) "
              "closed below the fail level. ⭐ = first support of the day for that strike, or the first new one after its earlier rows all failed (alerts, and is added to "
-             "Order Management when inside the ATM window).").classes("text-xs opacity-70")
+             "Order Management when inside the ATM window). Click a strike for its chart.").classes("text-xs opacity-70")
 
     for name in engine.active():
         tables = {}
@@ -758,11 +759,13 @@ def support_page():
                         .props("dense flat").style("max-height: 70vh; overflow-y: auto")
                     t.add_slot("body", """
                         <q-tr :props="props" :style="props.row.bg ? {backgroundColor: props.row.bg, color: props.row.fg} : {}">
-                          <q-td key="strike" :props="props"><span class="text-weight-bold">{{ props.row.strike }}</span><span v-if="props.row.first" style="margin-left:6px">⭐<q-tooltip>First support for this strike (or the first new one after its earlier rows failed): alerted</q-tooltip></span></q-td>
+                          <q-td key="strike" :props="props"><span class="text-weight-bold cursor-pointer" @click="$parent.$emit('chart', props.row)">{{ props.row.strike }}<q-icon name="candlestick_chart" size="15px" class="q-ml-xs opacity-60"/><q-tooltip>Open the chart of this option</q-tooltip></span><span v-if="props.row.first" style="margin-left:6px">⭐<q-tooltip>First support for this strike (or the first new one after its earlier rows failed): alerted</q-tooltip></span></q-td>
                           <q-td key="ltp" :props="props">{{ props.row.ltp }}</q-td>
                           <q-td key="bep" :props="props">{{ props.row.bep }}</q-td>
                           <q-td key="time" :props="props">{{ props.row.time }}</q-td>
                         </q-tr>""")
+                    t.on("chart", lambda e, name=name, opt=opt: support_chart.open_chart(
+                        name, e.args.get("strike"), opt, (e.args.get("time") or "")[:5] or None))
                     tables[opt] = t
 
         def render(name=name, tables=tables):
@@ -820,7 +823,8 @@ def near_rows(st):
         ft = (f"{fm['start']:%H:%M}– O {fm['o']:.2f} H {fm['h']:.2f} L {fm['l']:.2f} · LTP {r['ltp']:.2f}"
               + (" · touched BEP" if fm["l"] <= b <= fm["h"] else "")) if fm else "--"
         star = " ⭐" if best.get(r["opt"]) == r["diff"] else ""
-        out.append({"id": i, "opt": f"{r['strike']} {r['opt']}{star}", "side": side, "ltp": f"{r['ltp']:.2f}",
+        out.append({"id": i, "opt": f"{r['strike']} {r['opt']}{star}", "strike": r["strike"], "o": r["opt"],
+                    "side": side, "ltp": f"{r['ltp']:.2f}",
                     "bep": f"{b:.2f}" + (" (calc)" if r.get("src") == "calc" else ""), "diff": f"{r['diff']:+.2f}",
                     "last": lt, "forming": ft, "near": abs(r["diff"]) <= near_bep.NEAR_PTS, "up": r["diff"] >= 0})
     return out
@@ -853,7 +857,7 @@ def near_bep_page():
             t = ui.table(columns=NEAR_COLUMNS, rows=[], row_key="id").classes("w-full").props("dense flat")
             t.add_slot("body", """
                 <q-tr :props="props" :style="props.row.near ? {backgroundColor: 'rgba(245,158,11,0.16)', boxShadow: 'inset 4px 0 0 #f59e0b'} : {}">
-                  <q-td key="opt" :props="props"><span class="text-weight-bold">{{ props.row.opt }}</span></q-td>
+                  <q-td key="opt" :props="props"><span v-if="props.row.strike" class="text-weight-bold cursor-pointer" @click="$parent.$emit('chart', props.row)">{{ props.row.opt }}<q-icon name="candlestick_chart" size="15px" class="q-ml-xs opacity-60"/><q-tooltip>Open the chart of this option</q-tooltip></span><span v-else class="text-weight-bold">{{ props.row.opt }}</span></q-td>
                   <q-td key="side" :props="props">{{ props.row.side }}</q-td>
                   <q-td key="ltp" :props="props">{{ props.row.ltp }}</q-td>
                   <q-td key="bep" :props="props">{{ props.row.bep }}</q-td>
@@ -861,6 +865,7 @@ def near_bep_page():
                   <q-td key="last" :props="props">{{ props.row.last }}</q-td>
                   <q-td key="forming" :props="props">{{ props.row.forming }}</q-td>
                 </q-tr>""")
+            t.on("chart", lambda e, name=name: support_chart.open_chart(name, e.args.get("strike"), e.args.get("o")))
             note = ui.label("").classes("text-xs opacity-60")
 
         def render(name=name, head=head, t=t, note=note):
@@ -934,10 +939,12 @@ def pair_cross_page():
                 <q-tr :props="props" :style="props.row.bg ? {backgroundColor: props.row.bg, color: props.row.fg} : {}">
                   <q-td v-for="col in props.cols" :key="col.name" :props="props">
                     <q-badge v-if="col.name === 'dir'" :color="props.row.buy === 'CE' ? 'green-8' : 'red-8'">{{ col.value }}</q-badge>
+                    <span v-else-if="col.name === 'up' || col.name === 'dn'" class="cursor-pointer" @click="$parent.$emit('chart', {strike: props.row[col.name + '_k'], opt: props.row[col.name + '_o']})">{{ col.value }}<q-icon name="candlestick_chart" size="15px" class="q-ml-xs opacity-60"/><q-tooltip>Open the chart of this option</q-tooltip></span>
                     <span v-else :class="col.name === 'status' || col.name === 'up' ? 'text-weight-bold' : ''">{{ col.value }}</span>
                     <q-tooltip v-if="col.name === 'status' && props.row.why">{{ props.row.why }}</q-tooltip>
                   </q-td>
                 </q-tr>""")
+            t.on("chart", lambda e, name=name: support_chart.open_chart(name, e.args.get("strike"), e.args.get("opt")))
 
         def render(name=name, t=t):
             mon = engine.view_monitor(name)
@@ -954,6 +961,7 @@ def pair_cross_page():
                     "atm": f"{r['nifty']:.2f} · {r['atm']}" if r["nifty"] is not None else f"-- · {r['atm']}",
                     "up": f"{up['strike']}{up['opt']}  BEP {up['bep']:.2f} · {up['close']:.2f}",
                     "dn": f"{dn['strike']}{dn['opt']}  BEP {dn['bep']:.2f} · {dn['close']:.2f}",
+                    "up_k": up["strike"], "up_o": up["opt"], "dn_k": dn["strike"], "dn_o": dn["opt"],
                     "ltp": (f"{lu:.2f} · {ld:.2f}" if lu is not None and ld is not None
                             else f"close {up['last']:.2f} · {dn['last']:.2f}"),
                     "pts": f"{pu:+.2f}", "best": f"{r['best_up']:+.2f}",
