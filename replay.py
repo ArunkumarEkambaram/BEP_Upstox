@@ -49,8 +49,9 @@ class ReplayClient:
         return {}, None
 
 
-def build(client, name: str, date_str: str, bep_source: str, expiry: str):
-    """Runs the replay. Returns (monitor, info_text, None) or (None, None, error)."""
+def build(client, name: str, date_str: str, bep_source: str, expiry: str, tf: int = 5):
+    """Runs the replay on `tf`-minute Support candles (1 / 3 / 5, the Support board's choice; BEP Pair cross
+    stays on 5 min). Returns (monitor, info_text, None) or (None, None, error)."""
     cfg = config.INDEXES[name]
     try:
         day = datetime.strptime(date_str, "%Y-%m-%d")
@@ -97,6 +98,7 @@ def build(client, name: str, date_str: str, bep_source: str, expiry: str):
         return None, None, "No BEP CSV uploaded: upload that day's BEP file on Setup, or choose 'Calculated'."
     mon = BepMonitor(name)
     mon.replay = True
+    mon.tf_fixed = int(tf) if int(tf) in config.SUPPORT_TF_CHOICES else 5
     mon.bep_fn = bep_fn
     if bep_source == "calc":                       # calculated: scan only the per-candle ATM windows
         mon.scan_all_csv = False
@@ -105,7 +107,7 @@ def build(client, name: str, date_str: str, bep_source: str, expiry: str):
     mon.replay_logs = res.get("logs", [])
     n_board = len(mon.support["CE"]) + len(mon.support["PE"])
     info = (f"REPLAY {day:%a %d %b %Y} · BEP {'uploaded CSV' if bep_source == 'csv' else 'calculated from the previous day closes'}"
-            f" · {n_board} support rows · {len(mon.cross.rows)} pair-cross signals · no alerts, no orders")
+            f" · {n_board} support rows ({mon.tf_fixed}-min candles) · {len(mon.cross.rows)} pair-cross signals · no alerts, no orders")
     if missing:
         info += f" · no BEP for {len(missing)} strike(s): {', '.join(str(k) for k in sorted(missing)[:8])}" \
                 + ("…" if len(missing) > 8 else "")

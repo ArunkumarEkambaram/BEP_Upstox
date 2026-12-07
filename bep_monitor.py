@@ -19,6 +19,50 @@ MAX_BACKFILL_CANDLES = 80
 FETCH_WORKERS = 8
 NOTIFY_MAX_AGE = timedelta(minutes=6)
 TICK = 0.05
+SESSION_END = dtime(15, 30)
+
+
+def support_tf_at(end) -> int:
+    """The Support board timeframe (1 / 3 / 5 min) in charge for a candle that closes at `end` (decision 59):
+    today's switch log (config.SUPPORT_TF_LOG, saved) says from when each one applies; a candle belongs to the
+    timeframe chosen before its close. Another day / no log: config.SUPPORT_TF."""
+    log = config.SUPPORT_TF_LOG if isinstance(config.SUPPORT_TF_LOG, dict) else {}
+    cur = int(config.SUPPORT_TF or CANDLE_MINUTES)
+    entries = log.get("log") or []
+    if log.get("date") != end.strftime("%Y-%m-%d") or not entries:
+        return cur
+    t = end.strftime("%H:%M:%S")
+    cur = int(entries[0][1])
+    for hms, tf in entries:
+        if hms < t:
+            cur = int(tf)
+    return cur
+
+
+def support_tfs_today(day) -> set:
+    """Every timeframe used on `day` (YYYY-MM-DD) by the switch log, plus the current one."""
+    log = config.SUPPORT_TF_LOG if isinstance(config.SUPPORT_TF_LOG, dict) else {}
+    out = {int(config.SUPPORT_TF or CANDLE_MINUTES)}
+    if log.get("date") == day:
+        out |= {int(tf) for _t, tf in log.get("log") or []}
+    return out
+
+
+class Lane:
+    """The Support board's candles of ONE timeframe (decision 59): the buckets still to process, each
+    candle's strike window / ATM / NIFTY close, and each leg's candle history. The 5-min lane always runs
+    (BEP Pair cross reads its windows and candles); a 1 / 3-min lane runs on the days it is chosen."""
+    def __init__(self, tf: int):
+        self.tf = int(tf)
+        self.candle = timedelta(minutes=self.tf)
+        self.buckets, self.last_bucket = {}, None
+        self.windows, self.atm, self.closes, self.leg_states = {}, {}, {}, {}
+
+    def last_start(self, day):
+        """The day's last candle start of this timeframe (15:30 − tf)."""
+        end = day.replace(hour=SESSION_END.hour, minute=SESSION_END.minute, second=0, microsecond=0)
+        return end - self.candle
+
 
 class BepMonitor:
     def __init__(self, name: str = "NIFTY"):
@@ -27,13 +71,12 @@ class BepMonitor:
         self.strikes = None
         self.last_recalc = None
         self.expiry = None
-        self.buckets = {}
-        self.last_bucket = None
-        
+        self.lanes = {CANDLE_MINUTES: Lane(CANDLE_MINUTES)}   # Support timeframes (decision 59); 5 min always
+        self.tf_fixed = None         # Replay: the one timeframe of that day (else the Support board's choice)
+
         self.support = {"CE": [], "PE": []}
         self._support_seq = 0
         self.quotes = {}
-        self.leg_states = {}
         
         self.first_start = None
         self.first_found = {"CE": None, "PE": None}
@@ -43,9 +86,6 @@ class BepMonitor:
         self.latest_view = {}
         self._latest_sig = None
 
-        self.candle_windows = {}
-        self.candle_atm = {}         # candle start -> ATM strike (nearest to NIFTY's close of that candle)
-        self.nifty_close = {}        # candle start -> NIFTY close
         self.new_support = []
         self._notified = set()
         
@@ -57,6 +97,60 @@ class BepMonitor:
         self._step_cache = {}
         self._client = None          # the client of the last step (live or replay), for explain_cross
 
+    # the 5-min lane's state under its old names (BEP Pair cross, tests, the engine)
+    @property
+    def _l5(self):
+        return self.lanes[CANDLE_MINUTES]
+
+    @property
+    def buckets(self):
+        return self._l5.buckets
+
+    @buckets.setter
+    def buckets(self, v):
+        self._l5.buckets = v
+
+    @property
+    def last_bucket(self):
+        return self._l5.last_bucket
+
+    @last_bucket.setter
+    def last_bucket(self, v):
+        self._l5.last_bucket = v
+
+    @property
+    def candle_windows(self):          # candle start -> the strike window (5-min candles)
+        return self._l5.windows
+
+    @property
+    def candle_atm(self):              # candle start -> ATM strike (nearest to NIFTY's close of that candle)
+        return self._l5.atm
+
+    @property
+    def nifty_close(self):             # candle start -> NIFTY close
+        return self._l5.closes
+
+    @property
+    def leg_states(self):
+        return self._l5.leg_states
+
+    def tf_at(self, end) -> int:
+        """The Support timeframe for a candle closing at `end`."""
+        return int(self.tf_fixed) if self.tf_fixed else support_tf_at(end)
+
+    def _lane(self, tf) -> Lane:
+        tf = int(tf)
+        if tf not in self.lanes:
+            self.lanes[tf] = Lane(tf)
+        return self.lanes[tf]
+
+    def _run_lanes(self, now) -> list:
+        """The lanes this step runs: 5 min always, the one in charge now, and every one used today (so a
+        restart rebuilds the same board)."""
+        tfs = {CANDLE_MINUTES, self.tf_at(now)} | ({int(self.tf_fixed)} if self.tf_fixed
+                                                   else support_tfs_today(now.strftime("%Y-%m-%d")))
+        return [self._lane(tf) for tf in sorted(tfs, reverse=True) if tf in config.SUPPORT_TF_CHOICES]
+
     def _scan_all(self) -> bool:
         return config.SUPPORT_SCAN_ALL_CSV_STRIKES if self.scan_all_csv is None else self.scan_all_csv
 
@@ -66,23 +160,21 @@ class BepMonitor:
             return self.bep_fn(client, strike)
         return bep.get_bep(client, self.expiry, strike, self.name)
 
-    def _reset_leg_state(self, strike, opt):
-        self.leg_states[(strike, opt)] = support_logic.new_leg_state()
+    def _reset_leg_state(self, strike, opt, lane=None):
+        (lane or self._l5).leg_states[(strike, opt)] = support_logic.new_leg_state()
 
     def reset_backfill(self):
-        self.buckets.clear()
-        self.last_bucket = None
+        for ln in self.lanes.values():
+            ln.buckets, ln.last_bucket = {}, None
         self._reset_support()
 
     def _reset_support(self):
         self.support = {"CE": [], "PE": []}
         self.cross.reset()
-        self.leg_states = {}
+        for ln in self.lanes.values():
+            ln.leg_states, ln.windows, ln.atm, ln.closes = {}, {}, {}, {}
         self.latest_view = {}
         self._latest_sig = None
-        self.candle_windows = {}
-        self.candle_atm = {}
-        self.nifty_close = {}
         
         self.first_start = None
         self.first_found = {"CE": None, "PE": None}
@@ -144,57 +236,76 @@ class BepMonitor:
             return
         self.quotes = quotes
 
-    def _nifty_closes(self, client, log_fn) -> dict:
-        candles, err = client.fetch_intraday_candles(self.cfg["index_key"], CANDLE_MINUTES)
+    def _nifty_closes(self, client, log_fn, minutes=CANDLE_MINUTES) -> dict:
+        candles, err = client.fetch_intraday_candles(self.cfg["index_key"], minutes)
         if not candles:
-            log_fn(f"BEP monitor {self.name}: {self.name} 5-min candles unavailable ({err}); using live window.")
+            log_fn(f"BEP monitor {self.name}: {self.name} {minutes}-min candles unavailable ({err}); using live window.")
             return {}
         return {c[0][:16]: float(c[4]) for c in candles}
 
-    def _latest_closed(self, now):
+    def _latest_closed(self, now, lane=None):
+        lane = lane or self._l5
         t = now - timedelta(seconds=config.TRACK_FINALIZE_DELAY_SECONDS)
-        cur_start = t.replace(minute=t.minute - t.minute % CANDLE_MINUTES, second=0, microsecond=0)
-        latest = cur_start - CANDLE
+        cur_start = t.replace(minute=t.minute - t.minute % lane.tf, second=0, microsecond=0)
+        latest = cur_start - lane.candle
         if latest.date() != now.date():
             return None
-        latest = min(latest, latest.replace(hour=SESSION_LAST_CANDLE.hour, minute=SESSION_LAST_CANDLE.minute))
+        latest = min(latest, lane.last_start(latest))
         first = latest.replace(hour=SESSION_FIRST_CANDLE.hour, minute=SESSION_FIRST_CANDLE.minute)
         return latest if latest >= first else None
 
+    def _pending_rows(self, tf, s) -> bool:
+        """A green row of timeframe `tf` whose fail window still covers candle `s` (its lane keeps checking it
+        after a switch to another timeframe)."""
+        mins = support_logic.fail_window_minutes()
+        return any(r.get("tf", CANDLE_MINUTES) == tf and r["state"] == "green" and not r["resolved"]
+                   and r["start"] < s and (not mins or s <= r["start"] + timedelta(minutes=mins))
+                   for opt in ("CE", "PE") for r in self.support[opt])
+
     def _schedule(self, client, now, log_fn):
-        if self.last_bucket is not None and self.last_bucket.date() != now.date():
-            self.last_bucket = None
+        if any(ln.last_bucket is not None and ln.last_bucket.date() != now.date() for ln in self.lanes.values()):
+            for ln in self.lanes.values():
+                ln.buckets, ln.last_bucket = {}, None
             self.expiry = None
             self._reset_support()
-            
-        latest = self._latest_closed(now)
+        for lane in self._run_lanes(now):
+            self._schedule_lane(client, now, log_fn, lane)
+
+    def _schedule_lane(self, client, now, log_fn, lane):
+        latest = self._latest_closed(now, lane)
         if latest is None:
             return
         first_of_day = latest.replace(hour=SESSION_FIRST_CANDLE.hour, minute=SESSION_FIRST_CANDLE.minute)
 
-        backfill = self.last_bucket is None
-        starts, s = [], (first_of_day if backfill else self.last_bucket + CANDLE)
-        limit = MAX_BACKFILL_CANDLES if backfill else MAX_CATCHUP_CANDLES
+        backfill = lane.last_bucket is None
+        starts, s = [], (first_of_day if backfill else lane.last_bucket + lane.candle)
+        limit = (MAX_BACKFILL_CANDLES if backfill else MAX_CATCHUP_CANDLES) * CANDLE_MINUTES // lane.tf
         while s <= latest and len(starts) < limit:
             starts.append(s)
-            s += CANDLE
+            s += lane.candle
         if not starts:
             return
 
-        closes = self._nifty_closes(client, log_fn)
-        
+        closes = self._nifty_closes(client, log_fn, lane.tf)
+
         for s in starts:
             nifty_close = closes.get(s.strftime("%Y-%m-%dT%H:%M"))
-            
+
             window_strikes = market_utils.build_strike_window(nifty_close, self.cfg["strike_interval"]) if nifty_close else list(self.strikes)
-            self.candle_windows[s] = set(window_strikes)
-            self.candle_atm[s] = window_strikes[len(window_strikes) // 2]
+            lane.windows[s] = set(window_strikes)
+            lane.atm[s] = window_strikes[len(window_strikes) // 2]
             if nifty_close:
-                self.nifty_close[s] = nifty_close
-            
+                lane.closes[s] = nifty_close
+
             if s == first_of_day:
                 self.first_start = s
-                
+            lane.last_bucket = s
+            # a candle of a timeframe not in charge gets no rows: its lane only keeps checking that timeframe's
+            # rows still inside their fail window (the 5-min lane keeps its windows for BEP Pair cross)
+            active = self.tf_at(s + lane.candle) == lane.tf
+            if not active and not self._pending_rows(lane.tf, s):
+                continue
+
             strikes_to_scan = window_strikes
             if self._scan_all() or (self.scan_all_csv is None and (self.first_found["CE"] is None
                                                                    or self.first_found["PE"] is None)):
@@ -202,12 +313,12 @@ class BepMonitor:
                 if csv_strikes:
                     strikes_to_scan = sorted(set(window_strikes) | csv_strikes)
 
-            self.buckets[s] = {"strikes": strikes_to_scan, "expiry": self.expiry, "done": set()}
-            self.last_bucket = s
+            lane.buckets[s] = {"strikes": strikes_to_scan, "expiry": self.expiry, "done": set(), "active": active}
 
-    def _prefetch(self, client, cache):
+    def _prefetch(self, client, cache, lane=None):
+        lane = lane or self._l5
         iks = set()
-        for b in self.buckets.values():
+        for b in lane.buckets.values():
             mapping, _ = market_utils.option_instrument_keys(client, b["expiry"], self.cfg["underlying_key"])
             mapping = mapping or {}
             for strike in b["strikes"]:
@@ -219,7 +330,7 @@ class BepMonitor:
             return
 
         def fetch(ik):
-            candles, _ = client.fetch_intraday_candles(ik, CANDLE_MINUTES)
+            candles, _ = client.fetch_intraday_candles(ik, lane.tf)
             return ik, candles or []
 
         with ThreadPoolExecutor(max_workers=FETCH_WORKERS) as ex:
@@ -228,14 +339,21 @@ class BepMonitor:
 
     def _process(self, client, now, log_fn) -> bool:
         changed = False
-        cache = {}
+        for lane in sorted(self.lanes.values(), key=lambda ln: -ln.tf):
+            cache = {}
+            self._prefetch(client, cache, lane)
+            if lane.tf == CANDLE_MINUTES:
+                self._step_cache = cache           # BEP Pair cross reuses the 5-min candles
+            if self._process_lane(client, now, lane, cache):
+                changed = True
+        return changed
+
+    def _process_lane(self, client, now, lane, cache) -> bool:
+        changed = False
         give_up = timedelta(seconds=config.TRACK_GIVE_UP_SECONDS)
-        self._prefetch(client, cache)
-        self._step_cache = cache
-        
-        for start in sorted(self.buckets):
-            b = self.buckets[start]
-            end = start + CANDLE
+        for start in sorted(lane.buckets):
+            b = lane.buckets[start]
+            end = start + lane.candle
             label = start.strftime("%H:%M")
             mapping, _ = market_utils.option_instrument_keys(client, b["expiry"], self.cfg["underlying_key"])
             mapping = mapping or {}
@@ -250,7 +368,8 @@ class BepMonitor:
                         b["done"].add(leg)
                         continue
                     
-                    res = self._evaluate_leg(client, strike, opt, ik, start, label, cache, now)
+                    res = self._evaluate_leg(client, strike, opt, ik, start, label, cache, now, lane,
+                                             b.get("active", True))
                     if res:
                         b["done"].add(leg)
                         if res == "changed":
@@ -259,74 +378,78 @@ class BepMonitor:
             if len(b["done"]) >= 2 * len(b["strikes"]) or now >= end + give_up:
                 for strike in b["strikes"]:                 # legs given up on: their sequence is broken
                     for opt in ("CE", "PE"):
-                        if (strike, opt) not in b["done"] and (strike, opt) in self.leg_states:
-                            self._reset_leg_state(strike, opt)
-                if start in self.buckets:
-                    del self.buckets[start]
+                        if (strike, opt) not in b["done"] and (strike, opt) in lane.leg_states:
+                            self._reset_leg_state(strike, opt, lane)
+                if start in lane.buckets:
+                    del lane.buckets[start]
         return changed
 
-    def _evaluate_leg(self, client, strike, opt, ik, start, label, cache, now):
+    def _evaluate_leg(self, client, strike, opt, ik, start, label, cache, now, lane=None, active=True):
+        lane = lane or self._l5
         start_key = start.strftime("%Y-%m-%dT%H:%M")
         candles = cache.get(ik, [])
         candle = next((c for c in candles if c[0][:16] == start_key), None)
 
         if candle is None:
             if any(c[0][:16] > start_key for c in candles):
-                self._reset_leg_state(strike, opt)       # a missing candle breaks the candle history
+                self._reset_leg_state(strike, opt, lane)  # a missing candle breaks the candle history
                 return True
             return False
 
         level, _src = self.get_bep(client, strike)
         if level is None:
-            self._reset_leg_state(strike, opt)
+            self._reset_leg_state(strike, opt, lane)
             return True
 
         o, l, c = float(candle[1]), float(candle[3]), float(candle[4])
 
-        window = self.candle_windows.get(start)
+        window = lane.windows.get(start)
         if window is None:
             window = set(self.strikes or [])
 
-        if (strike, opt) not in self.leg_states:
-            self._reset_leg_state(strike, opt)
-        st = self.leg_states[(strike, opt)]
-        self._seed_history(st, candles, start)
+        if (strike, opt) not in lane.leg_states:
+            self._reset_leg_state(strike, opt, lane)
+        st = lane.leg_states[(strike, opt)]
+        self._seed_history(st, candles, start, lane.candle)
 
-        if (not window or strike in window) and support_logic.qualifies(st, level, o, l, c, start, self.first_start):
-            cur, atm = self.first_found[opt], self.candle_atm.get(start)
+        if active and (not window or strike in window) \
+                and support_logic.qualifies(st, level, o, l, c, start, self.first_start, lane.candle):
+            cur, atm = self.first_found[opt], lane.atm.get(start)
             if cur is None or (self.first_found_start[opt] == start and atm is not None
                                and abs(strike - atm) < abs(cur - atm)):
                 self.first_found[opt] = strike          # first support inside the ATM window; tie -> nearest ATM
                 self.first_found_start[opt] = start
                 self.first_view = {}
 
-        changed = support_logic.check_failures(self.support[opt], strike, start, c, label)
+        changed = support_logic.check_failures(self.support[opt], strike, start, c, label, lane.tf)
         # strikes outside the window keep their candle history (support needs the candles before it,
-        # user 6 / 7 Dec: only a test of BEP from above counts) but get no row
+        # user 6 / 7 Dec: only a test of BEP from above counts) but get no row; a timeframe not in charge
+        # (decision 59) only checks its rows' fail window
         in_window = self._scan_all() or not window or strike in window
         if support_logic.process_candle(
                 st, self.support[opt], strike, opt, level, o, l, c, start, label, self.first_start,
-                lambda s, p, a, lb, lv, cl, fl, rule: self._add_support(s, p, a, lb, lv, cl, fl, rule, now),
-                allow_row=in_window):
+                lambda s, p, a, lb, lv, cl, fl, rule: self._add_support(s, p, a, lb, lv, cl, fl, rule, now, lane),
+                allow_row=in_window and active, candle=lane.candle, tf=lane.tf):
             changed = True
         return "changed" if changed else True
 
     @staticmethod
-    def _seed_history(st, candles, start):
+    def _seed_history(st, candles, start, candle=CANDLE):
         """The leg's two candles before `start` from the day's fetched candles, when its history has a gap
         (a strike that just entered the window, or a restart): support needs them (user, 6 Dec)."""
         prev = st.get("prev")
-        if prev is not None and prev["start"] + CANDLE == start:
+        if prev is not None and prev["start"] + candle == start:
             return
         by_key = {c[0][:16]: c for c in candles}
         seq = []
         for k in (2, 1):
-            s = start - k * CANDLE
+            s = start - k * candle
             c = by_key.get(s.strftime("%Y-%m-%dT%H:%M"))
             seq.append({"start": s, "o": float(c[1]), "l": float(c[3]), "c": float(c[4])} if c else None)
         st["prev2"], st["prev"] = seq
 
-    def _add_support(self, strike, opt, start, label, level, close, fail_low, rule, now):
+    def _add_support(self, strike, opt, start, label, level, close, fail_low, rule, now, lane=None):
+        lane = lane or self._l5
         self._support_seq += 1
         # alert (and a \u2b50 row) for the first support of a strike, and again once every earlier row on it failed
         is_first = not any(r["strike"] == strike and r["state"] == "green" for r in self.support[opt])
@@ -335,38 +458,41 @@ class BepMonitor:
             "id": self._support_seq, "strike": strike, "opt": opt, "bep": level,
             "time": label, "start": start, "fail_time": None, "state": "green", "ltp": close,
             "resolved": False, "active_flush_low": fail_low, "rule": rule, "close": close, "star": is_first,
+            "tf": lane.tf,
         }
         self.support[opt].append(row)
         # only a strike's 1st and 2nd support of the day alert (and reach Order Management); the 3rd and later
         # don't (user, 30 Nov). The board's star mark is unchanged.
         if nth <= 2:
-            self._queue_support_alert(row, start, now, nth)
+            self._queue_support_alert(row, start, now, nth, lane)
 
-    def star_window(self, start) -> set:
+    def star_window(self, start, lane=None) -> set:
         """Strikes whose first support gets a ⭐ Order Management card: that candle's ATM +- the Setup
         "⭐ cards: strikes each side of ATM" (star_window, 4), wider than the board's own window (user, 30 Nov).
         Without the candle's ATM: the board's window."""
-        atm = self.candle_atm.get(start)
+        lane = lane or self._l5
+        atm = lane.atm.get(start)
         if atm is None:
-            return self.candle_windows.get(start) or set(self.strikes or [])
+            return lane.windows.get(start) or set(self.strikes or [])
         n = int(config.AUTO_ORDER.get(self.name, {}).get("star_window", 4) or 0)
         step = self.cfg["strike_interval"]
         return {atm + i * step for i in range(-n, n + 1)}
 
-    def _queue_support_alert(self, row, start, now, nth=1):
+    def _queue_support_alert(self, row, start, now, nth=1, lane=None):
         if self.replay:
             return
+        lane = lane or self._l5
         try:
-            key = (start.strftime("%Y-%m-%d"), row["strike"], row["opt"], row["time"])
-            age = now - (start + CANDLE)
+            key = (start.strftime("%Y-%m-%d"), row["strike"], row["opt"], row["time"], lane.tf)
+            age = now - (start + lane.candle)
             if not (timedelta(seconds=-30) <= age <= NOTIFY_MAX_AGE):
                 return
             if not market_utils.is_market_open(now):
                 return
             if key not in self._notified:
                 self._notified.add(key)
-                window = self.star_window(start)
-                self.new_support.append({
+                window = self.star_window(start, lane)
+                self.new_support.append({"tf": lane.tf,
                     "index": self.name, "strike": row["strike"], "opt": row["opt"], "bep": row["bep"], "close": row["ltp"],
                     "time": row["time"], "rule": row["rule"], "day": start.strftime("%Y-%m-%d"),
                     "in_window": row["strike"] in window, "nth": nth,
@@ -494,7 +620,7 @@ class BepMonitor:
                 "first": e.get("star", first_id[e["strike"]][1] == e["id"]), "ltp": f"{e['ltp']:.2f}" if e.get("ltp") else "--",
                 "bep": f"{e['bep']:.2f}",
                 "time": f"{e['time']} → {e['fail_time']}" if e['state'] == 'red' and e.get('fail_time') else e['time'],
-                "kind": e["state"],
+                "kind": e["state"], "tf": f"{e.get('tf', CANDLE_MINUTES)}m",
             } for e in evs]
         return out
 
@@ -513,7 +639,7 @@ class BepMonitor:
                     "_sort": (e["start"], 0 if opt == "CE" else 1, e["strike"]),
                     "index": self.name, "opt": opt, "strike": e["strike"],
                     "first": "Yes" if e.get("star", first[(opt, e["strike"])] == (e["start"], e["id"])) else "",
-                    "bep": round(e["bep"], 2), "time": e["time"],
+                    "bep": round(e["bep"], 2), "time": e["time"], "tf": f"{e.get('tf', CANDLE_MINUTES)}m",
                     "setup": "Failed breakdown" if e.get("rule") == 1 else "Touch and go",
                     "fail_level": round(e["active_flush_low"], 2) if e.get("active_flush_low") is not None else "",
                     "status": "Failed" if failed else "Held",

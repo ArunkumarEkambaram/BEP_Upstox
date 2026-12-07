@@ -46,6 +46,7 @@ BOARD_COLUMNS = [
     {"name": "ltp", "label": "LTP", "field": "ltp", "align": "right"},
     {"name": "bep", "label": "BEP", "field": "bep", "align": "right"},
     {"name": "time", "label": "Time", "field": "time", "align": "right"},
+    {"name": "tf", "label": "TF", "field": "tf", "align": "right"},
 ]
 ORDER_COLUMNS = [
     {"name": "time", "label": "Time", "field": "time", "align": "left"},
@@ -70,7 +71,7 @@ ORDER_EXPORT_COLUMNS = [(c["field"], c["label"]) for c in ORDER_COLUMNS if c["na
     [("detail", "Detail"), ("sq", "Square-off"), ("payload", "JSON")]
 BEP_EXPORT_COLUMNS = [
     ("index", "Index"), ("opt", "Type"), ("strike", "Strike"), ("first", "First of day"),
-    ("bep", "BEP"), ("time", "Support time"), ("setup", "Setup"), ("fail_level", "Fail level"),
+    ("bep", "BEP"), ("time", "Support time"), ("tf", "Timeframe"), ("setup", "Setup"), ("fail_level", "Fail level"),
     ("status", "Status"), ("fail_time", "Failed at"), ("fail_close", "Fail close"), ("ltp", "LTP"),
 ]
 CROSS_EXPORT_COLUMNS = [
@@ -835,12 +836,50 @@ def support_toolbar(title):
         when_changed(["replay"], refresh, 0.5)
 
 
+SUPPORT_TF_LABELS = {1: "1m", 3: "3m", 5: "5m"}
+
+
+def support_tf_bar():
+    """1m | 3m | 5m above the Support board (decision 59): the candles new supports are found on, from the
+    moment it is changed (rows found before stay). Saved; the same for every browser."""
+    with ui.row().classes("w-full items-center gap-3"):
+        ui.label("Support candles").classes("text-sm font-bold")
+        tog = ui.toggle(SUPPORT_TF_LABELS, value=config.SUPPORT_TF).props("dense no-caps")
+        tog.tooltip("New supports are found on these candles from the moment you change it; rows found before "
+                    "stay (TF column). Saved and the same on every device. ⭐ cards and alerts follow it; BEP Pair "
+                    "cross and Near BEP stay on 5 min. A row fails when a candle of its own timeframe closes below "
+                    "its fail level within 15 minutes. Replay uses this choice too.")
+        note = ui.label("").classes("text-xs opacity-60")
+
+        def changed(e):
+            if engine.set_support_tf(e.value):
+                ui.notify(f"BEP Support: {SUPPORT_TF_LABELS[e.value]} candles from now on (rows found before stay).",
+                          type="info")
+
+        def refresh():
+            if tog.value != config.SUPPORT_TF:
+                tog.set_value(config.SUPPORT_TF)
+            log = config.SUPPORT_TF_LOG if isinstance(config.SUPPORT_TF_LOG, dict) else {}
+            today = datetime.now(market_utils.IST).strftime("%Y-%m-%d")
+            since = next((t for t, v in reversed(log.get("log") or []) if v == config.SUPPORT_TF), None) \
+                if log.get("date") == today else None
+            text = (f"since {since[:5]} today" if since and since != "00:00:00" else "all day") \
+                + " · 1m: about a minute after the touch, more rows and failures · BEP Pair cross stays on 5m"
+            if engine.replays:
+                text = f"Replay uses {SUPPORT_TF_LABELS[config.SUPPORT_TF]} (run it again after a change)"
+            if note.text != text:
+                note.set_text(text)
+        tog.on_value_change(changed)
+        when_changed(["board", "replay"], refresh, 1.0)
+
+
 def support_page():
     support_toolbar("BEP Support — Support board")
+    support_tf_bar()
     ui.label("Each row = a candle (red or green) that touched BEP (low <= BEP) and closed above it, coming from above: the "
              "candle before it stayed clear above BEP (a breakout from below counts only after a pullback), or one "
-             "candle dipped below BEP and the next closed back above. Red = one of the next 3 candles (15 min) "
-             "closed below the fail level. ⭐ = first support of the day for that strike, or the first new one after its earlier rows all failed (alerts, and is added to "
+             "candle dipped below BEP and the next closed back above. Red = a later candle of the row's timeframe "
+             "closed below the fail level within 15 minutes. ⭐ = first support of the day for that strike, or the first new one after its earlier rows all failed (alerts, and is added to "
              "Order Management when inside the ATM window). Click a strike for its chart.").classes("text-xs opacity-70")
 
     for name in engine.active():
@@ -857,9 +896,10 @@ def support_page():
                           <q-td key="ltp" :props="props">{{ props.row.ltp }}</q-td>
                           <q-td key="bep" :props="props">{{ props.row.bep }}</q-td>
                           <q-td key="time" :props="props">{{ props.row.time }}</q-td>
+                          <q-td key="tf" :props="props">{{ props.row.tf }}</q-td>
                         </q-tr>""")
                     t.on("chart", lambda e, name=name, opt=opt: support_chart.open_chart(
-                        name, e.args.get("strike"), opt, (e.args.get("time") or "")[:5] or None))
+                        name, e.args.get("strike"), opt, (e.args.get("time") or "")[:5] or None, e.args.get("tf")))
                     tables[opt] = t
 
         def render(name=name, tables=tables):

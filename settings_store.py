@@ -55,6 +55,13 @@ def load() -> str:
         config.BS_TIME = data["bs_time"]
     if data.get("near_strikes") in config.NEAR_BEP_CHOICES:
         config.NEAR_BEP_STRIKES = data["near_strikes"]
+    if data.get("support_tf") in config.SUPPORT_TF_CHOICES:
+        config.SUPPORT_TF = data["support_tf"]
+    tl = data.get("support_tf_log")
+    if isinstance(tl, dict) and isinstance(tl.get("log"), list):
+        config.SUPPORT_TF_LOG = {"date": str(tl.get("date") or ""),
+                                 "log": [[str(t), int(v)] for t, v in tl["log"]
+                                         if int(v) in config.SUPPORT_TF_CHOICES]}
     ti = data.get("ticker")
     if isinstance(ti, list):
         config.TICKER_ITEMS = [{"key": str(t["key"]), "label": str(t.get("label") or t["key"])}
@@ -81,6 +88,8 @@ def save() -> str:
         "gift_gap": config.GIFT_LAST_GAP,
         "near_strikes": config.NEAR_BEP_STRIKES,
         "ticker": config.TICKER_ITEMS,
+        "support_tf": config.SUPPORT_TF,
+        "support_tf_log": config.SUPPORT_TF_LOG,
     }
     try:
         tmp = PATH + ".tmp"
