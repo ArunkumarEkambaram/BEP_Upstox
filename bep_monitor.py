@@ -302,7 +302,7 @@ class BepMonitor:
 
         changed = support_logic.check_failures(self.support[opt], strike, start, c, label)
         # strikes outside the window keep their candle history (support needs the candles before it,
-        # user 6 Dec: only a test of BEP from above counts) but get no row
+        # user 6 / 7 Dec: only a test of BEP from above counts) but get no row
         in_window = self._scan_all() or not window or strike in window
         if support_logic.process_candle(
                 st, self.support[opt], strike, opt, level, o, l, c, start, label, self.first_start,
