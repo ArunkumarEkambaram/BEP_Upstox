@@ -742,7 +742,9 @@ def support_toolbar(title):
 
 def support_page():
     support_toolbar("BEP Support — Support board")
-    ui.label("Each row = a green candle touched BEP (low <= BEP) and closed above it. Red = one of the next 3 candles (15 min) "
+    ui.label("Each row = a candle (red or green) that touched BEP (low <= BEP) and closed above it, coming from above: the "
+             "candle before it stayed clear above BEP (a breakout from below counts only after a pullback), or one "
+             "candle dipped below BEP and the next closed back above. Red = one of the next 3 candles (15 min) "
              "closed below the fail level. ⭐ = first support of the day for that strike, or the first new one after its earlier rows all failed (alerts, and is added to "
              "Order Management when inside the ATM window).").classes("text-xs opacity-70")
 
