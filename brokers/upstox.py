@@ -18,8 +18,13 @@ orders sent through an API (UDAPI1158).
 
 Retries: a place is NEVER retried (a retry could double the order). Modify and cancel are retried once, only on a
 network error (no reply at all).
+
+IPv4 only (user, 7 Dec): every call here goes out over IPv4 (`IPv4Http`). Upstox checks the order calls against
+the static IPv4 addresses registered in the Upstox app; the dual-stack cloud server otherwise used IPv6 and every
+Live order was refused with UDAPI1154 ("request origin IP 2406:da1a:..."). A new connection per call, as before.
 """
 import requests
+from requests.adapters import HTTPAdapter
 
 from . import base
 
@@ -51,6 +56,27 @@ def map_status(text: str) -> str:
     return _STATUS.get((text or "").strip().lower(), base.UNKNOWN)
 
 
+class IPv4Adapter(HTTPAdapter):
+    """Connects over IPv4 only: the socket is bound to 0.0.0.0, so an IPv6 address of the host fails to bind and
+    urllib3 moves on to the host's IPv4 address."""
+
+    def init_poolmanager(self, *args, **kwargs):
+        kwargs["source_address"] = ("0.0.0.0", 0)
+        super().init_poolmanager(*args, **kwargs)
+
+
+class IPv4Http:
+    """`requests`-like `.request()` over IPv4 only. A fresh session per call (like `requests.request`): no kept-alive
+    connection that could have gone stale between two orders."""
+
+    @staticmethod
+    def request(method, url, **kw):
+        with requests.Session() as s:
+            s.mount("https://", IPv4Adapter())
+            s.mount("http://", IPv4Adapter())
+            return s.request(method, url, **kw)
+
+
 class UpstoxBroker:
     name = "Upstox"
 
@@ -64,7 +90,7 @@ class UpstoxBroker:
         self.algo_name = (algo_name or "").strip()
         self.market_protection = int(market_protection)
         self.timeout = timeout
-        self._http = session or requests
+        self._http = session or IPv4Http()
         self._known = {}            # order_id -> last known fields (modify needs them; the sandbox has no status)
         caps = {base.CAP_MODIFY, base.CAP_CANCEL_BY_ID, base.CAP_STOP_MARKET}
         if not self.sandbox:
@@ -120,7 +146,8 @@ class UpstoxBroker:
             code = e.get("errorCode") or e.get("error_code") or ""
             msg = e.get("message") or str(e)
             if code == "UDAPI1154":
-                msg += " - register this computer's / server's static IP in your Upstox app"
+                msg += (" - register this computer's / server's static IPv4 in your Upstox app (the app sends orders "
+                        "over IPv4 only)")
             return code, msg
         return "", f"HTTP {http_status}: {str(raw)[:200]}"
 
