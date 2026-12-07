@@ -623,7 +623,9 @@ def dashboard_page():
 
     with ui.row().classes("w-full gap-4"):
         stats = {}
-        for key, label in (("funds", "Funds available ₹"), ("window", "Strike window"), ("pnl", "Today P&L ₹"),
+        # Funds and Today P&L side by side, only the amount on them; the details are in a hover tooltip
+        # (user, 7 Dec). The other cards keep their line under the value.
+        for key, label in (("funds", "Funds available ₹"), ("pnl", "Today P&L ₹"), ("window", "Strike window"),
                            ("points", "Captured points"), ("orders", "Orders today")):
             with ui.card().classes("flex-1 min-w-[170px]"):
                 with ui.row().classes("items-center w-full no-wrap gap-0"):
@@ -637,10 +639,27 @@ def dashboard_page():
                                 .props("flat round dense size=sm") as eye:
                             stats[key + "_tip"] = ui.tooltip("Hide")
                         stats[key + "_eye"], eye.hid = eye, False
-                stats[key] = ui.label("--").classes("stat-value whitespace-nowrap")
-                stats[key + "_sub"] = ui.label("").classes("text-xs opacity-60")
-                if key == "pnl":
-                    stats["pnl_acct"] = ui.label("").classes("text-xs opacity-60")
+                if key in hidden_keys:
+                    with ui.row().classes("items-center no-wrap gap-1"):
+                        with ui.label("--").classes("stat-value whitespace-nowrap") as val:
+                            stats[key + "_info"] = ui.tooltip("").classes("whitespace-pre-line")
+                        stats[key] = val
+                        with ui.icon("error_outline").classes("text-base opacity-50") as warn:
+                            stats[key + "_errtip"] = ui.tooltip("")
+                        warn.set_visibility(False)
+                        stats[key + "_err"] = warn
+                else:
+                    stats[key] = ui.label("--").classes("stat-value whitespace-nowrap")
+                    stats[key + "_sub"] = ui.label("").classes("text-xs opacity-60")
+
+    def put(el, text):                                   # send a text only when it changed
+        if el.text != text:
+            el.set_text(text)
+
+    def show_err(key, err):
+        put(stats[key + "_errtip"], err or "")
+        if stats[key + "_err"].visible != bool(err):
+            stats[key + "_err"].set_visibility(bool(err))
 
     def show_eye(key):
         hid, eye = is_hidden(key), stats[key + "_eye"]
@@ -656,39 +675,40 @@ def dashboard_page():
         if engine.funds_due():
             background_tasks.create(engine.refresh_funds())
         f = getattr(engine, "funds", None) or {}
+        show_err("funds", f.get("err"))
         if show_eye("funds"):
-            stats["funds"].set_text(HIDDEN_MONEY)
-            stats["funds_sub"].set_text("hidden · 👁 to show")
+            put(stats["funds"], HIDDEN_MONEY)
+            put(stats["funds_info"], "Hidden · 👁 to show")
         elif f.get("available") is not None:
-            stats["funds"].set_text(f"{f['available']:,.2f}")
+            put(stats["funds"], f"{f['available']:,.2f}")
             at = f.get("at")
-            stats["funds_sub"].set_text(f"Used ₹{f.get('used') or 0:,.2f} · Pay-in ₹{f.get('payin') or 0:,.2f}"
-                                        f" · Upstox account" + (f" · {at:%H:%M:%S}" if at else "")
-                                        + (f" · {f['err']}" if f.get("err") else ""))
+            put(stats["funds_info"], f"Used ₹{f.get('used') or 0:,.2f} · Pay-in ₹{f.get('payin') or 0:,.2f}"
+                                     " · Upstox account" + (f" · read {at:%H:%M:%S}" if at else ""))
         else:
-            stats["funds"].set_text("--")
-            stats["funds_sub"].set_text(f.get("err") or ("Upstox account · reading…" if engine.connected
-                                                         else "Connect Upstox on Setup"))
+            put(stats["funds"], "--")
+            put(stats["funds_info"], "Upstox account · reading…" if engine.connected else "Connect Upstox on Setup")
         stats["window"].set_text(f"{min(mon.strikes)}–{max(mon.strikes)}" if mon and mon.strikes else "--")
-        mp = engine.mode_pnl()
-        stats["pnl"].classes(remove="text-green-6 text-red-6")
         mode = brokers.MODE_LABELS.get(config.BROKER_MODE, config.BROKER_MODE)
+        mp = engine.mode_pnl()
         acct = getattr(engine, "acct_pnl", None) or {}
-        if show_eye("pnl"):
-            stats["pnl"].set_text(HIDDEN_MONEY)
-            stats["pnl_sub"].set_text(f"{mode} orders · hidden · 👁 to show")
-            stats["pnl_acct"].set_text("")
-        else:
-            stats["pnl"].set_text(f"{mp['total']:,.2f}")
-            stats["pnl"].classes(add="text-green-6" if mp["total"] >= 0 else "text-red-6")
-            stats["pnl_sub"].set_text(f"{mode} orders · closed {rupee(mp['pnl'])} · open {rupee(mp['open_pnl'])}")
-            if config.BROKER_MODE == "live" and acct.get("pnl") is not None:
-                at = acct.get("at")
-                stats["pnl_acct"].set_text(f"Upstox account {rupee(acct['pnl'])} ({acct.get('n', 0)} position(s)"
-                                           + (f", {at:%H:%M:%S}" if at else "") + ")"
-                                           + (f" · {acct['err']}" if acct.get("err") else ""))
-            else:
-                stats["pnl_acct"].set_text((acct.get("err") or "") if config.BROKER_MODE == "live" else "")
+        live = config.BROKER_MODE == "live"
+        app_line = f"{mode} orders in this app: {rupee(mp['total'])} (closed {rupee(mp['pnl'])}" \
+                   f" · open {rupee(mp['open_pnl'])})"
+        if live and acct.get("pnl") is not None:         # Live: Upstox's own figure, like the Upstox app
+            total, at = acct["pnl"], acct.get("at")
+            info = (f"Upstox account ({acct.get('n', 0)} position(s)" + (f", read {at:%H:%M:%S}" if at else "")
+                    + ")\n" + app_line)
+        else:                                            # Dry run / Sandbox, or Upstox not read: the app's
+            total = mp["total"]
+            info = app_line + ("\nUpstox account P&L not read yet" if live else "")
+        show_err("pnl", acct.get("err") if live else None)
+        hid = show_eye("pnl")
+        colour = "" if hid else ("text-green-6" if total >= 0 else "text-red-6")
+        if getattr(stats["pnl"], "colour", None) != colour:
+            stats["pnl"].classes(remove="text-green-6 text-red-6", add=colour)
+            stats["pnl"].colour = colour
+        put(stats["pnl"], HIDDEN_MONEY if hid else f"{total:,.2f}")
+        put(stats["pnl_info"], "Hidden · 👁 to show" if hid else info)
         s = engine.pnl_summary()
         stats["points"].set_text(f"{s['points']:+.2f}")
         stats["points_sub"].set_text(f"{s['wins']} of {s['closed']} closed trades won")
