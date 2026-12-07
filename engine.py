@@ -1733,6 +1733,24 @@ class Engine:
         self.bump("board")
         return True
 
+    ADD_CARD_KINDS = {"star": ("STAR_ADD_CARDS", "\u2b50 cards (BEP Support)", "board"),
+                      "cross": ("BEP_CROSS_ADD_PAIR", "BEP cross cards (BEP Pair cross)", "cross")}
+
+    def set_add_cards(self, kind: str, on: bool) -> bool:
+        """Decision 60: switch whether new BEP Support \u2b50 / BEP Pair cross signals add an Order Management card.
+        Saved; cards already there stay. Returns True when it changed."""
+        attr, what, ver = self.ADD_CARD_KINDS[kind]
+        on = bool(on)
+        if getattr(config, attr, True) == on:
+            return False
+        setattr(config, attr, on)
+        settings_store.save()
+        self.log(f"Order Management: add {what} {'ON' if on else 'OFF'}"
+                 + ("" if on else " - new signals still show, alert and log, but add no card; cards already there stay")
+                 + ".")
+        self.bump(ver)
+        return True
+
     async def run_replay(self, date_str: str, bep_source: str) -> str:
         """Rebuilds the Support board + BEP Pair cross of a past day. Returns an error text, or "" when done."""
         if not self.connected:
@@ -1787,6 +1805,8 @@ class Engine:
         for sig in signals:
             self.log(notifier.cross_label(sig))
             if not getattr(config, "BEP_CROSS_ADD_PAIR", True):
+                self.log(f"{name} BEP Pair cross {sig['time']} not added to Order Management "
+                         f"(Add BEP cross cards OFF).")
                 continue
             row, why = self.watches[name].add_cross_pair(sig)
             if row:
@@ -1803,6 +1823,10 @@ class Engine:
     def _add_star_rows(self, name, events) -> bool:
         cw, added = self.watches[name], False
         for e in events or []:
+            if not getattr(config, "STAR_ADD_CARDS", True):
+                self.log(f"{name} \u2b50 {e['strike']}{e['opt']} at {e['time']} not added to Order Management "
+                         f"(Add \u2b50 cards OFF).")
+                continue
             if not e.get("in_window"):
                 n = config.AUTO_ORDER.get(name, {}).get("star_window", 4)
                 self.log(f"{name} ⭐ {e['strike']}{e['opt']} at {e['time']} not added to Order Management "

@@ -140,13 +140,19 @@ SUPPORT_TF_CHOICES = (1, 3, 5)
 SUPPORT_TF = 5
 SUPPORT_TF_LOG = {}
 
+# Order Management cards from BEP Support ⭐ (decision 60): switch above the Support board ("Add ⭐ cards"), saved
+# ("add_star_cards"). OFF: a first support still shows on the board, alerts and is logged, but adds no card.
+STAR_ADD_CARDS = True
+
 
 # BEP Pair cross (BEP Support > BEP Pair cross, pair_cross.py): a CE and a PE near ATM split around their BEPs.
 BEP_CROSS_ITM_STRIKES = 2        # the buy leg (closing above BEP) may be ATM or up to this many strikes ITM
 BEP_CROSS_TOUCH_TOL = 1.0         # a leg "touched" its BEP when low <= BEP + this and high >= BEP - this
 BEP_CROSS_TOUCH_CANDLES = 3       # the touch must be on the signal candle or the 2 candles before it
 BEP_CROSS_WATCH_CANDLES = 6       # watched for 6 candles (30 min) after the signal: HELD or FAILED
-BEP_CROSS_ADD_PAIR = True         # a live signal also adds a TRIGGERED Pair row to Order Management (buffer 0)
+BEP_CROSS_ADD_PAIR = True         # a live signal also adds a TRIGGERED Pair row to Order Management (buffer 0);
+                                  # switch above the BEP Pair cross table ("Add BEP cross cards", decision 60), saved
+                                  # ("add_cross_cards")
 
 # ---------------------------------------------------------------- ORDERS (broker layer, BEP Upstox PR 3)
 AUTO_ORDER_DRY_RUN = True         # True while the order mode is "dry" (set with BROKER_MODE; the app starts there)
