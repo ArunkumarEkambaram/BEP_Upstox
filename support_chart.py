@@ -157,21 +157,26 @@ def summary(candles: list, bep, opt: str, strike) -> str:
     return s
 
 
-def open_chart(name: str, strike, opt: str, focus: str = None):
+def open_chart(name: str, strike, opt: str, focus: str = None, tf=None):
     """The popup. Built on the page layout (not inside a table row), so a table redraw can't close it."""
     try:
         strike = int(float(strike))
     except (TypeError, ValueError):
         ui.notify("No strike to chart.", type="warning")
         return
-    state = {"opt": opt, "tf": SUPPORT_TF, "data": None, "focus": focus}
+    try:
+        tf = int(str(tf).rstrip("m")) if tf else SUPPORT_TF          # the clicked row's timeframe (decision 59)
+    except ValueError:
+        tf = SUPPORT_TF
+    tf = tf if tf in TF_CHOICES else SUPPORT_TF
+    state = {"opt": opt, "tf": tf, "data": None, "focus": focus}
     with ui.context.client.layout, ui.dialog() as dlg, \
             ui.card().classes("p-3").style("width: min(1150px, 96vw); max-width: 96vw"):
         with ui.row().classes("w-full items-center gap-3 no-wrap"):
             title = ui.label("").classes("text-lg font-bold")
             ui.space()
             opt_t = ui.toggle(["CE", "PE"], value=opt).props("dense no-caps")
-            tf_t = ui.toggle(TF_CHOICES, value=SUPPORT_TF).props("dense no-caps")
+            tf_t = ui.toggle(TF_CHOICES, value=tf).props("dense no-caps")
             ui.button(icon="refresh", on_click=lambda: load(True)).props("flat round dense") \
                 .tooltip("Read the candles again now")
             ui.button(icon="close", on_click=dlg.close).props("flat round dense")

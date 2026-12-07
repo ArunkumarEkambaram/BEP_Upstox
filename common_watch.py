@@ -110,7 +110,7 @@ class CommonWatch:
         self._roll_day(now)
         strike, opt = int(ev["strike"]), ev["opt"]
         same = [r for r in self.rows if r.get("source") == "star" and r["strike"] == strike and r["opt"] == opt]
-        if any(r["trig_time"] == ev["time"] for r in same):
+        if any(r["trig_time"] == ev["time"] and r.get("tf", 5) == ev.get("tf", 5) for r in same):
             return None, "same"
         if any(self.star_ordered(r) for r in same):
             return None, "ordered"
@@ -121,7 +121,8 @@ class CommonWatch:
                 self.rows = [x for x in self.rows if x["id"] not in drop]
             r.update(price=round(float(ev["bep"]), 2), status="triggered", last_close=float(ev["close"]),
                      last_time=ev["time"], trig_time=ev["time"], trig_close=float(ev["close"]), fail_time="",
-                     fail_close=None, order_status="", order_id=None, added_at=now.isoformat())
+                     fail_close=None, order_status="", order_id=None, added_at=now.isoformat(),
+                     tf=int(ev.get("tf") or 5))
             r.pop("pending", None)
             self.save()
             return r, "replaced"
@@ -136,7 +137,8 @@ class CommonWatch:
             return None
         self._seq += 1
         row = {"id": self._seq, "index": self.index, "strike": int(ev["strike"]), "opt": ev["opt"],
-               "price": round(float(ev["bep"]), 2), "tf": 5, "added_at": now.isoformat(), "status": "triggered",
+               "price": round(float(ev["bep"]), 2), "tf": int(ev.get("tf") or 5), "added_at": now.isoformat(),
+               "status": "triggered",
                "source": "star", "baseline": "star", "last_done": None, "prev_close": None,
                "last_close": float(ev["close"]), "last_time": ev["time"], "trig_time": ev["time"],
                "trig_close": float(ev["close"]), "fail_time": "", "fail_close": None, "order_status": ""}
@@ -184,7 +186,8 @@ class CommonWatch:
         for r in self.rows:
             if r.get("source") != "star" or r["status"] != "triggered":
                 continue
-            b = next((e for e in support.get(r["opt"], []) if e["strike"] == r["strike"] and e["time"] == r["trig_time"]), None)
+            b = next((e for e in support.get(r["opt"], []) if e["strike"] == r["strike"] and e["time"] == r["trig_time"]
+                      and e.get("tf", 5) == r.get("tf", 5)), None)
             if b and b.get("state") == "red":
                 r.update(status="failed", fail_time=b.get("fail_time") or "", fail_close=b.get("fail_close"))
                 changed = True
@@ -863,7 +866,9 @@ class CommonWatch:
                     "Manual LIMIT entry" if r.get("entry_mode") == "limit" else "Manual entry") \
                 + f" added {r['trig_time']}"
         if r.get("source") == "star":
-            text = f"\u2b50 support at {r['trig_time']}, close {r['trig_close']:.2f}"
+            tfm = int(r.get("tf") or 5)
+            text = f"\u2b50 support at {r['trig_time']}" + (f" ({tfm}-min candle)" if tfm != 5 else "") \
+                + f", close {r['trig_close']:.2f}"
             if r["status"] == "failed":
                 fc = r.get("fail_close")
                 text += f" \u2192 failed at {r['fail_time']}" + (f", close {fc:.2f}" if fc is not None else "")

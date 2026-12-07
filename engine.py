@@ -1714,6 +1714,25 @@ class Engine:
         """The monitor the BEP Support pages show: the replayed past day, else the live one."""
         return self.replays.get(name) or self.monitors[name]
 
+    def set_support_tf(self, tf: int, now=None) -> bool:
+        """Support board timeframe 1 / 3 / 5 min (decision 59): from now on new supports are found on `tf`
+        candles; rows found before stay. Logged in today's switch log (saved, so a restart rebuilds the same
+        board). Returns True when it changed."""
+        tf = int(tf)
+        if tf not in config.SUPPORT_TF_CHOICES or tf == config.SUPPORT_TF:
+            return False
+        now = now or _now()
+        day = now.strftime("%Y-%m-%d")
+        log = config.SUPPORT_TF_LOG if isinstance(config.SUPPORT_TF_LOG, dict) \
+            and config.SUPPORT_TF_LOG.get("date") == day else {"date": day, "log": [["00:00:00", config.SUPPORT_TF]]}
+        log = {"date": day, "log": list(log.get("log") or []) + [[now.strftime("%H:%M:%S"), tf]]}
+        old, config.SUPPORT_TF, config.SUPPORT_TF_LOG = config.SUPPORT_TF, tf, log
+        settings_store.save()
+        self.log(f"BEP Support: {old}-min -> {tf}-min candles from {now:%H:%M:%S} (rows found before stay; "
+                 f"BEP Pair cross and Near BEP stay on 5 min).")
+        self.bump("board")
+        return True
+
     async def run_replay(self, date_str: str, bep_source: str) -> str:
         """Rebuilds the Support board + BEP Pair cross of a past day. Returns an error text, or "" when done."""
         if not self.connected:
@@ -1726,7 +1745,7 @@ class Engine:
             out = {}
             for name in self.active():
                 mon, info, err = await run.io_bound(replay.build, self.client, name, date_str, bep_source,
-                                                    self.monitors[name].expiry)
+                                                    self.monitors[name].expiry, config.SUPPORT_TF)
                 if err:
                     self.log(f"{name} replay {date_str}: {err}")
                     return err
@@ -1789,7 +1808,7 @@ class Engine:
                 self.log(f"{name} ⭐ {e['strike']}{e['opt']} at {e['time']} not added to Order Management "
                          f"(outside the ⭐ window: ATM \u00b1 {n} strikes, Setup).")
                 continue
-            if cw.cross_twin(e["strike"], e["opt"], e["time"]):
+            if e.get("tf", 5) == 5 and cw.cross_twin(e["strike"], e["opt"], e["time"]):
                 self.log(f"{name} \u2b50 {e['strike']}{e['opt']} at {e['time']} not added to Order Management "
                          f"(BEP cross Pair card on the same option, same candle).")
                 continue

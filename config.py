@@ -129,8 +129,16 @@ ALERTS_PAUSED = False
 # False = only strikes inside that candle's ATM window.
 SUPPORT_SCAN_ALL_CSV_STRIKES = True
 
-# BEP Support failure window: 3 = 15 minutes.
+# BEP Support failure window: 3 five-minute candles = 15 minutes, on every timeframe (1m: 15 candles, 3m: 5).
 SUPPORT_FAIL_WINDOW_CANDLES = 3
+
+# BEP Support board timeframe (decision 59): 1 / 3 / 5-min candles, chosen above the board, saved ("support_tf").
+# SUPPORT_TF_LOG = today's switches {"date": "YYYY-MM-DD", "log": [["HH:MM:SS", tf], ...]} (saved): a candle
+# belongs to the timeframe chosen before its close, so rows found before a switch stay and a restart rebuilds
+# the same board. BEP Pair cross and Near BEP stay on 5-min candles.
+SUPPORT_TF_CHOICES = (1, 3, 5)
+SUPPORT_TF = 5
+SUPPORT_TF_LOG = {}
 
 
 # BEP Pair cross (BEP Support > BEP Pair cross, pair_cross.py): a CE and a PE near ATM split around their BEPs.
