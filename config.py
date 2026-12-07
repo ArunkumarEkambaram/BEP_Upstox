@@ -82,6 +82,12 @@ GIFT_EXPIRY_WEEKDAY = 1
 GIFT_GAP_SAVE_SECONDS = 300
 # BEP Support > Near BEP: strikes compared around ATM (5 / 7 / 9 / 11 = ATM +- 2 .. 5); saved ("near_strikes")
 NEAR_BEP_STRIKES = 5
+
+# BEP Support strike chart popup (support_chart.py): click a strike on the Support board, BEP Pair cross or
+# Near BEP. Today's candles are fetched again at most every CHART_REFRESH_SECONDS while the popup is open; the
+# forming candle follows the live LTP every CHART_LTP_SECONDS (no Upstox call).
+CHART_REFRESH_SECONDS = 30
+CHART_LTP_SECONDS = 2
 NEAR_BEP_CHOICES = (5, 7, 9, 11)
 BS_REFRESH_SECONDS = 5
 # Model: "bs" = Black-Scholes on the spot, "b76" = Black-76 on the forward implied by the option chain (put-call
