@@ -2460,6 +2460,34 @@ def card_rank(r) -> int:
     return 1
 
 
+def is_completed(r, order=None) -> bool:
+    """Placed and finished (user, 8 Dec): EXITED (any reason) or CANCELLED before a fill. These fold into the
+    collapsed "Completed (n)" section of Manual Entry and Pair & \u2b50 (an expired card is not counted here)."""
+    state = card_state(r, order if order is not None else engine.row_order(r))
+    return state == "CANCELLED" or state.startswith("EXITED")
+
+
+def completed_title(rows) -> str:
+    """'Completed (3) · P&L +₹1,250.00' (the P&L of those cards' orders; left out when none is known)."""
+    vals = [trade_tracker._f((engine.row_order(r) or {}).get("pnl")) for r in rows]
+    vals = [v for v in vals if v is not None]
+    if not vals:
+        return f"Completed ({len(rows)})"
+    tot = round(sum(vals), 2)
+    sign = "+" if tot >= 0 else "\u2212"
+    return f"Completed ({len(rows)}) \u00b7 P&L {sign}\u20b9{abs(tot):,.2f}"
+
+
+def fold(key, title, icon):
+    """Collapsed section (Completed / Expired / Failed): closed at first; once opened it stays open while you stay
+    on the page (app.storage.client), so a list redraw doesn't close it again (user, 8 Dec)."""
+    store = app.storage.client.setdefault("om_fold", {})
+    exp = ui.expansion(title, icon=icon, value=bool(store.get(key))).classes("w-full") \
+        .props("dense header-class=text-grey-5")
+    exp.on_value_change(lambda e, key=key: store.__setitem__(key, bool(e.value)))
+    return exp
+
+
 def card_list(name, rows, place, live, empty_text, ranked=False, notes=None):
     if not rows:
         ui.label(empty_text).classes("text-sm opacity-70")
@@ -2662,9 +2690,11 @@ def limit_sanity_ok(price, ltp, then) -> bool:
     return False
 
 
-def om_list(name, title, icon, draw):
+def om_list(name, title, icon, draw, kind=None):
     """One Order Management list for an index: cards (default) or the compact table. Redrawn when the
-    engine's watch rows change; LTP / Entry / P&L / status on the cards refresh every second without a redraw."""
+    engine's watch rows change; LTP / Entry / P&L / status on the cards refresh every second without a redraw.
+    kind ("manual" / "pairstar"): also redrawn when a card becomes completed (an exit / cancel changes the order,
+    not always the cards), so it moves into the Completed section (user, 8 Dec)."""
     card_title(f"{name} — {title}", icon)
     holder = ui.column().classes("w-full gap-3")
     live = []
@@ -2682,7 +2712,17 @@ def om_list(name, title, icon, draw):
                 draw(place, live, False)
     when_changed(["watch"], render)
 
+    def done_ids():
+        return tuple(r["id"] for r in om_rows(kind, name) if is_completed(r)) if kind else ()
+    seen = {"done": done_ids()}
+
     def tick():
+        if kind:
+            now = done_ids()
+            if now != seen["done"]:
+                seen["done"] = now
+                render()
+                return
         for fn in list(live):
             try:
                 fn()
@@ -2852,29 +2892,35 @@ def pair_star_page():
             # FAILED before any order (user, 1 Dec): folded away like Expired; ordered cards stay in the list
             failed = [r for r in shown if card_state(r, engine.row_order(r)) == "FAILED"]
             shown = [r for r in shown if card_state(r, engine.row_order(r)) != "FAILED"]
+            done = [r for r in shown if is_completed(r)]       # exited / cancelled (user, 8 Dec): folded away
+            shown = [r for r in shown if not is_completed(r)]
             empty = ("No pairs or \u2b50 yet - add a pair above; \u2b50 and BEP cross cards appear automatically."
                      if PS_FILTER["kind"] == "all" else "No cards of this type.")
             notes = same_option_notes(rows)
             if compact:
                 pairstar_section(shown, place, name, notes, empty)
             else:
-                card_list(name, shown, place, live, empty, ranked=True, notes=notes)
+                card_list(name, shown, place, live, empty if not done else "No open cards.", ranked=True,
+                          notes=notes)
+            if done and not compact:
+                with fold(f"ps_done:{name}", completed_title(done), "task_alt"):
+                    ui.label("Placed and finished: exited (SL / Target / trail / square-off / 15:15) or cancelled "
+                             "before a fill. Delete removes a card for good.").classes("text-xs opacity-60")
+                    card_list(name, done, place, live, "", ranked=False, notes=notes)
             if expired:                              # not placed / not filled in time (Engine.expire_cards)
                 mins = config.AUTO_ORDER[name].get("expire_min", 15)
-                with ui.expansion(f"Expired ({len(expired)})", icon="timer_off").classes("w-full") \
-                        .props("dense header-class=text-grey-5"):
+                with fold(f"ps_expired:{name}", f"Expired ({len(expired)})", "timer_off"):
                     ui.label(f"Not placed within {mins} min of the trigger, or armed / sent and not filled within "
                              f"{mins} min (Setup \u203a Order Management). Delete removes a card for good.") \
                         .classes("text-xs opacity-60")
                     card_list(name, expired, place, live, "", ranked=False, notes=notes)
             if failed:
-                with ui.expansion(f"Failed ({len(failed)})", icon="block").classes("w-full") \
-                        .props("dense header-class=text-grey-5"):
+                with fold(f"ps_failed:{name}", f"Failed ({len(failed)})", "block"):
                     ui.label("The setup broke before an order was placed (e.g. the leg closed back below its BEP / "
                              "price, or the \u2b50 board row failed). The reason is on each card. Delete removes a "
                              "card for good.").classes("text-xs opacity-60")
                     card_list(name, failed, place, live, "", ranked=True, notes=notes)
-        om_list(name, "pairs and first supports", "visibility", draw)
+        om_list(name, "pairs and first supports", "visibility", draw, kind="pairstar")
 
 
 PS_FILTER = {"kind": "all"}                       # Pair & \u2b50 page filter, shared by every tab
@@ -3172,12 +3218,19 @@ def manual_page():
 
         def draw(place, live, compact, name=name):
             rows = om_rows("manual", name)
-            empty = "No manual entries yet - add one above."
+            done = [r for r in rows if is_completed(r)]        # exited / cancelled (user, 8 Dec): folded away
+            rows = [r for r in rows if not is_completed(r)]
+            empty = "No open manual entries - add one above." if done else "No manual entries yet - add one above."
             if compact:
                 section(f"Manual Entry ({len(rows)})", "edit_note", rows, empty, place, name)
-            else:
-                card_list(name, rows, place, live, empty)
-        om_list(name, "manual entries", "edit_note", draw)
+                return
+            card_list(name, rows, place, live, empty)
+            if done:
+                with fold(f"manual_done:{name}", completed_title(done), "task_alt"):
+                    ui.label("Placed and finished: exited (SL / Target / trail / square-off / 15:15) or cancelled "
+                             "before a fill. Delete removes a card for good.").classes("text-xs opacity-60")
+                    card_list(name, done, place, live, "")
+        om_list(name, "manual entries", "edit_note", draw, kind="manual")
 
 
 # ====================================================================== Orders
