@@ -897,7 +897,7 @@ def add_cards_switch(kind: str):
     ("cross") signals, above that page's table."""
     attr, _what, ver = engine.ADD_CARD_KINDS[kind]
     label, tip = ADD_CARDS_TEXT[kind]
-    with ui.row().classes("w-full items-center gap-2"):
+    with ui.row().classes("items-center gap-2"):
         sw = ui.switch(label, value=getattr(config, attr, True)).props("dense")
         sw.tooltip(tip)
         note = ui.label("").classes("text-xs")
@@ -910,7 +910,47 @@ def add_cards_switch(kind: str):
             on = getattr(config, attr, True)
             if sw.value != on:
                 sw.set_value(on)
-            text = "" if on else "cards OFF: signals alert and log only"
+            text = "" if on else "cards OFF: no new cards"
+            if note.text != text:
+                note.set_text(text)
+                note.classes(replace="text-xs " + ("" if on else "text-amber-5"))
+        sw.on_value_change(changed)
+        refresh()
+        when_changed([ver], refresh, 1.0)
+
+
+ALERTS_TEXT = {
+    "support": ("Alerts", "BEP Support / \u2b50 support alerts (toast + browser / phone notification). OFF: the board rows, "
+                "\u2b50 cards (their own switch) and Log lines stay, only the alert is not shown. Order alerts are "
+                "never muted here; the header bell still pauses every alert. Saved, the same on every device."),
+    "cross": ("Alerts", "BEP Pair cross signal alerts (toast + browser / phone notification). OFF: the table rows, BEP "
+              "cross cards (their own switch) and Log lines stay, only the alert is not shown. Order alerts are never "
+              "muted here; the header bell still pauses every alert. Saved, the same on every device."),
+    "pair": ("Alerts (card triggers)", "Pair card trigger alerts ('CE triggered \u2192 Place order'). OFF: the cards "
+             "still turn TRIGGERED and the Log has the line, only the alert is not shown. Order alerts (placed, "
+             "AUTO ORDER, exits, NO SL, expired, max loss / trades) are never muted here; the header bell still "
+             "pauses every alert. Saved, the same on every device."),
+}
+
+
+def alerts_switch(kind: str):
+    """Decision 64: a page's signal alerts ON / OFF (BEP Support, BEP Pair cross, Pair & \u2b50 triggers)."""
+    attr, _what, ver = engine.ALERT_KINDS[kind]
+    label, tip = ALERTS_TEXT[kind]
+    with ui.row().classes("items-center gap-2"):
+        sw = ui.switch(label, value=getattr(config, attr, True)).props("dense")
+        sw.tooltip(tip)
+        note = ui.label("").classes("text-xs")
+
+        def changed(e):
+            if engine.set_alerts(kind, e.value):
+                ui.notify(f"{engine.ALERT_KINDS[kind][1]}: {'ON' if e.value else 'OFF'}", type="info")
+
+        def refresh():
+            on = getattr(config, attr, True)
+            if sw.value != on:
+                sw.set_value(on)
+            text = "" if on else "alerts OFF: signals log only"
             if note.text != text:
                 note.set_text(text)
                 note.classes(replace="text-xs " + ("" if on else "text-amber-5"))
@@ -922,7 +962,9 @@ def add_cards_switch(kind: str):
 def support_page():
     support_toolbar("BEP Support — Support board")
     support_tf_bar()
-    add_cards_switch("star")
+    with ui.row().classes("w-full items-center gap-6"):
+        add_cards_switch("star")
+        alerts_switch("support")
     ui.label("Each row = a candle (red or green) that touched BEP (low <= BEP) and closed above it, coming from above: the "
              "candle before it stayed clear above BEP (a breakout from below counts only after a pullback), or one "
              "candle dipped below BEP and the next closed back above. Red = a later candle of the row's timeframe "
@@ -1112,7 +1154,9 @@ def pair_cross_page():
                 ui.button("Check", icon="search", on_click=check).props("dense no-caps")
                 ui.label("Checks one CE / PE pair on one candle of the day shown (today or the replayed day) "
                          "against every rule.").classes("text-xs opacity-60 self-center")
-        add_cards_switch("cross")
+        with ui.row().classes("w-full items-center gap-6"):
+            add_cards_switch("cross")
+            alerts_switch("cross")
         with ui.card().classes("w-full"):
             card_title(f"{name} — BEP Pair cross", "call_split")
             t = ui.table(columns=CROSS_COLUMNS, rows=[], row_key="id").classes("w-full").props("dense flat") \
@@ -2936,6 +2980,7 @@ def pair_star_page():
                              "price, or the \u2b50 board row failed). The reason is on each card. Delete removes a "
                              "card for good.").classes("text-xs opacity-60")
                     card_list(name, failed, place, live, "", ranked=True, notes=notes)
+        alerts_switch("pair")
         om_list(name, "pairs and first supports", "visibility", draw, kind="pairstar")
 
 
