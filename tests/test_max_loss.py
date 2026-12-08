@@ -1,4 +1,4 @@
-"""Max loss per day (Dry run only for now; the 09:15 order is exempt)."""
+"""Max loss per day (every order mode since 8 Dec, that mode's orders only; the 09:15 order is exempt)."""
 import asyncio
 import os
 import sys
@@ -20,12 +20,14 @@ def _engine(rows):
 class MaxLossTest(unittest.TestCase):
     def setUp(self):
         self.name = next(iter(config.AUTO_ORDER))
-        self.saved = (config.AUTO_ORDER_DRY_RUN, config.AUTO_ORDER[self.name].get("max_loss_day"))
-        config.AUTO_ORDER_DRY_RUN = True
+        self.saved = (config.AUTO_ORDER_DRY_RUN, config.AUTO_ORDER[self.name].get("max_loss_day"),
+                      config.BROKER_MODE)
+        config.AUTO_ORDER_DRY_RUN, config.BROKER_MODE = True, "dry"
         config.AUTO_ORDER[self.name]["max_loss_day"] = 2000
 
     def tearDown(self):
-        config.AUTO_ORDER_DRY_RUN, config.AUTO_ORDER[self.name]["max_loss_day"] = self.saved
+        (config.AUTO_ORDER_DRY_RUN, config.AUTO_ORDER[self.name]["max_loss_day"],
+         config.BROKER_MODE) = self.saved
 
     def test_default_is_2000(self):
         self.assertEqual(config._default_auto_order()["max_loss_day"], 2000)
@@ -47,14 +49,26 @@ class MaxLossTest(unittest.TestCase):
         self.assertEqual(m["loss"], 1175.0)
         self.assertFalse(m["hit"])
 
-    def test_off_and_not_dry(self):
-        e = _engine([{"status": "DRY RUN", "pnl": -3000.0}])
+    def test_off_and_other_modes(self):
+        live = '{"mode": "live"}'
+        e = _engine([{"status": "DRY RUN", "pnl": -3000.0}, {"status": "SENT", "pnl": -900.0, "bk": live}])
         e.open_pnl = lambda r: None
         config.AUTO_ORDER[self.name]["max_loss_day"] = 0
         self.assertFalse(e.max_loss_state(self.name)["hit"])
         config.AUTO_ORDER[self.name]["max_loss_day"] = 2000
-        config.AUTO_ORDER_DRY_RUN = False
-        self.assertFalse(e.max_loss_state(self.name)["hit"])
+        config.AUTO_ORDER_DRY_RUN, config.BROKER_MODE = False, "live"      # Live: only the Live orders count
+        m = e.max_loss_state(self.name)
+        self.assertEqual((m["loss"], m["hit"], m["mode"]), (900.0, False, "live"))
+        e.order_log.append({"status": "SENT", "pnl": -1200.0, "bk": live})
+        self.assertTrue(e.max_loss_state(self.name)["hit"])
+        self.assertIn("Live orders", e.max_loss_text(self.name))
+
+    def test_live_open_pnl_counts(self):
+        config.BROKER_MODE = "live"
+        e = _engine([{"status": "SENT", "pnl": -1500.0, "bk": '{"mode": "live"}'},
+                     {"status": "SENT", "id": 2, "bk": '{"mode": "live"}'}])
+        e.open_pnl = lambda r: (-10.0, -650.0) if r.get("id") == 2 else None
+        self.assertTrue(e.max_loss_state(self.name)["hit"])
 
     def test_place_entry_blocked_but_opening_exempt(self):
         e = _engine([{"status": "DRY RUN", "pnl": -2500.0}])

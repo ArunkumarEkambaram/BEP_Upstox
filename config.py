@@ -157,7 +157,7 @@ BEP_CROSS_ADD_PAIR = True         # a live signal also adds a TRIGGERED Pair row
 # ---------------------------------------------------------------- ORDERS (broker layer, BEP Upstox PR 3)
 AUTO_ORDER_DRY_RUN = True         # True while the order mode is "dry" (set with BROKER_MODE; the app starts there)
 AUTO_ORDER_PAUSED = False         # "Pause algo trade" button.
-AUTO_ORDER_DAILY_LIMIT = 5       # "Max orders/day" box: hard cap on Sandbox / Live entry orders per day.
+AUTO_ORDER_DAILY_LIMIT = 5       # "Max trades/day" box (Sandbox / Live): past it ⚡ asks first, unclicked orders are BLOCKED (8 Dec).
 AUTO_ORDER_SL_LIMIT_GAP = 5      # exchange SL: if Upstox rejects SL-M, an SL limit at trigger - this many points
 EOD_EXIT_TIME = "15:15"          # open positions are closed (SL order -> MARKET) and unfilled entries cancelled
 

@@ -428,8 +428,11 @@ def root():
                             "15:15 exit; only their exchange SL). Switch the mode on Setup › Broker orders.")
         other_badge.on("click", lambda: ui.navigate.to("/setup"))
         loss_badge = ui.badge("").props("rounded color=red-9").classes("text-sm px-2 py-1")
-        loss_badge.tooltip("Max loss per day (Dry run orders, closed + open P&L): new orders ask first; a PENDING "
-                           "card that fires is not placed")
+        loss_badge.tooltip("Max loss per day (this mode's orders, closed + open P&L): new orders ask first; an "
+                           "order nobody clicks is not placed; open positions are left alone")
+        trades_badge = ui.badge("").props("rounded color=amber-9").classes("text-sm px-2 py-1")
+        trades_badge.tooltip("Max trades/day reached (Setup › Trading): new orders ask first; an order nobody "
+                             "clicks is not placed")
         with ui.button(on_click=engine.toggle_alerts, color=None).props("flat round dense") as alert_btn:
             alert_tip = ui.tooltip("")
         if auth.enabled():
@@ -483,8 +486,12 @@ def root():
                              + " NOT MANAGED · switch to " + "/".join(brokers.MODE_LABELS.get(m, m) for m in om))
         other_badge.set_visibility(bool(om))
         ml = engine.max_loss_state(names[0] if names else None)
-        loss_badge.set_text(f"MAX LOSS ₹{ml['loss']:,.0f} / {ml['limit']:,.0f}")
+        loss_badge.set_text(f"MAX LOSS ({brokers.MODE_LABELS.get(ml['mode'], ml['mode']).upper()}) "
+                            f"₹{ml['loss']:,.0f} / {ml['limit']:,.0f}")
         loss_badge.set_visibility(ml["hit"])
+        tr = engine.trades_state()
+        trades_badge.set_text(f"TRADES {tr['count']}/{tr['limit']}")
+        trades_badge.set_visibility(tr["hit"])
         alert_btn.props("icon=" + ("notifications_off color=red" if config.ALERTS_PAUSED else "notifications"))
         alert_tip.set_text("Alerts PAUSED: click to resume" if config.ALERTS_PAUSED else
                            "Pause alerts (toasts / notifications)")
@@ -2021,7 +2028,7 @@ def square_off_dialog(order_id):
                 ui.label(k).classes("opacity-60")
                 ui.label(str(v)).classes("font-medium")
         ui.label("Exits THIS order only: its exchange SL order becomes MARKET (or a market SELL without one) within "
-                 "about 2 s. Other orders on the same option stay. Not blocked by Pause algo or the daily limit."
+                 "about 2 s. Other orders on the same option stay. Not blocked by Pause algo, max trades or max loss."
                  + (" Dry run: the paper broker fills it at the LTP." if o.get("status") == "DRY RUN" else "")
                  ).classes("text-xs opacity-70")
 
@@ -2065,7 +2072,7 @@ def partial_exit_dialog(order_id):
         refresh()
         ui.label("Sends a MARKET SELL for these lots (this order only). The exchange SL's quantity is lowered to "
                  "what stays FIRST, so it can never sell more than you hold. Target / trail / SL then act on the "
-                 "lots that stay. Not blocked by Pause algo or the daily limit."
+                 "lots that stay. Not blocked by Pause algo, max trades or max loss."
                  + (" Dry run: the paper broker fills it at the LTP." if o.get("status") == "DRY RUN" else "")
                  ).classes("text-xs opacity-70")
 
@@ -2102,7 +2109,7 @@ def square_off_all_dialog():
         for o in opens:
             ui.label(f"\u2022 {o['index']} {o['strike']}{o['opt']} \u2014 {engine.order_label(o)} ({o['status']})") \
                 .classes("text-sm")
-        ui.label("One squareoff_position per option. Not blocked by Pause algo or the daily limit.") \
+        ui.label("One squareoff_position per option. Not blocked by Pause algo, max trades or max loss.") \
             .classes("text-xs opacity-70")
 
         async def go():
@@ -2568,6 +2575,15 @@ def make_place(name):
                              [engine.max_loss_text(name),
                               "Place this order anyway? (Setup › Order defaults › Max loss per day; 0 = off)"],
                              anyway, "Place anyway")
+            return
+        if engine.trades_state()["hit"] and not r.get("count_ok"):       # Max trades/day (Live / Sandbox): asks
+            def anyway_trades():
+                engine.ack_trades(name, row_id)
+                return place(row_id)
+            confirm_warnings("Max trades/day reached",
+                             [engine.trades_text(),
+                              "Place this order anyway? (Setup › Trading › Max trades/day)"],
+                             anyway_trades, "Place anyway")
             return
 
         async def do():
@@ -3461,8 +3477,12 @@ def setup_page():
         with setup_section("Trading", "shield", "flex-1 min-w-[250px]"):
             ui.label("Dry run / Sandbox / Live: the order mode in Broker orders below (it starts in Dry run).") \
                 .classes("text-sm")
-            ui.number("Max orders/day", value=config.AUTO_ORDER_DAILY_LIMIT, min=1, precision=0, step=1,
-                      on_change=lambda ev: engine.set_daily_limit(int(ev.value or 1))).classes("w-full")
+            ui.number("Max trades/day (Live / Sandbox: warn at \u26a1)", value=config.AUTO_ORDER_DAILY_LIMIT, min=1,
+                      precision=0, step=1,
+                      on_change=lambda ev: engine.set_daily_limit(int(ev.value or 1))).classes("w-full") \
+                .tooltip("Trades = entries that filled (fully or in part) or still wait at the exchange, in the "
+                         "current mode. Once reached: \u26a1 / Add & place ask 'Place anyway?'; an order nobody "
+                         "clicks (PENDING firing, Pair Auto order) is not placed. Dry run is not counted.")
             def algo_text():
                 return "Resume algo" if config.AUTO_ORDER_PAUSED else "Pause algo"
 
@@ -3835,10 +3855,11 @@ def order_defaults_card(name):
                              "board's own window stays as it is.")
                 ad_max_loss = ui.number("Max loss per day ₹ (0 = off)",
                                         value=ad_cfg.get("max_loss_day", 2000), min=0, step=100).classes("w-full") \
-                    .tooltip("Today's closed + open P&L of the Dry run orders. Once the loss reaches this: \u26a1 / "
-                             "Add & place ask first, a PENDING card that fires is not placed, open positions are "
-                             "left alone.")
-                ui.label("Max loss: Dry run only for now.") \
+                    .tooltip("Today's closed + open P&L of the orders in the current mode (Dry run, Sandbox or "
+                             "Live; one value for all). Once the loss reaches this: \u26a1 / Add & place ask first, "
+                             "an order nobody clicks (PENDING firing, Pair Auto order) is not placed, open positions "
+                             "are left alone.")
+                ui.label("Max loss: every mode (Dry run / Sandbox / Live), that mode's orders only.") \
                     .classes("text-xs opacity-70")
 
         with ui.row().classes("items-center gap-2"):
