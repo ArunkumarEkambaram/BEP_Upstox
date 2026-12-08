@@ -74,6 +74,7 @@ class Engine:
         self._gift_busy = False
         self.option_ltp = {}                                 # (index, strike, opt) -> live LTP for Order Management cards
         self._opt_ltp_busy = False
+        self.form_ltp = {}                                   # Manual Entry form's option -> keep-until (monotonic s)
         self.near = {}                                       # name -> BEP Support > Near BEP state (refresh_near_bep)
         self._near_candles = {}                              # instrument key -> (fetched epoch s, 5-min candles)
         self._chart_candles = {}                             # (key, tf, day) -> (fetched epoch s, candles): strike charts
@@ -961,6 +962,7 @@ class Engine:
         for o in self.order_log:                     # limit orders / app trails keep their live LTP without a card
             if o.get("index") in self.monitors and (self.entry_open(o) or self.is_open(o)):
                 wanted.add((o["index"], int(float(o["strike"])), o["opt"]))
+        wanted.update(self.form_options())           # the Manual Entry form's option (user, 8 Dec)
         for name in self.active():                   # BEP Support > Near BEP: ATM +- 2 strikes, CE and PE
             nifty = (getattr(self, "ltp", None) or {}).get(name)
             if nifty:
@@ -1045,6 +1047,21 @@ class Engine:
     def row_live_ltp(self, name, r):
         k = self._row_key(name, r)
         return self.option_ltp.get(k) if k else None
+
+    FORM_LTP_KEEP = 10                               # s: a form option stays in the batch this long after its last touch
+
+    def watch_form_option(self, name, strike, opt):
+        """The Manual Entry form shows this option's LTP (user, 8 Dec: it only changed on ↻): it joins the 2 s LTP
+        batch / live feed while the form touches it (every second), and drops out FORM_LTP_KEEP s after."""
+        forms = self.__dict__.setdefault("form_ltp", {})
+        forms[(name, int(strike), opt)] = time.monotonic() + self.FORM_LTP_KEEP
+
+    def form_options(self) -> set:
+        forms = getattr(self, "form_ltp", None) or {}
+        now = time.monotonic()
+        for k in [k for k, until in forms.items() if until < now]:
+            del forms[k]
+        return {k for k in forms if k[0] in self.monitors}
 
     async def quote_option(self, name, strike, opt):
         """Fresh LTP for one option (also stored for the cards). None when unavailable."""
