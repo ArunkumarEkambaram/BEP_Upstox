@@ -1354,8 +1354,7 @@ class Engine:
             fired = [r for r in fired if r not in auto]
             for r in fired:
                 self.log("COMMON PRICE (live LTP): " + notifier.common_label(r))
-            if fired and not config.ALERTS_PAUSED:
-                self.notify("\n".join(notifier.common_short(r) for r in fired), "positive", f"{name} Order Management")
+            self._pair_alerts(name, fired)
             if changed:
                 self.bump("watch")
             await self._auto_fired(name, auto)
@@ -1819,6 +1818,24 @@ class Engine:
     ADD_CARD_KINDS = {"star": ("STAR_ADD_CARDS", "\u2b50 cards (BEP Support)", "board"),
                       "cross": ("BEP_CROSS_ADD_PAIR", "BEP cross cards (BEP Pair cross)", "cross")}
 
+    ALERT_KINDS = {"support": ("SUPPORT_ALERTS", "BEP Support alerts", "board"),
+                   "cross": ("CROSS_ALERTS", "BEP Pair cross alerts", "cross"),
+                   "pair": ("PAIR_ALERTS", "Pair & \u2b50 trigger alerts", "watch")}
+
+    def set_alerts(self, kind: str, on: bool) -> bool:
+        """Decision 64: a page's signal alerts (toast + notification) ON / OFF. Saved. The Log lines, rows and cards
+        stay; order alerts are never muted by these. Returns True when it changed."""
+        attr, what, ver = self.ALERT_KINDS[kind]
+        on = bool(on)
+        if getattr(config, attr, True) == on:
+            return False
+        setattr(config, attr, on)
+        settings_store.save()
+        self.log(f"{what} {'ON' if on else 'OFF'}"
+                 + ("" if on else " - no toast / notification for these signals; the rows, cards and Log stay") + ".")
+        self.bump(ver)
+        return True
+
     def set_add_cards(self, kind: str, on: bool) -> bool:
         """Decision 60: switch whether new BEP Support \u2b50 / BEP Pair cross signals add an Order Management card.
         Saved; cards already there stay. Returns True when it changed."""
@@ -1876,6 +1893,31 @@ class Engine:
         self.replays, self.replay_info, self.replay_date = {}, "", ""
         self.bump("replay", "board", "cross")
 
+    def _support_alerts(self, name, alerts):
+        """BEP Support alerts of one scan: the Log gets every one; one short toast + notification unless the header
+        bell paused alerts or the Support board's Alerts switch is OFF (decision 64)."""
+        quiet = not getattr(config, "SUPPORT_ALERTS", True)
+        if config.ALERTS_PAUSED:
+            self.log(f"Alerts paused: {len(alerts)} BEP support alert(s) not shown.")
+        elif quiet:
+            self.log(f"{len(alerts)} BEP support alert(s) not shown (Alerts OFF on the Support board).")
+        for e in alerts:
+            self.log(notifier.support_label(e))
+        if not config.ALERTS_PAUSED and not quiet:       # one short toast per scan; full text in the Log
+            self.notify("\n".join(notifier.support_short(alerts)), "positive", f"{name} BEP Support")
+
+    def _pair_alerts(self, name, fired):
+        """Pair & \u2b50 card trigger alerts ('CE triggered -> Place order'); the Log lines are written by the caller.
+        Not shown when the header bell paused alerts or Pair & \u2b50's Alerts switch is OFF (decision 64)."""
+        if not fired:
+            return
+        if config.ALERTS_PAUSED:
+            self.log("Common price alert not shown (alerts paused).")
+        elif not getattr(config, "PAIR_ALERTS", True):
+            self.log(f"{len(fired)} Pair & \u2b50 trigger alert(s) not shown (Alerts OFF on Pair & \u2b50).")
+        else:                                            # one short toast per scan; full text in the Log
+            self.notify("\n".join(notifier.common_short(r) for r in fired), "positive", f"{name} Order Management")
+
     def _cross_signals(self, name, signals) -> bool:
         """Live BEP Pair cross signals: alert (unless paused) and add a TRIGGERED Pair row to Order Management."""
         added = False
@@ -1883,6 +1925,8 @@ class Engine:
         if signals:
             if config.ALERTS_PAUSED:
                 self.log(f"Alerts paused: {len(signals)} BEP Pair cross alert(s) not shown.")
+            elif not getattr(config, "CROSS_ALERTS", True):
+                self.log(f"{len(signals)} BEP Pair cross alert(s) not shown (Alerts OFF on BEP Pair cross).")
             else:                                          # one short toast per scan; full text in the Log
                 self.notify("\n".join(notifier.cross_short(s) for s in signals), "positive", f"{name} BEP Pair cross")
         for sig in signals:
@@ -1966,12 +2010,7 @@ class Engine:
 
                     alerts = mon.pop_support_alerts()
                     if alerts:
-                        if config.ALERTS_PAUSED:
-                            self.log(f"Alerts paused: {len(alerts)} BEP support alert(s) not shown.")
-                        for e in alerts:
-                            self.log(notifier.support_label(e))
-                        if not config.ALERTS_PAUSED:               # one short toast per scan; full text in the Log
-                            self.notify("\n".join(notifier.support_short(alerts)), "positive", f"{name} BEP Support")
+                        self._support_alerts(name, alerts)
                     if res.get("cross_changed"):
                         self.bump("cross")
                     cross_failed = self.watches[name].sync_cross_failures(mon.cross.rows)   # first: frees a
@@ -1987,12 +2026,10 @@ class Engine:
                     fired = [r for r in fired if r not in auto_rows]
                     for r in fired:
                         self.log("COMMON PRICE: " + notifier.common_label(r))
-                    if fired:
-                        if config.ALERTS_PAUSED or not market_utils.is_market_open(now):
-                            self.log("Common price alert not shown (alerts paused or market closed).")
-                        else:                              # one short toast per scan; full text in the Log
-                            self.notify("\n".join(notifier.common_short(r) for r in fired), "positive",
-                                        f"{name} Order Management")
+                    if fired and not market_utils.is_market_open(now):
+                        self.log("Common price alert not shown (market closed).")
+                    elif fired:
+                        self._pair_alerts(name, fired)
                     after = [(r["id"], r["status"], r["last_time"]) for r in self.watches[name].rows]
                     if star_added or star_failed or cross_added or cross_failed or fired or before != after:
                         self.bump("watch")

@@ -144,6 +144,13 @@ SUPPORT_TF_LOG = {}
 # ("add_star_cards"). OFF: a first support still shows on the board, alerts and is logged, but adds no card.
 STAR_ADD_CARDS = True
 
+# Signal alerts per page (user, 8 Dec, decision 64): an "Alerts" switch on the Support board, the BEP Pair cross page and
+# Order Management > Pair & ⭐, saved ("alerts_support" / "alerts_cross" / "alerts_pair"). OFF: no toast and no
+# notification for that page's signals (rows / cards / Log stay); order alerts are never muted by these.
+SUPPORT_ALERTS = True
+CROSS_ALERTS = True
+PAIR_ALERTS = True
+
 
 # BEP Pair cross (BEP Support > BEP Pair cross, pair_cross.py): a CE and a PE near ATM split around their BEPs.
 BEP_CROSS_ITM_STRIKES = 2        # the buy leg (closing above BEP) may be ATM or up to this many strikes ITM
