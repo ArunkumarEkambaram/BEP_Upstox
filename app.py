@@ -549,13 +549,25 @@ def root():
 
     ui.timer(0.5, pump_events)
 
+    om_tips = {}
+
     def refresh_om_badges():
-        """Row count per Order Management sub-page; green when a row is triggered and waiting for Place order."""
+        """Order Management nav badges (user, 8 Dec): only the CURRENT cards (the main list: not completed, expired
+        or failed); green when one is TRIGGERED and waiting for \u26a1; hover = the full breakdown."""
         for kind, badge in om_badges.items():
-            rows = om_rows(kind)
-            ready = any(r["status"] == "triggered" and r.get("order_status") not in ORDER_DONE for r in rows)
-            badge.set_text(str(len(rows)))
-            badge.props("color=" + ("green-7" if ready else "grey-7"))
+            c = om_counts(om_rows(kind))
+            text = str(c["current"])
+            if badge.text != text:
+                badge.set_text(text)
+            badge.props("color=" + ("green-7" if c["ready"] else "grey-7"))
+            badge.classes(replace="" if c["current"] else "opacity-50")
+            tip = (f"{c['current']} current \u00b7 {c['ready']} waiting for \u26a1 \u00b7 {c['done']} completed \u00b7 "
+                   f"{c['expired']} expired \u00b7 {c['failed']} failed")
+            if kind not in om_tips:
+                with badge:
+                    om_tips[kind] = ui.tooltip(tip)
+            elif om_tips[kind].text != tip:
+                om_tips[kind].set_text(tip)
     ui.timer(1.0, refresh_om_badges)
 
     def refresh_support_badges():
@@ -2527,6 +2539,28 @@ def completed_title(rows) -> str:
     tot = round(sum(vals), 2)
     sign = "+" if tot >= 0 else "\u2212"
     return f"Completed ({len(rows)}) \u00b7 P&L {sign}\u20b9{abs(tot):,.2f}"
+
+
+def om_counts(rows) -> dict:
+    """Order Management nav badge (user, 8 Dec: the count was misleading): current = the cards in the main list
+    (WAITING / TRIGGERED / BLOCKED / ORDER FAILED / PENDING / placed and open or waiting to fill); completed
+    (exited / cancelled), expired and failed (never placed) are counted apart for the hover."""
+    c = {"current": 0, "ready": 0, "done": 0, "expired": 0, "failed": 0}
+    for r in rows:
+        o = engine.row_order(r)
+        if is_expired(r, o):
+            c["expired"] += 1
+            continue
+        state = card_state(r, o)
+        if state == "FAILED":
+            c["failed"] += 1
+        elif state == "CANCELLED" or state.startswith("EXITED"):
+            c["done"] += 1
+        else:
+            c["current"] += 1
+            if r["status"] == "triggered" and r.get("order_status") not in ORDER_DONE:
+                c["ready"] += 1
+    return c
 
 
 def fold(key, title, icon):
