@@ -3002,6 +3002,39 @@ def manual_page():
                     with ui.row().classes("items-baseline gap-1 no-wrap"):
                         bep_lbl = ui.label("--").classes("text-lg font-bold")
                         gap_lbl = ui.label("").classes("text-sm")
+            with ui.row().classes("items-end gap-6"):           # SL / Target on the form (user, 8 Dec)
+                sl_type = ui.select(exit_rules.FORM_SL, value="DEFAULT", label="Stoploss").classes("w-36")
+                sl_val = ui.number("SL value", value=None, min=0, step=0.05).classes("w-28")
+                sl_val.bind_visibility_from(sl_type, "value", lambda v: v not in ("DEFAULT", None))
+                tgt_type = ui.select(exit_rules.FORM_TGT, value="DEFAULT", label="Target").classes("w-36")
+                tgt_val = ui.number("Target value", value=None, min=0, step=0.05).classes("w-28")
+                tgt_val.bind_visibility_from(tgt_type, "value", lambda v: v not in ("DEFAULT", exit_rules.NONE, None))
+                rule_hint = ui.label("").classes("text-xs opacity-70 self-center")
+
+            def form_rules_text(name=name, sl_type=sl_type, sl_val=sl_val, tgt_type=tgt_type, tgt_val=tgt_val):
+                cfg = config.AUTO_ORDER[name]
+                t_type, t_val = engine.default_target(name, "manual")
+                out = []
+                for what, kind, typ, val, dflt in (("SL", "sl", sl_type, sl_val, f"Setup {cfg['sl']:g} {cfg['sl_type']}"),
+                                                    ("Target", "tgt", tgt_type, tgt_val, f"Setup {t_val:g} {t_type}")):
+                    try:
+                        rule = exit_rules.form_rule(kind, typ.value, val.value)
+                        out.append(f"{what}: " + (exit_rules.describe(rule) if rule else dflt))
+                    except ValueError:
+                        out.append(f"{what}: enter the value")
+                return " · ".join(out)
+
+            def rule_labels(_e=None, sl_type=sl_type, sl_val=sl_val, tgt_type=tgt_type, tgt_val=tgt_val,
+                            rule_hint=rule_hint, form_rules_text=form_rules_text):
+                for what, typ, val in (("SL", sl_type, sl_val), ("Target", tgt_type, tgt_val)):
+                    v = typ.value or ""
+                    side = "below" if what == "SL" else "above"
+                    lbl = (f"{what} points" if v == "POINT" else f"{what} price (LTP)" if v == "LTP" else
+                           f"Close {side}" if v.startswith("CANDLE") else f"{what} value")
+                    val.props(f'label="{lbl}"')
+                rule_hint.set_text(form_rules_text())
+            for el in (sl_type, sl_val, tgt_type, tgt_val):
+                el.on_value_change(rule_labels)
 
             async def get_ltp(_e=None, name=name, strike=strike, opt=opt, ltp_lbl=ltp_lbl, price=price, mode=mode,
                               bep_lbl=bep_lbl, gap_lbl=gap_lbl):
@@ -3022,12 +3055,14 @@ def manual_page():
             strike.on("blur", get_ltp)
             mem = f"manual_form:{name}"                     # typed values remembered until a restart / Add
             for el, key in ((strike, "strike"), (opt, "opt"), (lots, "lots"), (mode, "mode"), (trigger, "trigger"),
-                            (price, "price")):
+                            (price, "price"), (sl_type, "sl_type"), (sl_val, "sl_val"), (tgt_type, "tgt_type"),
+                            (tgt_val, "tgt_val")):
                 page_memory.keep(el, mem, key)
+            rule_labels()
             opt.on_value_change(get_ltp)
 
             def validated(name=name, step=step, strike=strike, opt=opt, lots=lots, mode=mode, price=price,
-                          trigger=trigger):
+                          trigger=trigger, sl_type=sl_type, sl_val=sl_val, tgt_type=tgt_type, tgt_val=tgt_val):
                 try:
                     k, q = int(strike.value), int(lots.value)
                 except (TypeError, ValueError):
@@ -3055,7 +3090,13 @@ def manual_page():
                 if t is not None and (t <= 0 or p < t):
                     ui.notify("Stop-limit: the limit price must be at or above the trigger.", type="negative")
                     return None
-                return k, opt.value, q, p, ("limit" if mode.value in ("limit", "stoplimit") else None), t
+                try:                                      # SL / Target on the form; Default = Setup (None)
+                    sl = exit_rules.form_rule("sl", sl_type.value, sl_val.value)
+                    tgt = exit_rules.form_rule("tgt", tgt_type.value, tgt_val.value)
+                except ValueError as ex:
+                    ui.notify(str(ex), type="negative")
+                    return None
+                return k, opt.value, q, p, ("limit" if mode.value in ("limit", "stoplimit") else None), t, sl, tgt
 
             async def checked(name=name, validated=validated, ltp_lbl=ltp_lbl):
                 """validated() + Stop-limit: the trigger must be above a fresh LTP (else it would trigger at once and
@@ -3077,7 +3118,7 @@ def manual_page():
                 if v:
                     engine.add_manual(name, *v)
                     page_memory.clear(f"manual_form:{name}")
-                    ui.notify(f"Manual entry card added: {v[0]}{v[1]}. Set Target / SL / Trailing on the card, "
+                    ui.notify(f"Manual entry card added: {v[0]}{v[1]}. Check Target / SL / Trailing on the card, "
                               "then ⚡.", type="positive")
 
             async def add_and_place(name=name, checked=checked):
@@ -3094,7 +3135,8 @@ def manual_page():
                 ui.button("Clear form", icon="restart_alt",
                           on_click=lambda name=name: page_memory.clear_and_reload(f"manual_form:{name}")) \
                     .props("flat dense no-caps").tooltip("Typed values stay until the app restarts or you Add.")
-                ui.label("Add card lets you set Target / SL / Trailing first; Add & place uses the defaults.") \
+                ui.label("SL / Target: Default = the Setup value. Add card still lets you change them (and the "
+                         "Trailing) on the card; Add & place uses what is on the form.") \
                     .classes("text-xs opacity-60")
             ui.timer(0.5, get_ltp, once=True)              # LTP + BEP once when the page opens (PR #48)
 
