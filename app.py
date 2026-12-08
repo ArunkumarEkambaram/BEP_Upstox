@@ -3036,23 +3036,53 @@ def manual_page():
             for el in (sl_type, sl_val, tgt_type, tgt_val):
                 el.on_value_change(rule_labels)
 
-            async def get_ltp(_e=None, name=name, strike=strike, opt=opt, ltp_lbl=ltp_lbl, price=price, mode=mode,
-                              bep_lbl=bep_lbl, gap_lbl=gap_lbl):
+            live = {"key": None, "bep": None, "ltp": None, "busy": False}   # what the LTP / BEP labels show
+
+            def show_ltp(v, b, ltp_lbl=ltp_lbl, gap_lbl=gap_lbl, live=live):
+                live["ltp"] = v
+                ltp_lbl.set_text(f"{v:.2f}" if v is not None else "--")
+                d = round(v - b, 2) if v is not None and b is not None else None
+                gap_lbl.set_text("" if d is None else f"({d:+.2f})")
+                gap_lbl.classes(replace="text-sm " + ("" if d is None else "text-green-5" if d >= 0 else "text-red-5"))
+
+            async def get_ltp(_e=None, name=name, strike=strike, opt=opt, price=price, mode=mode, bep_lbl=bep_lbl,
+                              live=live, show_ltp=show_ltp):
                 try:
                     k = int(strike.value)
                 except (TypeError, ValueError):
                     return None
-                v = await engine.quote_option(name, k, opt.value)
-                ltp_lbl.set_text(f"{v:.2f}" if v is not None else "--")
-                b = await engine.row_bep(name, {"source": "manual", "strike": k, "opt": opt.value})
+                live["busy"] = True
+                try:
+                    v = await engine.quote_option(name, k, opt.value)
+                    b = await engine.row_bep(name, {"source": "manual", "strike": k, "opt": opt.value})
+                finally:
+                    live["busy"] = False
+                live.update(key=(k, opt.value), bep=b)
                 bep_lbl.set_text(f"{b:.2f}" if b is not None else "--")
-                d = round(v - b, 2) if v is not None and b is not None else None
-                gap_lbl.set_text("" if d is None else f"({d:+.2f})")
-                gap_lbl.classes(replace="text-sm " + ("" if d is None else "text-green-5" if d >= 0 else "text-red-5"))
+                show_ltp(v, b)
                 if v is not None and not price.value and mode.value in ("price", "limit"):   # Stop-limit: the
                     price.set_value(v)                    # trigger must be above the LTP, so you type it
                 return v
             strike.on("blur", get_ltp)
+
+            async def live_ltp(name=name, step=step, strike=strike, opt=opt, live=live, get_ltp=get_ltp,
+                               show_ltp=show_ltp):
+                """Every second (user, 8 Dec): the LTP / BEP gap follow the 2 s LTP batch / live feed (the form's
+                option joins it; no Upstox call of its own). A new strike / CE-PE is read once with get_ltp."""
+                try:
+                    k = int(strike.value)
+                except (TypeError, ValueError):
+                    return
+                if k <= 0 or k % step or live["busy"]:      # half-typed strike: wait
+                    return
+                engine.watch_form_option(name, k, opt.value)
+                if live["key"] != (k, opt.value):
+                    await get_ltp()
+                    return
+                v = engine.option_ltp.get((name, k, opt.value))
+                if v is not None and v != live["ltp"]:
+                    show_ltp(v, live["bep"])
+            ui.timer(1.0, live_ltp)
             mem = f"manual_form:{name}"                     # typed values remembered until a restart / Add
             for el, key in ((strike, "strike"), (opt, "opt"), (lots, "lots"), (mode, "mode"), (trigger, "trigger"),
                             (price, "price"), (sl_type, "sl_type"), (sl_val, "sl_val"), (tgt_type, "tgt_type"),
