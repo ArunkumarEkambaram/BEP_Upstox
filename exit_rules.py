@@ -66,6 +66,34 @@ def describe(rule) -> str:
     return f"{v} pts" if rule["type"] == "POINT" else f"{v} (LTP)"
 
 
+# Manual Entry form (user, 8 Dec): SL / Target picked on the form. Choice codes of its type select.
+FORM_SL = {"DEFAULT": "Default", "LTP": "LTP", "POINT": "POINT", "CANDLE1": "CANDLE 1m", "CANDLE3": "CANDLE 3m",
+           "CANDLE5": "CANDLE 5m"}
+FORM_TGT = {**FORM_SL, NONE: "None"}
+
+
+def form_rule(kind: str, choice: str, value):
+    """Rule from the Manual Entry form's type + value: None = Default (Setup). Raises ValueError with the text
+    to show when a type needs a value above 0."""
+    choice = (choice or "DEFAULT").upper()
+    if choice == "DEFAULT":
+        return None
+    if choice == NONE:
+        if kind != "tgt":
+            raise ValueError("SL can't be None.")
+        return make_rule(kind, NONE, 0)
+    what = "SL" if kind == "sl" else "Target"
+    try:
+        v = float(value)
+    except (TypeError, ValueError):
+        raise ValueError(f"Enter the {what} value (or choose Default).")
+    if v <= 0:
+        raise ValueError(f"{what} value must be above 0.")
+    if choice.startswith("CANDLE"):
+        return make_rule(kind, "CANDLE", v, int(choice[6:] or 5))
+    return make_rule(kind, choice, v)
+
+
 def is_none(rule) -> bool:
     """Target "None": no target at all (not the same as no rule = the default target)."""
     return bool(rule) and rule.get("type") == NONE

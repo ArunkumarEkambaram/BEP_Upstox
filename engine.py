@@ -1078,12 +1078,15 @@ class Engine:
         self.log(f"{name} {strike}{opt}: added from the Near BEP mini panel (Market, not placed; ⚡ on the card).")
         return r, True
 
-    def add_manual(self, name, strike, opt, lots, entry_price=None, mode=None, trigger=None):
-        r = self.watches[name].add_manual(strike, opt, lots, entry_price, _now(), mode, trigger)
+    def add_manual(self, name, strike, opt, lots, entry_price=None, mode=None, trigger=None, sl=None, tgt=None):
+        """sl / tgt: rules typed on the Manual Entry form (None = the Setup default, as before)."""
+        extra = {k: v for k, v in (("sl", sl), ("tgt", tgt)) if v}
+        r = self.watches[name].add_manual(strike, opt, lots, entry_price, _now(), mode, trigger, **extra)
+        rules = "".join(f", {w} {exit_rules.describe(x)}" for w, x in (("SL", sl), ("Target", tgt)) if x)
         self.log(f"{name} Manual Entry added: {strike}{opt}, {lots} lot(s), "
                  + (f"STOP-LIMIT trigger {trigger:.2f} limit {entry_price:.2f}" if mode == "limit" and trigger else
                     f"LIMIT at {entry_price:.2f}" if mode == "limit" else
-                    f"entry at {entry_price:.2f}" if entry_price else "market") + ".")
+                    f"entry at {entry_price:.2f}" if entry_price else "market") + rules + ".")
         self.bump("watch")
         return r
 

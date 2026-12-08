@@ -147,7 +147,7 @@ class CommonWatch:
         return row
 
     def add_manual(self, strike: int, opt: str, lots: int, entry_price=None, now=None, mode: str = None,
-                   trigger=None) -> dict:
+                   trigger=None, sl=None, tgt=None) -> dict:
         """Manual Entry card (source "manual"): no trigger condition, ready to order at once. Entry price None =
         market at the click; a price = the app waits for the LTP (same as any card's entry price).
         mode "limit" = a Limit (or, with a trigger, Stop-limit) BUY at the exchange (positions.py)."""
@@ -162,6 +162,10 @@ class CommonWatch:
                "entry_price": round(float(entry_price), 2) if entry_price else None, "entry_dir": None,
                "entry_mode": "limit" if mode == "limit" else None,
                "entry_trigger": round(float(trigger), 2) if trigger and mode == "limit" else None}  # stop-limit
+        if sl:                                   # SL / Target typed on the form (user, 8 Dec); None = Setup default
+            row["c_sl"] = sl
+        if tgt:
+            row["c_tgt"] = tgt
         self.rows.append(row)
         self.save()
         return row
