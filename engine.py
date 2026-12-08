@@ -432,23 +432,28 @@ class Engine:
         lot = int(config.INDEXES.get(o.get("index"), {}).get("lot_size", 1) or 1)
         return positions.parts_pnl(st), sum(int(p["qty"]) for p in st["parts"]) // lot
 
-    def max_loss_state(self, name=None) -> dict:
-        """Max loss per day (Setup, default ₹2,000; 0 = off). For now only in Dry run and only DRY RUN orders count:
-        today's closed P&L + open P&L. `hit` = the loss reached the limit (new orders ask first / are not placed;
-        the 09:15 order is exempt)."""
+    def max_loss_state(self, name=None, mode=None) -> dict:
+        """Max loss per day (Setup, default ₹2,000; 0 = off) in the current order mode (user, 8 Dec: Live too; one
+        value for every mode): that mode's orders today, closed P&L + open P&L (incl. booked partial exits).
+        `hit` = the loss reached the limit (⚡ asks first; orders nobody clicks are not placed; the 09:15 order is
+        exempt). Open positions are left alone."""
         name = name or next(iter(config.AUTO_ORDER))
+        mode = mode or config.BROKER_MODE
         limit = float(config.AUTO_ORDER.get(name, {}).get("max_loss_day", 2000) or 0)
-        rows = [r for r in self.order_log if r.get("status") == "DRY RUN"]
+        rows = [r for r in self.order_log if self.order_mode(r) == mode]
         closed = sum(r["pnl"] for r in rows if isinstance(r.get("pnl"), (int, float)))
-        opn = sum(x[1] for x in (self.open_pnl(r) for r in rows) if x)
+        opn = sum(x[1] for x in (self.open_pnl(r) for r in rows if not isinstance(r.get("pnl"), (int, float))) if x)
         pnl = round(closed + opn, 2)
-        active = bool(config.AUTO_ORDER_DRY_RUN) and limit > 0
+        active = limit > 0
         loss = round(max(0.0, -pnl), 2)
-        return {"limit": limit, "pnl": pnl, "loss": loss, "active": active, "hit": active and loss >= limit}
+        return {"limit": limit, "pnl": pnl, "loss": loss, "active": active, "hit": active and loss >= limit,
+                "mode": mode}
 
     def max_loss_text(self, name=None) -> str:
         m = self.max_loss_state(name)
-        return f"Day loss ₹{m['loss']:,.0f} is past your max loss ₹{m['limit']:,.0f} (Dry run orders, closed + open)."
+        label = brokers.MODE_LABELS.get(m["mode"], m["mode"])
+        return (f"Day loss ₹{m['loss']:,.0f} is past your max loss ₹{m['limit']:,.0f} "
+                f"({label} orders, closed + open).")
 
     def ack_max_loss(self, name, row_id):
         """⚡ -> 'Place anyway' in the max-loss popup: this card may place (also a PENDING entry armed now)."""
@@ -458,7 +463,64 @@ class Engine:
             self.log(f"{name} {r.get('strike')}{r.get('opt')}: 'Place anyway' past the max loss per day "
                      f"({self.max_loss_text(name)})")
 
-    # ------------------------------------------------------------------ actions from the pages
+    def is_trade(self, o) -> bool:
+        """A trade for Max trades/day (user, 8 Dec): an entry that filled (fully or in part) or still waits at the
+        exchange (sent / Limit open / no reply being checked). Not: cancelled / expired unfilled Limits, rejected or
+        failed orders."""
+        st = self._bk(o)
+        if not st or o.get("status") not in ("SENT", "DRY RUN"):
+            return False
+        if st.get("fill") is not None or float(st.get("fill_qty") or 0) > 0:
+            return True
+        if st.get("closed") or st.get("exit") is not None:
+            return False
+        return bool(positions.entry_open(st)) or (st.get("unsure") or {}).get("what") == "entry"
+
+    def trades_state(self, mode=None) -> dict:
+        """Max trades/day (Setup › Trading, default 5) for Sandbox / Live: today's trades in the current mode.
+        `hit` = count ≥ limit: ⚡ asks first ('Place anyway'); orders nobody clicks are not placed (BLOCKED).
+        Dry run is not counted."""
+        mode = mode or config.BROKER_MODE
+        limit = int(config.AUTO_ORDER_DAILY_LIMIT or 0)
+        count = sum(1 for o in self.order_log if self.order_mode(o) == mode and self.is_trade(o))
+        active = mode != "dry" and limit > 0
+        return {"limit": limit, "count": count, "mode": mode, "active": active, "hit": active and count >= limit}
+
+    def trades_text(self) -> str:
+        t = self.trades_state()
+        label = brokers.MODE_LABELS.get(t["mode"], t["mode"])
+        return f"You have taken {t['count']} {label} trade(s) today (limit {t['limit']})."
+
+    def ack_trades(self, name, row_id):
+        """⚡ -> 'Place anyway' in the max-trades popup: this card may place (also a PENDING entry armed now)."""
+        r = self.watches[name].get(row_id)
+        if r is not None:
+            r["count_ok"] = _stamp()
+            self.log(f"{name} {r.get('strike')}{r.get('opt')}: 'Place anyway' past Max trades/day "
+                     f"({self.trades_text()})")
+
+    def check_day_limits(self):
+        """One toast + notification + Log line when the max loss / max trades of the current mode is reached
+        (again only after it went back under, or on a new day / mode)."""
+        name = next(iter(config.AUTO_ORDER))
+        seen = self.__dict__.setdefault("_limit_alerts", {})
+        day = _now().strftime("%Y-%m-%d")
+        ml, tr = self.max_loss_state(name), self.trades_state()
+        label = brokers.MODE_LABELS.get(ml["mode"], ml["mode"])
+        for key, hit, msg, title in (
+                ("loss", ml["hit"], f"MAX LOSS reached: {label} day loss ₹{ml['loss']:,.0f} / {ml['limit']:,.0f}. "
+                                    "New orders ask first; open positions are left alone.", "MAX LOSS reached"),
+                ("trades", tr["hit"], f"{tr['count']} of {tr['limit']} {label} trades today: Max trades/day "
+                                      "reached. New orders ask first.", "Max trades/day reached")):
+            k = (day, ml["mode"], key)
+            if hit and not seen.get(k):
+                seen[k] = True
+                self.log(msg)
+                self.notify(msg, "warning", title)
+            elif not hit and seen.get(k):
+                seen[k] = False
+
+        # ------------------------------------------------------------------ actions from the pages
     async def connect(self, token: str):
         token = (token or "").strip()
         if not token:
@@ -805,7 +867,7 @@ class Engine:
         """Pair "Auto at 09:15": the leg that crossed above its price is ordered at once, with the row's own order
         type and Target / SL / Trail (else the Setup defaults). Nobody answers popups, so: the same option already
         open -> skipped (alert); Stop-limit with the LTP at / above the trigger -> skipped; the ⚡ warnings are only
-        logged. Pause algo / the daily limit / max loss per day block it as usual (BLOCKED, ⚡ can be pressed)."""
+        logged. Pause algo / max trades per day / max loss per day block it as usual (BLOCKED, ⚡ can be pressed)."""
         cw = self.watches[name]
         r = cw.get(row_id)
         if not r or r["status"] != "triggered" or r.get("order_status") in ORDER_LOCKED + ("PENDING",):
@@ -1462,6 +1524,7 @@ class Engine:
             await timed("candle SL", self.check_candle_rules_fast())   # CANDLE SL / Target right after the candle close
             await timed("positions", self.broker_tick())
             self.warn_other_modes()
+            self.check_day_limits()
             self._note_round(time.monotonic() - t0, parts, prev_read)
         elif market_utils.is_trading_day() and _now().strftime("%H:%M") >= config.MARKET_CLOSE:
             await timed("expire", self.expire_cards())   # after the close: TRIGGERED cards not placed -> expired
@@ -1614,7 +1677,7 @@ class Engine:
                "entry_note": entry_note,
                "expiry": mon.expiry, "order_type": "strategy_order", "kind": kind,
                "kind_label": label, "time": _stamp(), "params": params, "app_rules": app_rules, "entry": entry,
-               "loss_ok": bool(r.pop("loss_ok", None))}
+               "loss_ok": bool(r.pop("loss_ok", None)), "count_ok": bool(r.pop("count_ok", None))}
         r["pending"] = None
         cw.set_order_status(row_id, "sending")
         self.bump("watch")
@@ -2079,9 +2142,6 @@ class Engine:
     def _manager(self):
         return positions.PositionManager(self.broker, float(config.AUTO_ORDER_SL_LIMIT_GAP))
 
-    def _live_count_today(self) -> int:
-        return sum(1 for o in self.order_log if o.get("status") == "SENT" and (self._bk(o) or {}).get("mode") != "dry")
-
     def _order_plan(self, sig) -> dict:
         """SL / Target / trail of a new order (positions.new_state plan) from the signal's params and app rules."""
         cfg = config.AUTO_ORDER[sig["index"]]
@@ -2147,9 +2207,12 @@ class Engine:
                 why = (f"Max loss per day reached (loss ₹{ml['loss']:,.0f}, limit ₹{ml['limit']:,.0f})")
                 return {"status": "blocked", "message": f"{why}; NOT sent: {head}", "payload": payload,
                         "detail": why}
-        if mode != "dry" and self._live_count_today() >= config.AUTO_ORDER_DAILY_LIMIT:
-            why = f"Daily limit ({config.AUTO_ORDER_DAILY_LIMIT}) reached"
-            return {"status": "blocked", "message": f"{why}; NOT sent: {head}", "payload": payload, "detail": why}
+        if not sig.get("count_ok"):                     # Max trades/day (Sandbox / Live): ⚡ asks first
+            tr = self.trades_state(mode)
+            if tr["hit"]:
+                why = f"Max trades/day reached ({tr['count']} of {tr['limit']} trades today)"
+                return {"status": "blocked", "message": f"{why}; NOT sent: {head}", "payload": payload,
+                        "detail": why}
         ik, err = await self.option_key(name, sig["strike"], sig["opt"])
         if not ik:
             return {"status": "failed", "message": f"ORDER FAILED {head}: {err}", "payload": payload,
