@@ -193,6 +193,9 @@ class BepMonitor:
                   "latest_updated": False, "logs": logs}
         if expiry_hint:
             self.expiry = expiry_hint
+        if self.expiry and str(self.expiry) < now.strftime("%Y-%m-%d"):
+            log_fn(f"BEP monitor {self.name}: expiry {self.expiry} has passed - reading the next one.")
+            self.expiry = None                       # the always-on server keeps running past an expiry day
         if not self.expiry:
             self.expiry = market_utils.current_weekly_expiry(client, self.cfg["underlying_key"])
         if not self.expiry:
