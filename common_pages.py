@@ -130,6 +130,10 @@ def common_page():
             .tooltip("Keep this table (common prices, LTPs, time) to compare with later prices. Kept until the app "
                      "restarts, shared by your browsers; a new Freeze replaces it.")
         freeze_lbl = ui.label("").classes("text-sm")
+        refresh_btn = ui.button("Refresh now", icon="refresh").props("dense flat no-caps size=sm") \
+            .tooltip(f"Read the Upstox prices now (the page also updates by itself every "
+                     f"{config.BS_COMMON_REFRESH_SECONDS // 60} min on the clock).")
+        next_lbl = ui.label("").classes("text-xs opacity-70")
         clear_btn = ui.button("Clear freeze", icon="close", on_click=clear_freeze).props("dense flat no-caps size=sm")
 
     body = ui.column().classes("w-full gap-4")
@@ -146,7 +150,8 @@ def common_page():
             "estimate: close near the strike, too high far from it. NIFTY for CE = PE = the spot where the forward "
             "is at the strike; Distance = how far NIFTY must move (+ up / − down). CE ≈ PE now = the strike NIFTY "
             "is at. Frozen = the Freeze snapshot ('now' = today's value minus the frozen one). Before "
-            f"{config.MARKET_OPEN} (from {config.BS_COMMON_FROM} the page updates by itself) the option LTPs are "
+            f"{config.MARKET_OPEN} (from {config.BS_COMMON_FROM} the page updates by itself every "
+            f"{config.BS_COMMON_REFRESH_SECONDS // 60} min on the clock) the option LTPs are "
             "the last session's, so every strike uses India VIX instead of its own IV.") \
             .classes("text-xs opacity-60")
 
@@ -206,4 +211,6 @@ def common_page():
         t.rows = view_rows(rows, frozen)
         t.update()
 
-    bs_pages.start(st, exp_sel, status, redraw, live_from=config.BS_COMMON_FROM)
+    refresh_now = bs_pages.start(st, exp_sel, status, redraw, live_from=config.BS_COMMON_FROM,
+                                 every=config.BS_COMMON_REFRESH_SECONDS, next_lbl=next_lbl)
+    refresh_btn.on_click(refresh_now)

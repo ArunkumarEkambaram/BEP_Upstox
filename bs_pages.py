@@ -480,24 +480,57 @@ def common_controls(st: Inputs, redraw, with_spot=True, with_vol=True):
     return exp_sel, status
 
 
-def start(st: Inputs, exp_sel, status, redraw, live_from=None):
+def next_slot(now, seconds):
+    """The next clock-aligned moment after `now` on a `seconds` grid from midnight (300 s: 09:10, 09:15, ...)."""
+    midnight = now.replace(hour=0, minute=0, second=0, microsecond=0)
+    done = (now - midnight).total_seconds()
+    return midnight + timedelta(seconds=(int(done // seconds) + 1) * seconds)
+
+
+def start(st: Inputs, exp_sel, status, redraw, live_from=None, every=None, next_lbl=None):
     """First load, then refresh every BS_REFRESH_SECONDS while the page is open and the market is open (from
-    `live_from` HH:MM on trading days when given, e.g. the Common price page from the pre-open)."""
+    `live_from` HH:MM on trading days when given, e.g. the Common price page from the pre-open). With `every`
+    (seconds) the refresh runs on the clock grid instead (300: 09:10, 09:15, ...; user, 9 Dec) and `next_lbl`
+    shows the next update. Returns an async "refresh now" for a button."""
     async def first():
         await st.load_expiries()
         exp_sel.set_options(st.expiries or ([st.expiry] if st.expiry else []), value=st.expiry)
         await st.refresh()
         redraw()
 
+    def is_live():
+        return market_utils.in_window(live_from) if live_from else market_utils.is_market_open()
+
     async def tick():
-        live = market_utils.in_window(live_from) if live_from else market_utils.is_market_open()
-        if engine.connected and live:
+        if engine.connected and is_live():
             await st.refresh()
             redraw()
         else:
             status.set_text(st.msg)
+
+    async def refresh_now():
+        await st.refresh()
+        redraw()
     ui.timer(0.1, first, once=True)
-    ui.timer(config.BS_REFRESH_SECONDS, tick)
+    if not every:
+        ui.timer(config.BS_REFRESH_SECONDS, tick)
+        return refresh_now
+    slot = {"next": next_slot(now_ist(), every)}
+
+    def show_next():
+        if next_lbl is not None:
+            next_lbl.set_text(f"Next update {slot['next']:%H:%M}" if is_live() else
+                              f"Updates every {every // 60} min from {live_from or config.MARKET_OPEN} on trading days")
+
+    async def grid_tick():
+        now = now_ist()
+        if now >= slot["next"]:
+            slot["next"] = next_slot(now, every)
+            await tick()
+        show_next()
+    show_next()
+    ui.timer(1, grid_tick)
+    return refresh_now
 
 
 # ---------------------------------------------------------------------------------------------- Strike calculator

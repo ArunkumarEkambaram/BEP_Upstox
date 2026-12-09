@@ -95,6 +95,9 @@ BS_REFRESH_SECONDS = 5
 # Black-Scholes › Common price (decision 68): refreshes from this time on trading days (the pre-open NIFTY price is
 # set by ~09:08); before MARKET_OPEN every strike uses India VIX (option LTPs are still the last session's).
 BS_COMMON_FROM = "09:08"
+# The Common price page refreshes on a clock grid of this many seconds (300: 09:10, 09:15, ...; user, 9 Dec), plus
+# when the page opens and on "Refresh now". The Strike calculator stays on BS_REFRESH_SECONDS.
+BS_COMMON_REFRESH_SECONDS = 300
 # Model: "bs" = Black-Scholes on the spot, "b76" = Black-76 on the forward implied by the option chain (put-call
 # parity). Time: "cal" = calendar days / 365, "trade" = market minutes only (09:15-15:30 on trading days,
 # BS_TRADING_DAYS a year; holidays from MARKET_HOLIDAYS). Both chosen on the pages and saved ("bs_model", "bs_time").
