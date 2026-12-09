@@ -2252,7 +2252,8 @@ class Engine:
         return o["_bk"] or None
 
     def _manager(self):
-        return positions.PositionManager(self.broker, float(config.AUTO_ORDER_SL_LIMIT_GAP))
+        self._last_pm = positions.PositionManager(self.broker, float(config.AUTO_ORDER_SL_LIMIT_GAP))
+        return self._last_pm
 
     def _order_plan(self, sig) -> dict:
         """SL / Target / trail of a new order (positions.new_state plan) from the signal's params and app rules."""
@@ -2378,6 +2379,69 @@ class Engine:
             self._rewrite_orders_file()
             self.bump("orders", "watch")
         return ok
+
+    def outside_closable(self, o) -> bool:
+        """An open broker position (any mode) that can be marked "Closed in Upstox" (decision 71)."""
+        st = self._bk(o)
+        return bool(st) and o.get("status") in ("SENT", "DRY RUN") and positions.is_open(st)
+
+    def outside_fill_price(self, o):
+        """The average price of SELLs on this option that the app did not send, from the last order book read
+        (None when there is none / no book): the price to suggest in the Closed in Upstox popup."""
+        st = self._bk(o)
+        book = getattr(getattr(self, "_last_pm", None), "book", None) or {}
+        ik = (st or {}).get("ik") or o.get("ik")
+        claimed = set((getattr(self, "_ext_check", None) or {}).get("claimed") or ())
+        mine = set()
+        for x in self.order_log:
+            sx = self._bk(x)
+            if sx:
+                mine |= positions.known_ids(sx)
+        rows = [b for b in book.values() if (b.side or "").upper() == "SELL" and int(b.filled_qty or 0) > 0
+                and ((b.raw or {}).get("instrument_token") or (b.raw or {}).get("instrument_key")) == ik
+                and b.order_id not in mine
+                and b.order_id not in claimed and not str(b.tag or "").startswith(positions.APP_TAG)]
+        q = sum(int(b.filled_qty) for b in rows)
+        if not q or not all(b.avg_price for b in rows):
+            return None
+        return round(sum(float(b.avg_price) * int(b.filled_qty) for b in rows) / q, 2)
+
+    def close_outside(self, order_id, price=None) -> str:
+        """"Closed in Upstox" (decision 71): the position was closed in the Upstox app. In its own mode the next
+        2 s tick cancels the app's exchange SL (and any exit SELL still working) by order ID and closes the order
+        at `price`, sending NO SELL. In another mode the app has no broker for it: the order is closed here and
+        the SL must be cancelled in the Upstox app. Returns "" or why not."""
+        o = next((x for x in self.order_log if x["id"] == order_id), None)
+        st = self._bk(o)
+        if not o or not st or not self.outside_closable(o):
+            return "this order is not open"
+        if self._later(lambda: self.close_outside(order_id, price), f"#{order_id} closed in Upstox"):
+            return ""
+        px = round(float(price), 2) if price not in (None, "") else None
+        what = f"{o['index']} {o['strike']}{o['opt']} #{o['id']}"
+        if st.get("mode") == config.BROKER_MODE and market_utils.is_market_open():
+            st["ext_close"] = {"price": px, "time": _stamp()}
+            o["detail"] = f"{o.get('detail', '')} | Closed in Upstox (marked) {_stamp()}".strip(" |")
+            self.log(f"{what}: marked Closed in Upstox @ {px} - the app cancels its exchange SL on the next tick "
+                     "and sends no SELL.")
+        else:
+            st.update(exit=px if px is not None else st.get("fill"), exit_time=_stamp(),
+                      exit_reason=positions.EXT_REASON, closed=positions.EXT_REASON, alert="")
+            o.update(exit=st["exit"], exit_time=_stamp()[:5], exit_reason=positions.EXT_REASON)
+            o["detail"] = f"{o.get('detail', '')} | Closed in Upstox (marked) {_stamp()} @ {st['exit']}".strip(" |")
+            card = self._card_for_order(o)
+            if card and card.get("status") != "exited":
+                card["status"] = "exited"
+                self.watches[o["index"]].save()
+            why = ("market closed" if st.get("mode") == config.BROKER_MODE
+                   else f"{st.get('mode', '?').upper()} order, the app is in another mode")
+            self.log(f"{what}: marked Closed in Upstox @ {st['exit']} ({why}): cancel its SL order in the Upstox "
+                     "app if it is still open.")
+            self.notify(f"{o['index']} {o['strike']}{o['opt']}: closed - cancel its SL order in the Upstox app "
+                        "if it is still open", "warning")
+        self._rewrite_orders_file()
+        self.bump("orders", "watch")
+        return ""
 
     def open_lots(self, o) -> int:
         """Lots still held by a broker position (after partial exits); 0 if none / closed."""
@@ -2580,7 +2644,13 @@ class Engine:
             now = _now()
             eod = now.strftime("%H:%M") >= config.EOD_EXIT_TIME
             ticks = self._paper_ticks(items) if config.BROKER_MODE == "dry" else None
-            events = await run.io_bound(self._manager().tick, items, _stamp(), eod, ticks)
+            app_ids = set()
+            for o in self.order_log:                     # every order this app sent today (decision 71)
+                st_o = self._bk(o)
+                if st_o:
+                    app_ids |= positions.known_ids(st_o)
+            ext = self.__dict__.setdefault("_ext_check", {})
+            events = await run.io_bound(self._manager().tick, items, _stamp(), eod, ticks, ext, app_ids)
         except Exception as ex:
             self.log(f"Broker tick error: {ex}")
             return
@@ -2637,7 +2707,8 @@ class Engine:
             elif kind == "alert":
                 o["detail"] = f"{o.get('detail', '')} | ALERT {ev['text']} {_stamp()}".strip(" |")
                 self.log(f"ALERT {what}: {ev['text']}.")
-                self.notify(f"{o['index']} {o['strike']}{o['opt']}: {ev['text']} - use Square off / Exit now",
+                self.notify(f"{o['index']} {o['strike']}{o['opt']}: {ev['text']}"
+                            + (" - use Square off / Exit now" if ev.get("hint", True) else ""),
                             "negative", f"{o['index']} {ev['text'][:20]} {o['strike']}{o['opt']}")
             else:
                 self.log(f"{what}: {ev.get('text', '')}")

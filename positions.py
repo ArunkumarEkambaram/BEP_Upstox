@@ -45,6 +45,10 @@ EXIT_TRIES = 3            # attempts to get an exit order accepted, then an aler
 EXIT_RETRY_EVERY = 10.0   # seconds between exit tries after EXIT_TRIES (it never gives up while the position is held)
 UNSURE_MISSES = 2         # readable order books without the timed-out order before it counts as not placed
 UNSURE_ALERT_SEC = 10.0   # no readable order book for this long while an order is unsure -> one alert
+EXT_CHECK_SEC = 30.0      # Live: the account's net positions are read at least this often while positions are open
+EXT_NEW_SEC = 60.0        # ... and every round for this long after a SELL that is not the app's shows in the book
+EXT_REASON = "Closed in Upstox"   # exit reason of an order closed outside the app (decision 71)
+APP_TAG = "BEP-"          # every order this app sends carries a tag starting with this
 SL_MOD_ALERT = "SL MODIFY FAILED"   # chip / alert when the exchange keeps refusing an SL modify (user, 26 Nov)
 MODIFY_EVERY = 2.0        # seconds between two trailing modifies of one SL order
 DEFAULT_SL_GAP = 5.0      # SL limit = trigger - this (config.AUTO_ORDER_SL_LIMIT_GAP; the state keeps "sl_limit")
@@ -360,11 +364,20 @@ class PositionManager:
         st["sl_reset"] = True
 
     # ------------------------------------------------------------------ the 2 s step
-    def tick(self, items: list, now_text: str, eod: bool = False, ticks: dict = None) -> list:
+    def tick(self, items: list, now_text: str, eod: bool = False, ticks: dict = None, ext: dict = None,
+             app_ids=None) -> list:
         """items = [(key, st, instrument_key, ltp)]. Returns events: {"key", "kind", ...} with kind
         fill / exit / failed / alert / log. ticks = {instrument_key: [(ltt ms, ltp)]}: Dry run only, every
-        live-feed trade since the last round, played into the paper broker before the 2 s LTP (decision 38)."""
+        live-feed trade since the last round, played into the paper broker before the 2 s LTP (decision 38).
+        ext = the engine's dict that keeps the closed-outside check's timers between rounds; app_ids = every
+        order ID of today's app orders (decision 71)."""
         events = []
+        self.ext = ext if ext is not None else {}
+        self.items = items
+        self._net, self._net_read = None, False
+        self.app_ids = set(app_ids or ())
+        for _k, _st, _ik, _l in items:
+            self.app_ids |= known_ids(_st)
         if self.paper:
             done = set()
             for _k, _st, ik, ltp in items:
@@ -375,6 +388,14 @@ class PositionManager:
                 if ik and ltp is not None:
                     self.broker.on_ltp(ik, ltp)
         book = self._book(items)
+        self.book = book
+        self._now_text = now_text
+        if self._ext_on():
+            try:
+                if self._ext_due(book):
+                    self._reconcile(book, now_text, events)
+            except Exception as ex:                       # never stop the positions over this check
+                events.append({"key": None, "kind": "log", "text": f"closed-outside check error: {ex}"})
         for key, st, ik, ltp in items:
             if st.get("closed"):
                 continue
@@ -519,6 +540,10 @@ class PositionManager:
                  "counted as sold")
 
     def _step(self, key, st, ltp, book, now_text, eod, events):
+        if st.get("ext_close"):                           # "Closed in Upstox" pressed (decision 71)
+            req = st.pop("ext_close")
+            self._close_outside(key, st, req.get("price"), now_text, events, "marked by you")
+            return
         if self._resolve_unsure(key, st, book, now_text, events):
             return
         # 1 -- entry (a Limit / Stop-limit may fill in parts: keep watching it until it is complete)
@@ -727,6 +752,8 @@ class PositionManager:
             st["alert"] = ""
 
     def _place_sl(self, key, st, trigger, events):
+        if not self._ext_guard(key, st, events):
+            return
         kind = st.get("sl_kind") or bk.SLM
         limit = bk.round_tick(trigger - self.gap) if kind == bk.SL else 0.0
         if kind == bk.SL and limit <= 0:
@@ -759,6 +786,8 @@ class PositionManager:
             return
         if entry_open(st):
             return                                        # cancel the unfilled rest first (sent above)
+        if not self._ext_guard(key, st, events):
+            return
         if st["exit_tries"] >= EXIT_TRIES:
             if st.get("alert") != "EXIT FAILED":
                 st["alert"] = "EXIT FAILED"
@@ -834,6 +863,8 @@ class PositionManager:
             if req and st.get("exit_req"):
                 st["part_req"] = None                     # a full exit came first: it closes everything held
             return False
+        if not self._ext_guard(key, st, events):
+            return True
         q, left = int(req["qty"]), held(st) - int(req["qty"])
         if left <= 0:
             st["part_req"] = None
@@ -871,6 +902,154 @@ class PositionManager:
         self._ev(events, key, "log", text=f"partial exit SELL FAILED: {res.message}"
                  + (" (check the Upstox order book)" if res.uncertain else ""))
         return True
+
+    # ------------------------------------------------------------------ closed outside the app (decision 71)
+    def _ext_on(self) -> bool:
+        """Live only: the broker reads the account's positions and the whole order book was read this round."""
+        return bk.CAP_POSITIONS in self.broker.capabilities and getattr(self, "full_book", False)
+
+    def _now_ts(self):
+        return self.clock()
+
+    def _ext_sells(self, book, ik):
+        """SELL orders on `ik` with something filled that this app did not send (no BEP- tag, not one of its
+        IDs) and not yet counted: the user's sells in the Upstox app, or Upstox's own square-off."""
+        claimed = set(self.ext.get("claimed") or ())
+        out = []
+        for s in book.values():
+            raw = s.raw or {}
+            if (s.side or "").upper() != bk.SELL or int(s.filled_qty or 0) <= 0:
+                continue
+            if (raw.get("instrument_token") or raw.get("instrument_key")) != ik:
+                continue
+            if s.order_id in self.app_ids or s.order_id in claimed or str(s.tag or "").startswith(APP_TAG):
+                continue
+            out.append(s)
+        return out
+
+    def _held_by_ik(self):
+        out = {}
+        for key, st, ik, ltp in self.items:
+            ik = ik or self._ik(st)
+            if not st.get("closed") and st.get("fill") is not None and held(st) and ik:
+                out.setdefault(ik, []).append((key, st, ltp))
+        return out
+
+    def _ext_due(self, book) -> bool:
+        now = self._now_ts()
+        groups = self._held_by_ik()
+        if not groups:
+            return False
+        if now - float(self.ext.get("last") or 0) >= EXT_CHECK_SEC:
+            return True
+        seen = self.ext.setdefault("seen", {})
+        due = False
+        for ik in groups:
+            for s in self._ext_sells(book, ik):
+                first = seen.setdefault(s.order_id, now)
+                due = due or now - first < EXT_NEW_SEC
+        return due
+
+    def _net_positions(self):
+        """The account's net positions, read at most once per round (None = not readable)."""
+        if not self._net_read:
+            self._net_read = True
+            self._net = self.broker.net_positions()
+            self.ext["last"] = self._now_ts()
+        return self._net
+
+    def _own_sold(self, st, book) -> int:
+        """Units this position's own SELL orders have filled that its step has not taken in yet."""
+        n = 0
+        for oid in {st.get("sl_id"), st.get("exit_id"), st.get("part_id")} - {None, ""}:
+            s = book.get(oid)
+            if s is not None and (s.side or "").upper() in (bk.SELL, ""):
+                n += int(s.filled_qty or 0)
+        return n
+
+    def _reconcile(self, book, now_text, events, only_ik=None):
+        """Upstox holds fewer units than the app's open positions on an option AND the order book shows a SELL
+        the app did not send: those units were closed outside the app. Oldest position first: a fully closed
+        one has its own open SELL orders (exchange SL) cancelled and is closed as "Closed in Upstox" at the
+        Upstox fill price; a partly closed one keeps the rest (recorded like a partial exit). Never sends a SELL."""
+        groups = self._held_by_ik()
+        if only_ik is not None:
+            groups = {k: v for k, v in groups.items() if k == only_ik}
+        if not groups:
+            return
+        net = self._net_positions()
+        if net is None:
+            return
+        for ik, group in groups.items():
+            group.sort(key=lambda x: (str(x[1].get("fill_time") or ""), str(x[0])))
+            eff = [(key, st, ltp, max(0, held(st) - self._own_sold(st, book))) for key, st, ltp in group]
+            short = sum(e[3] for e in eff) - max(0, int(net.get(ik, 0)))
+            if short <= 0:
+                continue
+            sells = self._ext_sells(book, ik)
+            ext_qty = sum(int(s.filled_qty) for s in sells)
+            if ext_qty <= 0:                              # e.g. the positions read lags a fresh fill: wait
+                continue
+            short = min(short, ext_qty)
+            price = round(sum(float(s.avg_price or 0) * int(s.filled_qty) for s in sells) / ext_qty, 2) \
+                if all(s.avg_price for s in sells) else None
+            self.ext.setdefault("claimed", []).extend(s.order_id for s in sells)
+            ids = [s.order_id for s in sells]
+            for key, st, ltp, units in eff:
+                if short <= 0:
+                    break
+                take = min(units, short)
+                if take <= 0:
+                    continue
+                short -= take
+                st["ext_ids"] = list(st.get("ext_ids") or []) + ids
+                px = price if price is not None else (ltp if ltp is not None else st.get("fill"))
+                if take >= held(st):
+                    self._close_outside(key, st, px, now_text, events,
+                                        f"Upstox shows {max(0, int(net.get(ik, 0)))} held, SELL {', '.join(ids)}")
+                else:
+                    st["parts"] = (st.get("parts") or []) + [{"qty": take, "price": round(float(px), 2),
+                                                              "time": now_text, "outside": True}]
+                    st["out_qty"] = int(st.get("out_qty") or 0) + take
+                    self._ev(events, key, "partial", qty=take, price=round(float(px), 2), left=held(st),
+                             time=now_text)
+                    self._ev(events, key, "alert", text=f"{take} unit(s) were sold outside the app (Upstox order "
+                             f"{', '.join(ids)}); the app now holds {held(st)} and its exchange SL follows that", hint=False)
+
+    def _close_outside(self, key, st, price, now_text, events, why):
+        """Closes the position without a SELL: its own open SELL orders (the exchange SL, an exit / partial
+        SELL still working) are cancelled first, so nothing sells a second time."""
+        cancelled, failed = [], []
+        for oid in [st.get("exit_id"), st.get("part_id"), st.get("sl_id")]:
+            if not oid or oid in cancelled or oid in failed:
+                continue
+            s = self.book.get(oid) if getattr(self, "book", None) else None
+            if s is not None and s.status in bk.FINAL:
+                continue
+            res = self.broker.cancel(oid)
+            (cancelled if res.ok else failed).append(oid)
+        st.update(sl_id="", sl_st="", exit_id="", exit_how="", part_id="", part_req=None, exit_req="",
+                  unsure=None)
+        px = price if price is not None else st.get("fill")
+        self._closed(st, px, EXT_REASON, now_text, events, key)
+        text = (f"closed outside the app ({why}) @ {px} - no SELL sent"
+                + (f"; the app's order(s) {', '.join(cancelled)} cancelled" if cancelled else ""))
+        if failed:
+            self._ev(events, key, "alert", text=text + f"; could NOT cancel {', '.join(failed)}: cancel it in the "
+                     "Upstox app now (it would sell again)", hint=False)
+        else:
+            self._ev(events, key, "log", text=text)
+
+    def _ext_guard(self, key, st, events) -> bool:
+        """Right before the app sends a SELL (exit, partial, exchange SL) in Live: check the account's positions
+        first. False = this position was closed outside the app (do not send)."""
+        if not self._ext_on() or st.get("closed"):
+            return not st.get("closed")
+        try:
+            self._reconcile(self.book, self._now_text, events, only_ik=self._ik(st))
+        except Exception as ex:
+            self._ev(events, key, "log", text=f"closed-outside check error: {ex}")
+        return not st.get("closed")
 
     @staticmethod
     def _ik(st):

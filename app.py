@@ -2109,6 +2109,49 @@ def square_off_dialog(order_id):
     dlg.open()
 
 
+def closed_outside_dialog(order_id):
+    """Decision 71: the position was closed in the Upstox app; close the order here WITHOUT sending a SELL."""
+    o = next((x for x in engine.order_log if x["id"] == order_id), None)
+    if not o or not engine.outside_closable(o):
+        ui.notify("This order is not open.", type="warning")
+        return
+    st = engine._bk(o) or {}
+    same_mode = st.get("mode") == config.BROKER_MODE
+    found = engine.outside_fill_price(o)
+    ltp = engine.option_ltp.get(engine._opt_key(o))
+    if ltp is None:
+        ltp = trade_tracker._f(o.get("ltp_live"))
+    start = found if found is not None else ltp
+    sym = market_utils.option_symbol(o["index"], o.get("expiry") or engine.monitors[o["index"]].expiry, o["strike"], o["opt"])
+    with ui.context.client.layout, ui.dialog() as dlg, ui.card().style("width: 460px"):
+        ui.label("Closed in Upstox " + sym).classes("text-lg font-bold")
+        ui.label(f"{engine.order_label(o)} · {engine.open_lots(o) or '?'} lot(s) held by the app · entry "
+                 f"{st.get('fill') if st.get('fill') is not None else '--'}").classes("text-sm")
+        price = ui.number("Exit price (your SELL in Upstox)", value=start, min=0, step=0.05, format="%.2f") \
+            .classes("w-full")
+        ui.label(("Your SELL in the Upstox order book: avg " + f"{found:.2f}" if found is not None
+                  else "No SELL of yours found in the last Upstox order book read: LTP shown, type your fill price.")
+                 ).classes("text-xs opacity-70")
+        ui.label("Use this when you sold this position in the Upstox app. NO SELL is sent: "
+                 + ("the app cancels its exchange SL order (by order ID) on the next tick and marks the order "
+                    "EXITED · Closed in Upstox." if same_mode else
+                    f"this is a {str(st.get('mode', '?')).upper()} order and the app is in another mode, so it "
+                    "can't cancel its SL: cancel that SL order in the Upstox app yourself.")
+                 + " If you did NOT close it in Upstox, use Square off instead.").classes("text-xs opacity-70")
+
+        def go():
+            why = engine.close_outside(o["id"], price.value)
+            if why:
+                ui.notify(f"Not marked: {why}", type="negative")
+                return
+            dlg.close()
+            ui.notify(f"{sym}: marked Closed in Upstox - no SELL sent", type="positive")
+        with ui.row().classes("w-full justify-end gap-2"):
+            ui.button("Cancel", on_click=dlg.close).props("flat")
+            ui.button("Mark closed (no SELL)", icon="task_alt", on_click=go).props("color=blue-grey-8")
+    dlg.open()
+
+
 def partial_exit_dialog(order_id):
     """Sell part of an open order's lots now (BEP Upstox): market SELL, the exchange SL is lowered first."""
     o = next((x for x in engine.order_log if x["id"] == order_id), None)
@@ -2342,6 +2385,12 @@ def order_card(name, r, place, live, note=None):
                                   on_click=lambda: partial_exit_dialog(order["id"])) \
                             .props("dense unelevated no-caps color=deep-orange-8") \
                             .tooltip("Close some of the lots now (market); the rest stays with its SL")
+                    if engine.outside_closable(order):
+                        ui.button("Closed in Upstox", icon="task_alt",
+                                  on_click=lambda: closed_outside_dialog(order["id"])) \
+                            .props("dense flat no-caps color=blue-grey-5") \
+                            .tooltip("You sold it in the Upstox app: close it here without a SELL (the app's "
+                                     "exchange SL is cancelled)")
                 if order is not None and engine.entry_modifiable(order):
                     ui.button("Modify", icon="edit_note", on_click=lambda: modify_entry_dialog(order["id"])) \
                         .props("dense unelevated no-caps color=primary") \
@@ -3442,12 +3491,16 @@ def orders_page():
                    :label="props.row.cx_action" @click="() => $parent.$emit('cancellimit', props.row.id)" class="q-mr-xs" />
             <q-btn v-if="props.row.pe_action" dense unelevated no-caps size="sm" color="deep-orange-8" icon="content_cut"
                    label="Partial" @click="() => $parent.$emit('partialexit', props.row.id)" class="q-mr-xs" />
+            <q-btn v-if="props.row.co_action" dense flat no-caps size="sm" color="blue-grey-5" icon="task_alt"
+                   label="Closed in Upstox" @click="() => $parent.$emit('closedoutside', props.row.id)" class="q-mr-xs">
+                <q-tooltip>You sold it in the Upstox app: close it here without a SELL</q-tooltip></q-btn>
             <q-btn v-if="props.row.sq_action" dense unelevated no-caps size="sm" color="red-8" icon="logout"
                    :label="props.row.sq_action" @click="() => $parent.$emit('squareoff', props.row.id)" />
             <span v-else class="text-caption">{{ props.row.sq_text }}</span>
         </q-td>''')
     table.on("squareoff", lambda e: square_off_dialog(e.args))
     table.on("partialexit", lambda e: partial_exit_dialog(e.args))
+    table.on("closedoutside", lambda e: closed_outside_dialog(e.args))
     table.on("cancellimit", lambda e: cancel_limit_dialog(e.args))
     table.on("modifyentry", lambda e: modify_entry_dialog(e.args))
 
@@ -3487,6 +3540,7 @@ def orders_page():
             r["sq_text"] = f"Squared off {sq}" if sq else ""
             r["pe_action"] = bool(engine.partial_exitable(r))
             r["card_action"] = engine.card_restorable(r)
+            r["co_action"] = engine.outside_closable(r)
         rows = engine.display_rows()                  # orders + their partial-exit rows (open P&L on lots held)
         table.rows = rows
         table.update()

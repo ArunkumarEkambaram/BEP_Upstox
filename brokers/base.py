@@ -34,6 +34,7 @@ CAP_STATUS = "status"                 # read one order's status by its ID
 CAP_ORDER_BOOK = "order_book"         # read all of today's orders in one call
 CAP_EXIT_BY_TAG = "exit_by_tag"       # exit the intraday position opened by orders with one tag
 CAP_STOP_MARKET = "stop_market"       # SL-M orders
+CAP_POSITIONS = "positions"           # read the account's net positions (orders closed outside the app)
 CAP_GTT = "gtt"                       # broker-held entry + target + SL (not used yet)
 
 TICK = 0.05                           # NSE option tick size
