@@ -1344,8 +1344,7 @@ def section(title, icon, rows, empty_text, place, name):
                 b = ui.button(f"Ordered ({r['order_status']})" if done else "Place order",
                               on_click=lambda _e, i=r["id"]: place(i)).props("dense size=sm color=green")
                 b.set_enabled(r["status"] == "triggered" and not done)
-                ui.button(icon="delete", on_click=lambda _e, r=r: confirm_delete(name, r)) \
-                    .props("dense flat size=sm color=grey-6")
+                delete_button(name, r, "delete", "dense flat size=sm color=grey-6")
 
 
 LEVEL_NAME = {"star": "BEP", "pair": "Pair price", "manual": "Order type"}
@@ -1943,27 +1942,38 @@ def edit_dialog(name, r):
     dlg.open()
 
 
+LIVE_TIP = "Order open: square off or cancel it first"
+
+
+def delete_button(name, r, icon, props):
+    """The card's Delete button: locked while its order is live (user, 9 Dec: a card was deleted by accident with
+    its order open)."""
+    live = engine.row_order_live(r)
+    b = ui.button(icon=icon, on_click=lambda _e, r=r: confirm_delete(name, r)).props(props)
+    b.tooltip(LIVE_TIP if live else "Delete row")
+    b.set_enabled(not live)
+    return b
+
+
 def confirm_delete(name, r):
+    if engine.row_order_live(r):
+        ui.notify(LIVE_TIP + " (then the card can be deleted).", type="warning")
+        return
     order = engine.row_order(r)
-    open_limit = order is not None and engine.entry_cancellable(order)
     with ui.context.client.layout, ui.dialog() as dlg, ui.card().style("width: 440px"):
         ui.label("Delete this row?").classes("text-lg font-bold")
-        if open_limit:
-            ui.label("Its Limit / Stop-limit order is still open at the exchange: deleting cancels it first (by its "
-                     "order ID; other orders on this option are not touched).").classes("text-sm text-orange-4")
-        elif r.get("order_status") == "PENDING":
+        if r.get("order_status") == "PENDING":
             ui.label("Its pending entry stops (nothing was sent yet).").classes("text-sm opacity-70")
-        ui.label("An order already placed stays in Order Details"
-                 + (" and its exchange SL / app Target keep running." if order is not None and order.get("bk")
-                    else ".")) \
-            .classes("text-sm opacity-70")
+        if order is not None:
+            ui.label("Its order stays in Order Details.").classes("text-sm opacity-70")
 
         async def go():
             dlg.close()
-            await engine.delete_watch(name, r["id"])
+            if not await engine.delete_watch(name, r["id"]):
+                ui.notify(LIVE_TIP + ".", type="warning")
         with ui.row().classes("w-full justify-end gap-2"):
             ui.button("Cancel", on_click=dlg.close).props("flat")
-            ui.button("Cancel order & delete" if open_limit else "Delete", on_click=go).props("color=red")
+            ui.button("Delete", on_click=go).props("color=red")
     dlg.open()
 
 
@@ -2356,8 +2366,7 @@ def order_card(name, r, place, live, note=None):
                               f"Arm: send when LTP reaches {r['entry_price']:.2f}" if r.get("entry_price")
                               else "Place order now (market)")
                     b.set_enabled(can_place)
-                ui.button(icon="close", on_click=lambda: confirm_delete(name, r)) \
-                    .props("dense unelevated color=red").tooltip("Delete row")
+                delete_button(name, r, "close", "dense unelevated color=red")
                 can_edit = r["status"] == "watching" and r.get("source") != "star" and not r.get("order_status")
                 e = ui.button(icon="edit", on_click=lambda: edit_dialog(name, r)) \
                     .props("dense unelevated color=" + ("primary" if can_edit else "grey-8"))
@@ -3099,8 +3108,7 @@ def pairstar_section(rows, place, name, notes, empty_text):
                     (f"Place order {opt}".strip() if r["status"] == "triggered" else "Place order")
                 b = ui.button(text, on_click=lambda _e, i=r["id"]: place(i)).props("dense size=sm color=green")
                 b.set_enabled(r["status"] == "triggered" and not done)
-                ui.button(icon="delete", on_click=lambda _e, r=r: confirm_delete(name, r)) \
-                    .props("dense flat size=sm color=grey-6")
+                delete_button(name, r, "delete", "dense flat size=sm color=grey-6")
 
 
 def manual_page():
@@ -3110,8 +3118,9 @@ def manual_page():
               "Trailing moves it and the Target is watched by the app (it turns the SL into MARKET). Limit = a LIMIT "
               "BUY at this price OR CHEAPER (fills at once if the LTP is already below it). Stop-limit = an SL BUY "
               "that waits at the exchange until the LTP RISES to the trigger, then a limit at the limit price. "
-              "After the fill they get the same exchange SL / trailing / target. Deleting a card cancels its open "
-              "order (by its ID); unfilled orders are cancelled at 15:15.")
+              "After the fill they get the same exchange SL / trailing / target. A card can't be deleted while its "
+              "order is open (square off or cancel it first; Order Details › Show card brings back a card that is "
+              "missing); unfilled orders are cancelled at 15:15.")
     for name in engine.active():
         step = config.INDEXES[name]["strike_interval"]
         with ui.card().classes("w-full"):
@@ -3424,6 +3433,9 @@ def orders_page():
 
     table.add_slot("body-cell-action", '''
         <q-td key="action" :props="props" style="white-space: nowrap">
+            <q-btn v-if="props.row.card_action" dense unelevated no-caps size="sm" color="indigo-7" icon="restore_page"
+                   label="Show card" @click="() => $parent.$emit('showcard', props.row.id)" class="q-mr-xs">
+                <q-tooltip>Its Order Management card was deleted: show it again on Manual Entry</q-tooltip></q-btn>
             <q-btn v-if="props.row.md_action" dense unelevated no-caps size="sm" color="primary" icon="edit_note"
                    label="Modify" @click="() => $parent.$emit('modifyentry', props.row.id)" class="q-mr-xs" />
             <q-btn v-if="props.row.cx_action" dense unelevated no-caps size="sm" color="orange-9" icon="cancel"
@@ -3438,6 +3450,15 @@ def orders_page():
     table.on("partialexit", lambda e: partial_exit_dialog(e.args))
     table.on("cancellimit", lambda e: cancel_limit_dialog(e.args))
     table.on("modifyentry", lambda e: modify_entry_dialog(e.args))
+
+    def show_card(e):
+        msg = engine.restore_card(e.args)
+        if not msg:
+            ui.notify("This order is closed or already has a card.", type="warning")
+            return
+        ui.notify(msg, type="positive")
+        ui.navigate.to("/order-management/manual-entry")
+    table.on("showcard", show_card)
 
     def render():
         for r in engine.order_log:
@@ -3465,6 +3486,7 @@ def orders_page():
                 else ("Square off" if engine.is_open(r) else "")
             r["sq_text"] = f"Squared off {sq}" if sq else ""
             r["pe_action"] = bool(engine.partial_exitable(r))
+            r["card_action"] = engine.card_restorable(r)
         rows = engine.display_rows()                  # orders + their partial-exit rows (open P&L on lots held)
         table.rows = rows
         table.update()
