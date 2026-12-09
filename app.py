@@ -24,6 +24,7 @@ import bep
 import brokers
 from brokers import base as bk
 import bs_pages
+import common_pages
 import gift_pages
 import near_bep
 import near_float
@@ -113,6 +114,7 @@ BS_ROOT = "/black-scholes"
 # Black-Scholes sub-pages (read-only calculator, bs_pages.py): (path, icon, label, badge key; None = no badge).
 BS_SUB = [
     (BS_ROOT + "/strike", "calculate", "Strike calculator", None),
+    (common_pages.PATH, "join_inner", "Common price", None),     # CE = PE price per strike (common_pages.py)
 ]
 NAV = [
     ("/", "space_dashboard", "Dashboard"),
@@ -594,7 +596,7 @@ def root():
     routes = {path: page(path, b) for path, b in (
         ("/", dashboard_page), (SUPPORT_SUB[0][0], support_page), (SUPPORT_SUB[1][0], pair_cross_page),
         (SUPPORT_SUB[2][0], near_bep_page),
-        (BS_SUB[0][0], bs_pages.strike_page),
+        (BS_SUB[0][0], bs_pages.strike_page), (BS_SUB[1][0], common_pages.common_page),
         (OM_SUB[0][0], pair_star_page), (OM_SUB[1][0], manual_page),
         (gift_pages.PATH, gift_pages.gift_page),
         ("/order-details", orders_page), ("/setup", setup_page), ("/logs", logs_page))}

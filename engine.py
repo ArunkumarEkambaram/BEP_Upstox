@@ -1143,6 +1143,23 @@ class Engine:
             self.log(f"{name} {strike}{opt} quote error: {ex}")
         return self.option_ltp.get((name, int(strike), opt))
 
+    def add_common_pair(self, name, strike, price):
+        """Black-Scholes › Common price '+ Pair' (user, 9 Dec): a Pair card CE K / PE K at the common price,
+        buffer 0, 5 min candle close, strategy order, Auto order OFF (nothing is sent; ⚡ on the card). Not added
+        when a Pair card with the same strikes and price is still waiting / triggered and not placed.
+        Returns (row, added)."""
+        K, price = int(strike), round(float(price), 2)
+        for r in self.watches[name].rows:
+            if (r.get("kind") == "pair" and r.get("ce_strike") == K and r.get("pe_strike") == K
+                    and abs(float(r.get("ce_price") or 0) - price) < 0.001
+                    and r.get("status") in ("watching", "triggered") and not r.get("order_status")
+                    and not r.get("order_id") and not r.get("expired")):
+                return r, False
+        self.add_pair(name, K, K, price, price, 0.0, 5)
+        self.log(f"{name} {K}CE / {K}PE: Pair card added from Black-Scholes › Common price at {price:.2f} "
+                 "(nothing sent; ⚡ on the card).")
+        return self.watches[name].rows[-1], True
+
     def pick_manual(self, name, strike, opt):
         """Near BEP mini panel click (user, 2 Dec): a Market Manual Entry card for this option with the Setup
         lots, unless an unplaced Manual card for it is already there. Returns (row, added)."""
