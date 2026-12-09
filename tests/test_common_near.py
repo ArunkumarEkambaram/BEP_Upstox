@@ -1,0 +1,192 @@
+"""Decision 73: Near common price (common_near.py, Engine.common_near_tick, common_float.py)."""
+import asyncio
+import os
+import sys
+import unittest
+from datetime import datetime
+from unittest import mock
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+import bs_calc as bs  # noqa: E402
+import common_float  # noqa: E402
+import common_near as cn  # noqa: E402
+import config  # noqa: E402
+import engine as engine_mod  # noqa: E402
+import market_utils  # noqa: E402
+import page_memory  # noqa: E402
+import settings_store  # noqa: E402
+
+EXPIRY = "2026-12-15"
+SPOT = 25936.0
+
+
+def at(h, m, s=0, day=(2026, 12, 10)):
+    return market_utils.IST.localize(datetime(*day, h, m, s))
+
+
+def chain(now, sigma=0.14):
+    """A fake bs_market.snapshot: CE / PE LTPs priced with one volatility."""
+    T = bs.years_to_expiry(now, EXPIRY)
+    r = config.BS_RISK_FREE_PCT / 100.0
+    rows = {}
+    for k in range(25600, 26301, 50):
+        rows[k] = {o: {"ltp": round(bs.price(SPOT, k, T, r, sigma, o), 2)} for o in ("CE", "PE")}
+    return {"spot": SPOT, "vix": 0.145, "rows": rows, "time": 0, "errors": []}
+
+
+class SlotTest(unittest.TestCase):
+    def test_slots(self):
+        self.assertEqual(cn.slot_of(at(9, 20, 3)), at(9, 20))
+        self.assertEqual(cn.slot_of(at(12, 47, 30)), None)            # 12:45 + 150 s: too late, skipped
+        self.assertEqual(cn.slot_of(at(12, 46, 30)), at(12, 45))
+        self.assertEqual(cn.slot_of(at(15, 30, 5)), at(15, 30))
+
+    def test_outside(self):
+        self.assertIsNone(cn.slot_of(at(9, 15, 5)))                    # first close is 09:20
+        self.assertIsNone(cn.slot_of(at(15, 35, 5)))
+        self.assertIsNone(cn.slot_of(at(9, 25, 5, (2026, 12, 12))))    # Saturday
+
+
+class LegsTest(unittest.TestCase):
+    def setUp(self):
+        self.rows = cn.build_rows(chain(at(10, 0)), EXPIRY, at(10, 0))
+
+    def test_rows_atm_pm5(self):
+        self.assertEqual(len(self.rows), 11)
+        self.assertEqual(self.rows[5]["strike"], 25950)
+        self.assertTrue(all(r["common"] for r in self.rows))
+
+    def test_near_with_closes_and_threshold(self):
+        k = {r["strike"]: r for r in self.rows}
+        c = k[26000]["common"]
+        closes = {(26000, "CE"): c - 2.5, (26050, "PE"): k[26050]["common"] + 12}
+        legs = cn.near_legs(self.rows, None, closes, pts=10)
+        first = legs[0]
+        self.assertEqual((first["strike"], first["opt"], first["src"]), (26000, "CE", "close"))
+        self.assertAlmostEqual(first["diff"], -2.5)
+        self.assertNotIn((26050, "PE"), [(x["strike"], x["opt"]) for x in legs])     # 12 > 10
+        self.assertEqual(legs, sorted(legs, key=lambda x: abs(x["diff"])))
+        self.assertIn((26050, "PE"), [(x["strike"], x["opt"]) for x in cn.near_legs(self.rows, None, closes, 15)])
+
+    def test_frozen_common_used(self):
+        frozen = {"rows": {26000: {"common": 150.0}}}
+        legs = cn.near_legs(self.rows, frozen, {(26000, "CE"): 147.0}, pts=5)
+        x = [leg for leg in legs if leg["strike"] == 26000 and leg["opt"] == "CE"][0]
+        self.assertEqual((x["common"], x["diff"], x["frozen"]), (150.0, -3.0, True))
+
+    def test_short(self):
+        self.assertEqual(cn.short({"strike": 26000, "opt": "CE", "close": 189.5, "common": 192.0, "diff": -2.5}),
+                         "26000CE 189.50 vs 192.00 (-2.50)")
+
+
+class FakeClient:
+    def __init__(self, snap):
+        self.snap = snap
+        self.calls = 0
+
+    def fetch_option_expiries(self, _key):
+        return [EXPIRY, "2026-12-22"], None
+
+    def fetch_option_chain(self, _key, _expiry):
+        self.calls += 1
+        rows = [{"strike_price": k, "underlying_spot_price": SPOT,
+                 "call_options": {"market_data": {"ltp": v["CE"]["ltp"]}},
+                 "put_options": {"market_data": {"ltp": v["PE"]["ltp"]}}} for k, v in self.snap["rows"].items()]
+        return rows, None
+
+    def fetch_ltp(self, _keys):
+        return {config.NIFTY_INDEX_KEY: SPOT, "NSE_INDEX|India VIX": 14.5}, None
+
+
+class EngineTickTest(unittest.TestCase):
+    def make(self):
+        e = engine_mod.Engine.__new__(engine_mod.Engine)
+        e.connected = True
+        e.client = FakeClient(chain(at(10, 5)))
+        e.cnear, e._cnear_busy = {"slot": None, "legs": []}, False
+        e.versions = {"cnear": 0}
+        e.logs, e.toasts = [], []
+        e.log = e.logs.append
+        e.notify = lambda msg, *a: e.toasts.append(msg)
+        return e
+
+    def run_at(self, e, now, closes=None):
+        async def io_bound(fn, *a):
+            return fn(*a)
+        engine_mod.bs_market._expiry_cache.update(t=0, list=None)
+        with mock.patch.object(engine_mod.run, "io_bound", io_bound), \
+                mock.patch.object(engine_mod, "_now", lambda: now), \
+                mock.patch.object(engine_mod.Engine, "active", lambda s: ["NIFTY"]), \
+                mock.patch.object(engine_mod.Engine, "_feed_close",
+                                  lambda s, n, k, o, end: (closes or {}).get((k, o))):
+            asyncio.run(e.common_near_tick())
+
+    def test_tick_once_per_slot(self):
+        page_memory.clear(engine_mod.COMMON_FREEZE_MEM)
+        e = self.make()
+        rows = cn.build_rows(chain(at(10, 5)), EXPIRY, at(10, 5, 4))
+        c = {r["strike"]: r["common"] for r in rows}[26000]
+        self.run_at(e, at(10, 5, 1))                                  # within the 3 s delay: nothing yet
+        self.assertEqual(e.client.calls, 0)
+        with mock.patch.object(config, "ALERTS_PAUSED", False):
+            self.run_at(e, at(10, 5, 4), {(26000, "CE"): c + 1.0})
+            self.run_at(e, at(10, 5, 9), {(26000, "CE"): c + 1.0})    # same slot: not again
+        self.assertEqual(e.client.calls, 1)
+        self.assertEqual(e.cnear["slot"], at(10, 5))
+        leg = e.cnear["legs"][0]
+        self.assertEqual((leg["strike"], leg["opt"], leg["src"]), (26000, "CE", "close"))
+        self.assertAlmostEqual(leg["diff"], 1.0, places=1)
+        self.assertTrue(any(line.startswith("Near common price 10:05") for line in e.logs))
+        self.assertEqual(len(e.toasts), 1)
+        self.assertEqual(e.versions["cnear"], 1)
+
+    def test_paused_alerts_and_frozen(self):
+        e = self.make()
+        page_memory.store(engine_mod.COMMON_FREEZE_MEM)["snap"] = {
+            "date": "2026-12-10", "expiry": EXPIRY, "time": "09:40:00", "rows": {26000: {"common": 400.0}}}
+        try:
+            with mock.patch.object(config, "ALERTS_PAUSED", True):
+                self.run_at(e, at(10, 5, 4), {(26000, "PE"): 405.0})
+        finally:
+            page_memory.clear(engine_mod.COMMON_FREEZE_MEM)
+        self.assertEqual(e.cnear["frozen"], "09:40:00")
+        self.assertIn((26000, "PE", 400.0), [(x["strike"], x["opt"], x["common"]) for x in e.cnear["legs"]])
+        self.assertEqual(e.toasts, [])
+        self.assertTrue(any("alerts paused" in line for line in e.logs))
+
+    def test_not_connected(self):
+        e = self.make()
+        e.connected = False
+        self.run_at(e, at(10, 5, 4))
+        self.assertIsNone(e.cnear["slot"])
+
+
+class PanelTest(unittest.TestCase):
+    def test_html(self):
+        self.assertIn("Checks at each 5-min close", common_float.table_html({}))
+        self.assertIn("Nothing within ±10", common_float.table_html({"slot": at(10, 5), "legs": [], "pts": 10}))
+        h = common_float.table_html({"slot": at(10, 5), "pts": 10, "legs": [
+            {"strike": 26000, "opt": "CE", "close": 189.5, "common": 192.02, "diff": -2.52, "src": "close"}]})
+        self.assertIn("26000CE", h)
+        self.assertIn("cnear_pick", h)
+        self.assertIn("price: 192.00", h)                              # the Pair price on the 0.05 tick
+
+
+class SettingTest(unittest.TestCase):
+    def test_saved(self):
+        old = config.COMMON_NEAR_PTS
+        e = engine_mod.Engine.__new__(engine_mod.Engine)
+        e.log = lambda *_: None
+        try:
+            with mock.patch.object(settings_store, "save", lambda: "Settings saved."):
+                self.assertIn("±7.5", e.set_common_near_pts(7.5))
+                self.assertEqual(config.COMMON_NEAR_PTS, 7.5)
+                self.assertIn("at most 500", e.set_common_near_pts(0))
+                self.assertEqual(config.COMMON_NEAR_PTS, 7.5)
+        finally:
+            config.COMMON_NEAR_PTS = old
+
+
+if __name__ == "__main__":
+    unittest.main()

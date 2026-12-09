@@ -19,6 +19,9 @@ from nicegui import background_tasks, run
 
 import bep
 import brokers
+import bs_market
+import common_near
+import common_price as cp
 import config
 import exit_rules
 import gift_nifty
@@ -26,6 +29,7 @@ import market_feed
 import market_utils
 import near_bep
 import notifier
+import page_memory
 import positions
 import replay
 import settings_store
@@ -39,6 +43,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ORDER_FILE_COLUMNS = ["id", "time", "index", "opt", "strike", "kind", "bep", "ltp", "status", "detail", "payload",
                       "expiry", "qty", "exit", "exit_time", "exit_reason", "c_sl", "c_tgt", "c_done", "sq", "c_trail",
                       "bk", "ik", "filled_qty"]
+COMMON_FREEZE_MEM = "bs_common_freeze"     # page_memory key of the Common price page's Freeze (common_pages.py)
 ORDER_LOCKED = ("SENT", "DRY RUN", "sending")
 ORDER_STATUS = {"dry_run": "DRY RUN", "sent": "SENT", "failed": "FAILED", "blocked": "BLOCKED"}
 
@@ -93,9 +98,11 @@ class Engine:
         self.events = []                                     # (seq, {"msg", "type", "title"})
         self.event_seq = 0
         self.versions = {k: 0 for k in ("board", "cards", "watch", "orders", "plan", "log", "settings", "bep",
-                                                 "cross", "replay", "broker")}
+                                                 "cross", "replay", "broker", "cnear")}
         self.bep_upload_text = {n: "" for n in config.INDEXES}
         self.scan_timer = None
+        self.cnear = {"slot": None, "legs": [], "err": "", "expiry": None, "frozen": None}   # decision 73
+        self._cnear_busy = False
         self._scan_busy = False
         config.BROKER_MODE = config.BROKER_START_MODE         # Setup "Start in" (decision 69; always Dry run before)
         self.sandbox_token, self.sandbox_saved = settings_store.load_sandbox_token()
@@ -1433,6 +1440,76 @@ class Engine:
             if changed:
                 self.bump("watch")
             await self._auto_fired(name, auto)
+
+    def set_common_near_pts(self, pts) -> str:
+        """Common price page box: the ± points for Near common price (decision 73), saved in settings.json."""
+        try:
+            v = round(float(pts), 2)
+        except (TypeError, ValueError):
+            return "Enter a number of points."
+        if not 0 < v <= 500:
+            return "Near ± must be more than 0 and at most 500 points."
+        config.COMMON_NEAR_PTS = v
+        saved = settings_store.save()
+        self.log(f"Near common price: ±{v:g} pts (from the next 5-min close). {saved}")
+        return f"Near common price: ±{v:g} pts. {saved}"
+
+    async def common_near_tick(self):
+        """Near common price (decision 73): at each 5-min close (09:20 ... 15:30, COMMON_NEAR_DELAY_SEC after it) the
+        common prices of ATM +/- 5 (one option-chain call + one LTP call) and the CE / PE legs whose close (live
+        feed, else the chain LTP) is within +/- COMMON_NEAR_PTS of them. The Common price page's Freeze (today, same
+        expiry) is used when there is one. Log line always; a toast unless alerts are paused; the panel opens."""
+        now = _now()
+        slot = common_near.slot_of(now)
+        if (slot is None or slot == self.cnear.get("slot") or self._cnear_busy or not self.connected
+                or (now - slot).total_seconds() < config.COMMON_NEAR_DELAY_SEC):
+            return
+        names = self.active()
+        if not names:
+            return
+        name = names[0]
+        self._cnear_busy = True
+        try:
+            today = now.strftime("%Y-%m-%d")
+            snap_f = page_memory.store(COMMON_FREEZE_MEM).get("snap")
+            expiry = snap_f.get("expiry") if snap_f and snap_f.get("date") == today else None
+            if not expiry:
+                lst, err = await run.io_bound(bs_market.expiries, self.client)
+                expiry = lst[0] if lst else None
+                if not expiry:
+                    raise RuntimeError(f"no expiry ({err})")
+            snap = await run.io_bound(bs_market.snapshot, self.client, expiry)
+            rows = common_near.build_rows(snap, expiry, now)
+            if not rows:
+                raise RuntimeError("; ".join(snap.get("errors") or []) or "no NIFTY spot")
+            frozen = cp.frozen_for(snap_f, today, expiry)
+            closes = {}
+            for r in rows:
+                for o in ("CE", "PE"):
+                    c = self._feed_close(name, r["strike"], o, slot)
+                    if isinstance(c, (int, float)):
+                        closes[(r["strike"], o)] = c
+            legs = common_near.near_legs(rows, frozen, closes)
+            self.cnear = {"slot": slot, "legs": legs, "err": "", "expiry": expiry,
+                          "frozen": frozen["time"] if frozen else None, "pts": config.COMMON_NEAR_PTS}
+            hm = slot.strftime("%H:%M")
+            if legs:
+                text = "; ".join(common_near.short(x) for x in legs)
+                self.log(f"Near common price {hm} (±{config.COMMON_NEAR_PTS:g}, "
+                         f"{'frozen ' + frozen['time'][:5] if frozen else 'live'}): {text}")
+                if config.ALERTS_PAUSED:
+                    self.log("Near common price alert not shown (alerts paused).")
+                else:
+                    self.notify("Near common price: " + "; ".join(common_near.short(x) for x in legs[:3])
+                                + (f" (+{len(legs) - 3} more)" if len(legs) > 3 else ""), "info",
+                                f"{name} Common price {hm}")
+        except Exception as ex:
+            self.cnear = {"slot": slot, "legs": [], "err": str(ex), "expiry": None, "frozen": None,
+                          "pts": config.COMMON_NEAR_PTS}
+            self.log(f"Near common price {slot:%H:%M}: not checked ({ex}).")
+        finally:
+            self._cnear_busy = False
+            self.bump("cnear")
 
     def _feed_close(self, name, strike, opt, end):
         """Seconds-candle close from the live feed: the price, "wait" (decided within the grace) or None."""

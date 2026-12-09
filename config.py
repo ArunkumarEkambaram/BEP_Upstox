@@ -98,6 +98,10 @@ BS_COMMON_FROM = "09:08"
 # The Common price page refreshes on a clock grid of this many seconds (300: 09:10, 09:15, ...; user, 9 Dec), plus
 # when the page opens and on "Refresh now". The Strike calculator stays on BS_REFRESH_SECONDS.
 BS_COMMON_REFRESH_SECONDS = 300
+# Near common price (decision 73): at each 5-min close a CE / PE leg within this many points of its strike's common
+# price is listed in the floating panel (Common price page box, saved in settings.json "common_near_pts").
+COMMON_NEAR_PTS = 10
+COMMON_NEAR_DELAY_SEC = 3          # wait after the 5-min close so the feed has the candle's close
 # Model: "bs" = Black-Scholes on the spot, "b76" = Black-76 on the forward implied by the option chain (put-call
 # parity). Time: "cal" = calendar days / 365, "trade" = market minutes only (09:15-15:30 on trading days,
 # BS_TRADING_DAYS a year; holidays from MARKET_HOLIDAYS). Both chosen on the pages and saved ("bs_model", "bs_time").

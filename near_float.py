@@ -68,8 +68,8 @@ CSS = """<style>
   });
   document.addEventListener('pointerup', function () {
     if (!d) return;
-    const p = clamp(d.el); d = null;
-    emitEvent('bep_float_pos', {x: p[0], y: p[1]});
+    const el = d.el, p = clamp(el); d = null;
+    emitEvent('bep_float_pos', {x: p[0], y: p[1], id: el.dataset.fid || 'near'});
   });
   window.addEventListener('resize', window.bepFloatClamp);
 })();
@@ -169,6 +169,8 @@ def build(engine):
 
     def on_pos(e):
         a = e.args if isinstance(e.args, dict) else {}
+        if a.get("id", "near") != "near":            # another floating panel moved (common_float.py)
+            return
         if "x" in a and "y" in a:
             s["x"], s["y"] = int(a["x"]), int(a["y"])
             _save(s)
