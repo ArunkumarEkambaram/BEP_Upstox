@@ -741,6 +741,7 @@ def dashboard_page():
         stats["points_sub"].set_text(f"{s['wins']} of {s['closed']} closed trades won")
         stats["window_sub"].set_text(f"{len(mon.strikes)} strikes" if mon and mon.strikes else "")
         stats["orders"].set_text(str(s["orders"]))
+        stats["orders_sub"].set_text(engine.order_counts_text())
 
     ui.timer(1.0, refresh_stats)
 
