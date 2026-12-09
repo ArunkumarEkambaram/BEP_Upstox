@@ -345,6 +345,34 @@ Related repos: `ArunkumarEkambaram/BEP-AlgoDelta` (port 8083; **frozen since 29 
    - **Delete locked while the order is live** (`Engine.order_live` / `row_order_live`: a broker position with a fill and no exit, or an entry still waiting / being checked at the exchange, i.e. a `bk` state not `closed`). The card's ✕ / 🗑 is greyed out with the tip "Order open: square off or cancel it first" (`delete_button` in `app.py`). `confirm_delete` and `Engine.delete_watch` check it again (Log "card not deleted - its order is still open"). This replaces "Cancel order & delete" for a waiting Limit / Stop-limit: use **Cancel order** first. Exited, cancelled, failed and never-placed cards, and a PENDING entry (nothing sent), delete as before. Applies to Manual Entry and Pair & ⭐ cards (card and compact views).
    - **Show card** (Order Details › Action, indigo) on a live order that has no card (`card_restorable`). It rebuilds a **Manual Entry card** linked to the order (`Engine.restore_card`: strike, CE / PE, lots, Limit / Stop-limit prices from the position; `order_id`, `order_status`, `restored`, `trig_time` = the order time), logs it and opens Manual Entry. The card shows the order's Entry, P&L, SL / Target / trail (editable), Square off / Partial exit, like any ordered card. A Pair / ⭐ order comes back as a Manual Entry card (its opponent is not checked after ⚡, decision 45).
    - Checked: 356 unit tests (6 new in `tests/test_card_lock.py`: an open position and a waiting stop-limit are not deleted, exited / unplaced cards are, Show card rebuilds the card (lots, order link, time, stop-limit prices) only once, none for closed / carded / failed orders); Playwright with seeded Dry-run orders: the open card's ✕ greyed out, Show card → Manual Entry with Entry 150 / open P&L / SL / Square off, the button gone afterwards, no page errors.
+71. **Orders closed in the Upstox app (user, 9 Dec: "I closed an order directly in Upstox but the app still shows it and I can't close it"; "Button + auto-check", "Upstox fill price").** Why: an order sold in the Upstox app stayed open here. Its exchange SL-M was still live, so it could sell again and leave a short, and Square off would have sent a second SELL.
+   - **Auto-check (Live only; `positions.py`, `PositionManager._reconcile`):** the app reads the account's net positions (`UpstoxBroker.net_positions`, `GET /v2/portfolio/short-term-positions`, read only, capability `CAP_POSITIONS`). It reads them every `EXT_CHECK_SEC` (30 s) while positions are open, every round for `EXT_NEW_SEC` (60 s) after an outside SELL first shows in the order book, and right before the app sends any SELL (exchange SL, exit, partial; `_ext_guard`). It acts only when **both** of these hold:
+     - Upstox holds fewer units on that option than the app's open positions (after the app's own SELLs that already filled);
+     - the order book shows a **filled SELL that the app did not send** (no `BEP-` tag, not one of today's app order IDs, not counted before: `ext["claimed"]`).
+
+     A positions read that lags a fresh fill, or your own buy + sell with enough still held, does nothing. Then, **oldest position first**:
+     - **Fully closed:** the app cancels its own open SELL orders (the exchange SL; an exit / partial SELL still working) by order ID, **sends no SELL**, and closes the order as **EXITED · Closed in Upstox** at the average price of your SELL(s) (else the LTP).
+     - **Partly closed:** it records a partial exit (`parts`, `outside: True`) and the exchange SL follows the lots still held.
+     - **SL cancel refused:** alert "cancel it in the Upstox app now".
+
+     Never acts in Dry run / Sandbox. The engine keeps the check's timers between rounds (`Engine._ext_check`) and passes today's app order IDs.
+   - **Button "Closed in Upstox"** on the ordered card (next to Square off) and in Order Details › Action, for any open broker position (`Engine.outside_closable`). The popup shows the exit price: your SELL's average from the last order book read (`outside_fill_price`), else the LTP, editable. **Mark closed (no SELL)** works differently by case (`Engine.close_outside`):
+     - **Current mode, market open:** on the next tick (`st["ext_close"]`) the app cancels its exchange SL by order ID and closes the order.
+     - **Another mode, or market closed:** the order is closed at once, with a warning to cancel the SL in the Upstox app yourself.
+
+     Not blocked by Pause algo, max trades or max loss. Outside-close alerts don't add "use Square off".
+   - Checked: 365 unit tests (9 new in `tests/test_closed_outside.py`):
+     - sold in Upstox → SL cancelled, closed at 160.40, no SELL;
+     - positions lag without a SELL, and own unrelated trades, → nothing;
+     - part sold → rest kept, SL quantity lowered, not counted twice;
+     - read cadence;
+     - the guard blocks a Target exit (fails without the guard);
+     - the button;
+     - Dry run off;
+     - `net_positions` parse.
+
+     Playwright with seeded orders: the card and Order Details buttons, the popup, the Log line, no page errors.
+   - **Not yet seen against the real Upstox positions / order book fields** (`instrument_token`, `quantity`): check the first time on a Live order.
 - **Session notes (9 Dec 2026, Wednesday, PRs #120–#124; merged on the user's word in market hours, server updated by the user after #120 and #121):**
   - **Friend's "common price"** (9 Dec 09:26: "26000CE 192, SL 191, Target 290, opponent should not close above 192"; he compares ATM ± 5 and calls the number before the price gets there): explained as the Black-76 price with the forward at the strike (put-call parity, CE = PE only there; ≈ 0.4 × K × σ × √T; 26000, 6.25 days, IV 14.16 % → 192.0). → decision 67 (PR #120). The page computes each strike's own CE / PE meeting price; it does not pair different strikes (e.g. 25900CE vs 26100PE, which meet near the midpoint) or pick a strike: offered for discussion if his calls use two strikes. Not known to be his method: compare his next calls with the Frozen column.
   - **Around 09:10** the option LTPs are the last session's (options don't trade in the pre-open) → decision 68 (PR #121): India VIX for every strike before 09:15, the page refreshing from 09:08.

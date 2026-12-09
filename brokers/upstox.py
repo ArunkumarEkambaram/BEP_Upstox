@@ -94,7 +94,7 @@ class UpstoxBroker:
         self._known = {}            # order_id -> last known fields (modify needs them; the sandbox has no status)
         caps = {base.CAP_MODIFY, base.CAP_CANCEL_BY_ID, base.CAP_STOP_MARKET}
         if not self.sandbox:
-            caps |= {base.CAP_STATUS, base.CAP_EXIT_BY_TAG, base.CAP_ORDER_BOOK}
+            caps |= {base.CAP_STATUS, base.CAP_EXIT_BY_TAG, base.CAP_ORDER_BOOK, base.CAP_POSITIONS}
         self.capabilities = frozenset(caps)
 
     # ------------------------------------------------------------------ http
@@ -252,6 +252,26 @@ class UpstoxBroker:
         if not ok or not isinstance(data, list):
             return None
         return [self._to_status(d) for d in data if isinstance(d, dict) and d.get("order_id")]
+
+    def net_positions(self):
+        """{instrument_key: net quantity} of today's positions in the account (GET
+        /v2/portfolio/short-term-positions, read only; also trades made in the Upstox app), or None when not
+        offered / not readable. Used to find orders closed outside this app (decision 71)."""
+        if base.CAP_POSITIONS not in self.capabilities:
+            return None
+        ok, data, code, msg, raw, _unc = self._call("GET", f"{LIVE_HOST}/v2/portfolio/short-term-positions",
+                                                    retry=True)
+        if not ok or not isinstance(data, list):
+            return None
+        out = {}
+        for d in data:
+            k = isinstance(d, dict) and (d.get("instrument_token") or d.get("instrument_key"))
+            if k:
+                try:
+                    out[k] = out.get(k, 0) + int(float(d.get("quantity") or 0))
+                except (TypeError, ValueError):
+                    return None
+        return out
 
     @staticmethod
     def _to_status(d, order_id=""):
