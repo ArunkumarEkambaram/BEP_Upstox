@@ -3486,7 +3486,7 @@ def orders_page():
 def setup_page():
     ui.label("Setup").classes("text-2xl font-bold page-title")
     ui.label("Needed once a day. Everything here is saved on this computer and comes back after a restart "
-             "(the Upstox token only for the same day); the app always starts in Dry run.").classes("text-xs opacity-70")
+             "(the Upstox token only for the same day); the order mode after a restart is Order mode › Start in.").classes("text-xs opacity-70")
 
     with ui.row().classes("w-full gap-4 items-stretch"):
         # ---- Upstox
@@ -3556,7 +3556,7 @@ def setup_page():
 
         # ---- Trading controls
         with setup_section("Trading", "shield", "flex-1 min-w-[250px]"):
-            ui.label("Dry run / Sandbox / Live: the order mode in Broker orders below (it starts in Dry run).") \
+            ui.label("Dry run / Sandbox / Live: the order mode in Broker orders below (after a restart: its Start in).") \
                 .classes("text-sm")
             ui.number("Max trades/day (Live / Sandbox: warn at \u26a1)", value=config.AUTO_ORDER_DAILY_LIMIT, min=1,
                       precision=0, step=1,
@@ -3709,6 +3709,30 @@ def broker_card():
                         dlg.open()
                     mode.on_value_change(on_mode)
                     show_mode()
+                    start_sel = ui.select(dict(brokers.MODE_LABELS), value=config.BROKER_START_MODE,
+                                          label="Start in (after every restart / update.sh)").classes("w-full") \
+                        .tooltip("The order mode the app is in when it starts. Live: after a restart (update.sh, a "
+                                 "crash, the server rebooting) real orders can go out at once: Pair cards with Auto "
+                                 "order ON and armed entries act without anyone watching.")
+
+                    def on_start(ev):
+                        if ev.value == config.BROKER_START_MODE:
+                            return
+                        if ev.value != "live":
+                            ui.notify(engine.set_start_mode(ev.value), type="positive")
+                            return
+                        with ui.dialog() as sdlg, ui.card():
+                            ui.label("Start in LIVE after every restart? After update.sh, a crash or a server reboot "
+                                     "the app is Live at once: open Live positions are managed, and Pair cards with "
+                                     "Auto order ON and armed entries can place real orders without anyone watching.")
+                            with ui.row():
+                                ui.button("Cancel", on_click=sdlg.close)
+                                ui.button("Yes, start in Live", on_click=lambda: (
+                                    ui.notify(engine.set_start_mode("live"), type="positive"), sdlg.close())) \
+                                    .props("color=red")
+                        sdlg.on("hide", lambda: start_sel.set_value(config.BROKER_START_MODE))
+                        sdlg.open()
+                    start_sel.on_value_change(on_start)
                     mp = ui.number("Market protection % (market / SL-M orders; -1 = automatic)",
                                    value=config.BROKER["market_protection"], min=-1, max=25, step=1, precision=0) \
                         .classes("w-full")

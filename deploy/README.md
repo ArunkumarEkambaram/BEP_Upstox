@@ -120,7 +120,7 @@ The app on your PC (BEP-AlgoDelta, port 8083) keeps working as before.
 The app is already running. Before 09:08, open it and:
 1. enter today's Upstox token on **Setup**;
 2. upload the BEP CSV;
-3. choose the order mode (Dry run / Sandbox / Live).
+3. check the order mode in the header (Dry run / Sandbox / Live; after a restart the app is in Setup › Order mode › **Start in**).
 
 ## Updating after a merged PR
 ```bash

@@ -6,12 +6,12 @@ risk-free rate ("bs_rate", %), model ("bs_model") and time ("bs_time"), and the 
 market hours ("gift_gap", for the GIFT -> NIFTY page before the open).
 
 The Upstox token is saved separately in upstox_token.json with today's date and is only reused on that same
-date (Upstox tokens expire daily). Deliberately NOT saved: the order mode (the app always starts in Dry run),
-Pause alerts and Pause algo trade. settings.json and upstox_token.json are in .gitignore.
+date (Upstox tokens expire daily). Deliberately NOT saved: the order mode chosen on the toggle (the app starts
+in "Start in", saved as "broker_start"; decision 69), Pause alerts and Pause algo trade. settings.json and upstox_token.json are in .gitignore.
 The uploaded BEP CSV is kept as bep_upload_<index>.csv + bep_upload.json (date, file name, time) and reloaded at a
 restart on the same day only (git-ignored too).
 Broker orders (PR 2): Market protection and Algo name are saved in settings.json ("broker"); the broker mode is not
-(the app starts in Dry run). The 30-day Upstox sandbox token is kept in sandbox_token.json (also git-ignored).
+(the app starts in "broker_start", default Dry run). The 30-day Upstox sandbox token is kept in sandbox_token.json (also git-ignored).
 """
 import json
 import os
@@ -77,6 +77,8 @@ def load() -> str:
     gg = data.get("gift_gap")
     if isinstance(gg, dict) and isinstance(gg.get("gap"), (int, float)):
         config.GIFT_LAST_GAP = gg
+    if data.get("broker_start") in ("dry", "sandbox", "live"):
+        config.BROKER_START_MODE = data["broker_start"]
     saved_broker = data.get("broker") or {}
     if isinstance(saved_broker, dict):
         config.BROKER.update({k: v for k, v in saved_broker.items() if k in _BROKER_KEYS})
@@ -90,6 +92,7 @@ def save() -> str:
         "daily_limit": config.AUTO_ORDER_DAILY_LIMIT,
         "auto_order": {n: {k: v for k, v in cfg.items() if k in _AUTO_KEYS} for n, cfg in config.AUTO_ORDER.items()},
         "broker": {k: v for k, v in config.BROKER.items() if k in _BROKER_KEYS},
+        "broker_start": config.BROKER_START_MODE,
         "bs_rate": config.BS_RISK_FREE_PCT,
         "bs_model": config.BS_MODEL,
         "bs_time": config.BS_TIME,

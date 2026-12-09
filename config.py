@@ -60,9 +60,11 @@ TRACK_GIVE_UP_SECONDS = 180
 UPSTOX_ACCESS_TOKEN = ""   # paste a pre-generated access token
 
 # Broker orders (brokers/, positions.py). Mode "dry" (paper broker, nothing sent) / "sandbox" (api-sandbox.upstox.com,
-# the 30-day sandbox token) / "live" (needs the static IP registered in the user's Upstox app). The mode is NOT
-# saved: the app always starts in "dry".
+# the 30-day sandbox token) / "live" (needs the static IP registered in the user's Upstox app). The app starts
+# in BROKER_START_MODE (Setup › Order mode › "Start in", saved in settings.json "broker_start"; decision 69); a mode
+# chosen on the toggle is not saved.
 BROKER_MODE = "dry"
+BROKER_START_MODE = "dry"
 BROKER = {
     "broker": "upstox",          # the only adapter for now (brokers.BROKERS)
     "market_protection": -1,     # market / SL-M orders: -1 = automatic, 1-25 = percent (saved)

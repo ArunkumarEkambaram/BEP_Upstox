@@ -54,7 +54,9 @@ def _stamp():
 class Engine:
     def __init__(self):
         self.settings_status = settings_store.load()
-        config.AUTO_ORDER_DRY_RUN = True                     # always start in Dry run (= broker mode "dry")
+        if config.BROKER_START_MODE not in brokers.MODES:
+            config.BROKER_START_MODE = "dry"
+        config.AUTO_ORDER_DRY_RUN = config.BROKER_START_MODE == "dry"   # the start mode (Setup "Start in")
         self.client = upstox_client.UpstoxClient(config.UPSTOX_ACCESS_TOKEN)
         self.monitors = {n: BepMonitor(n) for n in config.INDEXES}
         self.replays = {}                                   # index -> replay BepMonitor (BEP Support "Replay")
@@ -95,7 +97,7 @@ class Engine:
         self.bep_upload_text = {n: "" for n in config.INDEXES}
         self.scan_timer = None
         self._scan_busy = False
-        config.BROKER_MODE = "dry"                           # broker orders: always start in Dry run (PR 2)
+        config.BROKER_MODE = config.BROKER_START_MODE         # Setup "Start in" (decision 69; always Dry run before)
         self.sandbox_token, self.sandbox_saved = settings_store.load_sandbox_token()
         self.broker = self._make_broker()
         self.test_orders = []                                # Setup "Test order" panel (newest first)
@@ -105,7 +107,9 @@ class Engine:
         self.order_log = self._load_orders_today()
         self.day = _now().strftime("%Y-%m-%d")               # the app runs all day, every day: see new_day()
         self._round_errs = {}
-        self.log(f"App started. {self.settings_status} Dry run is ON.")
+        start = brokers.MODE_LABELS[config.BROKER_MODE]
+        self.log(f"App started. {self.settings_status} Order mode: {start} (Setup › Start in)"
+                 + (": real Upstox orders." if config.BROKER_MODE == "live" else "."))
 
     # ------------------------------------------------------------------ helpers
     def bump(self, *keys):
@@ -659,6 +663,16 @@ class Engine:
                  + (" Orders placed in another mode keep their state but are not managed now." if any(
                      self._bk(o) and not self._bk(o).get("closed") for o in self.order_log) else ""))
         self.bump("broker", "settings")
+
+    def set_start_mode(self, mode: str) -> str:
+        """Setup "Start in": the order mode after every start / restart (decision 69), saved in settings.json."""
+        if mode not in brokers.MODES:
+            return "Unknown mode."
+        config.BROKER_START_MODE = mode
+        saved = settings_store.save()
+        self.log(f"Start in: {brokers.MODE_LABELS[mode]} (the order mode after every restart / update.sh). {saved}")
+        self.bump("broker", "settings")
+        return f"The app will start in {brokers.MODE_LABELS[mode]}. {saved}"
 
     def save_broker_settings(self, market_protection: int, algo_name: str) -> str:
         config.BROKER.update(market_protection=int(market_protection), algo_name=(algo_name or "").strip())
@@ -2588,8 +2602,8 @@ class Engine:
 
     def other_mode_open(self) -> dict:
         """{mode: count} of positions still open (or entries still waiting) that were placed in ANOTHER order mode
-        than the current one: they are not managed now (no trail / target / 15:15). The app always starts in Dry
-        run, so after a restart Live positions show here (decision 40)."""
+        than the current one: they are not managed now (no trail / target / 15:15). After a restart the app is in
+        Setup "Start in" (decision 69), so e.g. Live positions show here when it starts in Dry run (decision 40)."""
         out = {}
         for o in self.order_log:
             st = self._bk(o)
