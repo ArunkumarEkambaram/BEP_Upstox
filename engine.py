@@ -421,6 +421,17 @@ class Engine:
                 "wins": sum(1 for r in closed if r["pnl"] > 0),
                 "partials": sum(1 for r in closed if r.get("partial"))}
 
+    def order_counts_text(self) -> str:
+        """Dashboard "Orders today" line (user, 9 Dec): today's orders by status, e.g. "4 sent · 2 cancelled ·
+        1 failed" (cancelled / failed orders are Upstox orders too, so they stay in the count)."""
+        order = ("SENT", "DRY RUN", "sending", "CANCELLED", "FAILED", "BLOCKED")
+        counts = {}
+        for o in self.order_log:
+            st = o.get("status") or "?"
+            counts[st] = counts.get(st, 0) + 1
+        keys = [k for k in order if k in counts] + sorted(k for k in counts if k not in order)
+        return " · ".join(f"{counts[k]} {k.lower()}" for k in keys)
+
     def order_mode(self, o):
         """The order mode an order was placed in: its broker position's mode, else "dry" for a DRY RUN row."""
         st = self._bk(o)
