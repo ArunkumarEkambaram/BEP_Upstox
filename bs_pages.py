@@ -296,7 +296,9 @@ class Inputs:
         try:
             self.snap = await run.io_bound(bs_market.snapshot, engine.client, self.expiry)
             when = datetime.fromtimestamp(self.snap["time"], market_utils.IST).strftime("%H:%M:%S")
-            closed = "" if market_utils.is_market_open() else " · market closed: last prices"
+            closed = ("" if market_utils.is_market_open() else
+                      " · pre-open: option LTPs are the last session's" if market_utils.is_pre_open() else
+                      " · market closed: last prices")
             self.sync_manual()
             if self.with_hv:
                 await self.load_hv()
@@ -478,8 +480,9 @@ def common_controls(st: Inputs, redraw, with_spot=True, with_vol=True):
     return exp_sel, status
 
 
-def start(st: Inputs, exp_sel, status, redraw):
-    """First load, then refresh every BS_REFRESH_SECONDS while the page is open and the market is open."""
+def start(st: Inputs, exp_sel, status, redraw, live_from=None):
+    """First load, then refresh every BS_REFRESH_SECONDS while the page is open and the market is open (from
+    `live_from` HH:MM on trading days when given, e.g. the Common price page from the pre-open)."""
     async def first():
         await st.load_expiries()
         exp_sel.set_options(st.expiries or ([st.expiry] if st.expiry else []), value=st.expiry)
@@ -487,7 +490,8 @@ def start(st: Inputs, exp_sel, status, redraw):
         redraw()
 
     async def tick():
-        if engine.connected and market_utils.is_market_open():
+        live = market_utils.in_window(live_from) if live_from else market_utils.is_market_open()
+        if engine.connected and live:
             await st.refresh()
             redraw()
         else:

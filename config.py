@@ -90,6 +90,9 @@ CHART_REFRESH_SECONDS = 30
 CHART_LTP_SECONDS = 2
 NEAR_BEP_CHOICES = (5, 7, 9, 11)
 BS_REFRESH_SECONDS = 5
+# Black-Scholes › Common price (decision 68): refreshes from this time on trading days (the pre-open NIFTY price is
+# set by ~09:08); before MARKET_OPEN every strike uses India VIX (option LTPs are still the last session's).
+BS_COMMON_FROM = "09:08"
 # Model: "bs" = Black-Scholes on the spot, "b76" = Black-76 on the forward implied by the option chain (put-call
 # parity). Time: "cal" = calendar days / 365, "trade" = market minutes only (09:15-15:30 on trading days,
 # BS_TRADING_DAYS a year; holidays from MARKET_HOLIDAYS). Both chosen on the pages and saved ("bs_model", "bs_time").
