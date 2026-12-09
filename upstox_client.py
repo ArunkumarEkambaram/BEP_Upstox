@@ -98,7 +98,10 @@ class UpstoxClient:
             if resp.status_code != 200:
                 return None, f"HTTP {resp.status_code}: {resp.text[:200]}"
             contracts = resp.json().get("data", [])
-            expiries = sorted({c["expiry"] for c in contracts if c.get("expiry")})
+            # Upstox can still list an expired series in the night after its expiry day (seen 9 Dec 2026:
+            # the 8 Dec contracts at 00:00, so every option LTP of the day was read from dead contracts).
+            today = datetime.now(IST).strftime("%Y-%m-%d")
+            expiries = sorted({c["expiry"] for c in contracts if c.get("expiry") and c["expiry"] >= today})
             return expiries, None
         except Exception as e:
             return None, str(e)
