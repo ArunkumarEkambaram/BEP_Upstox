@@ -24,6 +24,7 @@ import bep
 import brokers
 from brokers import base as bk
 import bs_pages
+import common_float
 import common_pages
 import gift_pages
 import near_bep
@@ -386,7 +387,7 @@ def ticker_bar():
 @ui.page("/")
 @ui.page("/{_:path}")
 def root():
-    ui.add_head_html(CSS + themes.css() + CLOCK_JS + near_float.CSS + ticker.CSS)
+    ui.add_head_html(CSS + themes.css() + CLOCK_JS + near_float.CSS + common_float.CSS + ticker.CSS)
     ui.colors(primary="#3b82f6")                         # the themes set --q-primary on <body> (themes.py)
     apply_theme(theme_name())
     ui.run_javascript('if (Notification.permission === "default") { Notification.requestPermission(); }')
@@ -441,6 +442,9 @@ def root():
             ui.button(icon="logout", on_click=logout, color=None).props("flat round dense").tooltip("Log out")
         ui.button(icon="my_location", on_click=lambda: float_toggle(), color=None) \
             .props("flat round dense").tooltip("Near BEP mini panel (open / close): floats above every page")
+        ui.button(icon="join_inner", on_click=lambda: common_float_toggle(), color=None) \
+            .props("flat round dense").tooltip("Near common price panel (open / close): legs near their common "
+                                               "price at each 5-min close; opens by itself when one is found")
         ui.button(icon="contrast", on_click=lambda: apply_theme(
             themes.toggled(theme_name(), app.storage.user.get("light_theme"))), color=None).props("flat round dense") \
             .tooltip("Light / dark (the light theme is chosen on Setup › Appearance)")
@@ -607,6 +611,7 @@ def root():
         routes[BS_ROOT + old] = page(BS_SUB[0][0], bs_pages.strike_page)
     ui.sub_pages(routes).classes("w-full")
     FLOAT_TOGGLE[ui.context.client] = near_float.build(engine)   # the floating Near BEP panel (all pages)
+    COMMON_TOGGLE[ui.context.client] = common_float.build(engine)  # Near common price panel (decision 73)
 
 
 # ====================================================================== Dashboard
@@ -1030,6 +1035,14 @@ NEAR_COLUMNS = [
 
 
 FLOAT_TOGGLE = weakref.WeakKeyDictionary()               # browser tab (client) -> open / close its mini panel
+
+
+COMMON_TOGGLE = weakref.WeakKeyDictionary()              # browser tab -> open / close its Near common price panel
+
+
+def common_float_toggle():
+    """Header ⊙ (join_inner): opens / closes this tab's Near common price panel (common_float.py, decision 73)."""
+    COMMON_TOGGLE.get(ui.context.client, lambda: None)()
 
 
 def float_toggle():
@@ -4136,6 +4149,7 @@ app.on_startup(engine.auto_connect)
 engine.scan_timer = app.timer(config.SCAN_INTERVAL_SECONDS, engine.scan)
 app.timer(config.OPTION_LTP_SECONDS, engine.option_tick)
 app.timer(config.FEED_CHECK_SECONDS, engine.feed_tick)          # live feed: connect + early rounds (market_feed.py)
+app.timer(1.0, engine.common_near_tick)                  # Near common price at each 5-min close (decision 73)
 
 
 def _ticker_tick():                                             # header ticker quotes (ticker.py), own task

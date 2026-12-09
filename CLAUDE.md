@@ -1,7 +1,7 @@
 # CLAUDE.md: BEP Upstox project context (read at the start of every session)
 
-Repo: `ArunkumarEkambaram/BEP_Upstox` (default branch `master`). Latest merges: PR #129 = notes (server on PR #128, Start in = Live; 9 Dec); PR #128 = decision 72 (Common price every 5 min on the clock; 9 Dec); PR #127 = notes (9 Dec session, context size). Older PRs: `docs/history.md`. Update this line inside each feature PR (keep the last 3).
-Run: `python app.py` → http://localhost:**8084** (`config.APP_PORT`). Needs `nicegui>=3.1.0`, Python 3.14 on the user's PC. Cloud server: `deploy/README.md`. Tests: `python -m unittest discover -s tests` (369 tests, fake brokers / HTTP, nothing sent). Lint: `ruff check --select F .`
+Repo: `ArunkumarEkambaram/BEP_Upstox` (default branch `master`). Latest merges: PR #130 = decision 73 (Near common price panel; 9 Dec); PR #129 = notes (server on PR #128, Start in = Live; 9 Dec); PR #128 = decision 72 (Common price every 5 min on the clock; 9 Dec). Older PRs: `docs/history.md`. Update this line inside each feature PR (keep the last 3).
+Run: `python app.py` → http://localhost:**8084** (`config.APP_PORT`). Needs `nicegui>=3.1.0`, Python 3.14 on the user's PC. Cloud server: `deploy/README.md`. Tests: `python -m unittest discover -s tests` (380 tests, fake brokers / HTTP, nothing sent). Lint: `ruff check --select F .`
 **What it is:** "BEP Algo" (`config.APP_NAME`): a copy of `ArunkumarEkambaram/BEP-AlgoDelta` (its `main` at PR #49, history kept) that sends orders **directly to Upstox** from the user's own static IP (AWS Lightsail Mumbai server, decision 8) instead of through AlgoDelta. No AlgoDelta code since PR 3: every order goes through the broker layer (`brokers/`, `positions.py`) in the mode chosen on Setup › Broker orders: Dry run / Sandbox / Live; after a restart the app is in Setup's **Start in** mode (decision 69; Live on the server). BEP-AlgoDelta is the safety backup.
 Related repos: `ArunkumarEkambaram/BEP-AlgoDelta` (port 8083; **frozen since 29 Nov 2026: no new changes there**, see the working rules; one exception on the user's request, 7 Dec: decision 54 ported as its PR #85), `ArunkumarEkambaram/BEPAlgoBacktest` (the BEP Support backtest, default branch `master`, `python -m pytest`; its signal follows decision 54 since its PR #11; changes there only when the user asks), `ArunkumarEkambaram/LTP_Crossing` (reference only, do not change).
 
@@ -32,7 +32,7 @@ Related repos: `ArunkumarEkambaram/BEP-AlgoDelta` (port 8083; **frozen since 29 
 - BEP: `bep.py` (BEP from CSV / calculated), `bep_monitor.py` (Support board, lanes 1m / 3m / 5m, ⭐), `support_logic.py` (support rules), `pair_cross.py`, `replay.py`, `near_bep.py`, `near_float.py` (mini panel), `support_chart.py` (chart popup).
 - Cards: `common_watch.py` (Pair, BEP cross, ⭐, Manual Entry cards, Auto order, expiry).
 - Market data: `upstox_client.py` (REST, no static IP), `market_feed.py` (WebSocket feed), `gift_nifty.py`, `ticker.py`, `market_utils.py` (hours, holidays `config.MARKET_HOLIDAYS`).
-- Black-Scholes / GIFT: `bs_calc.py`, `bs_market.py`, `bs_pages.py`, `common_price.py`, `common_pages.py`, `gift_levels.py`, `gift_pages.py`.
+- Black-Scholes / GIFT: `bs_calc.py`, `bs_market.py`, `bs_pages.py`, `common_price.py`, `common_pages.py`, `common_near.py` + `common_float.py` (Near common price panel), `gift_levels.py`, `gift_pages.py`.
 - Other: `config.py` (NIFTY only: lot 65, step 50; defaults), `settings_store.py` (`settings.json`, token), `auth.py`, `themes.py` + `static/`, `page_memory.py`, `notifier.py`, `export_utils.py`, `deploy/` (`setup_server.sh`, `update.sh`, README).
 
 ## Decision index (full text: `docs/decisions.md`, part 1)
@@ -108,6 +108,7 @@ Related repos: `ArunkumarEkambaram/BEP-AlgoDelta` (port 8083; **frozen since 29 
 70. No Delete on a card with an open order; Order Details › Show card.
 71. Orders closed in the Upstox app: Live positions check + Closed in Upstox button.
 72. Common price refreshes every 5 min on the clock (09:10, 09:15, …), Refresh now, Next update.
+73. Near common price panel: at each 5-min close, CE / PE legs within ±10 of their common price (frozen first); opens by itself; click = + Pair.
 
 **Inherited from BEP-AlgoDelta** (`docs/decisions.md`, part 2; PR numbers there are BEP-AlgoDelta's; any AlgoDelta JSON / webhook / `squareoff_position` part is replaced by decision 6): 1 polling fix · 2 NIFTY only · 3 AlgoDelta JSON (gone) · **4 trailing SL rule** (high − gap in steps, never down) · 5 09:15 order (removed) · 6 Order Details · 7 Order Management sections · 8 targets per type · 9 per-order SL / Target (LTP / POINT / CANDLE) · 10 UI · 11 per-card trailing · 12 manual square-off · 13 Manual Entry · 14 target read at placing · 15 cards · 16 Manual Limit · 17 Limit on all cards · 18 editing after placing · 19 card box names · 20 arming on a touch, Trigger on Live LTP · 21 LTP on forms · 22 open P&L · **23 warnings at ⚡** (SL at / above the buy price, far above BEP) · 24 support fixes (replaced by 54) · **25 BEP Pair cross, Replay** · 26 short toasts · 27 BEP box on cross cards · **28 Stop-limit + limit-above-LTP warning** · 29 Manual BEP, Target None.
 

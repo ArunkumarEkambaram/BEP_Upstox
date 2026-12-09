@@ -134,6 +134,17 @@ def common_page():
             .tooltip(f"Read the Upstox prices now (the page also updates by itself every "
                      f"{config.BS_COMMON_REFRESH_SECONDS // 60} min on the clock).")
         next_lbl = ui.label("").classes("text-xs opacity-70")
+        near_box = ui.number("Near ± pts", value=config.COMMON_NEAR_PTS, min=0.05, max=500, step=1,
+                             format="%g").props("dense").classes("w-28") \
+            .tooltip("Near common price (floating panel, header ⊙): at each 5-min close, a CE / PE leg whose close "
+                     "is within ± these points of its strike's common price (the frozen one when frozen) is listed. "
+                     "Saved.")
+
+        def save_near(_e=None):
+            if near_box.value is not None and float(near_box.value) != config.COMMON_NEAR_PTS:
+                ui.notify(engine.set_common_near_pts(near_box.value))
+        near_box.on("blur", save_near)
+        near_box.on("keydown.enter", save_near)
         clear_btn = ui.button("Clear freeze", icon="close", on_click=clear_freeze).props("dense flat no-caps size=sm")
 
     body = ui.column().classes("w-full gap-4")

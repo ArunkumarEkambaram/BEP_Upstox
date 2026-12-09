@@ -77,6 +77,9 @@ def load() -> str:
     gg = data.get("gift_gap")
     if isinstance(gg, dict) and isinstance(gg.get("gap"), (int, float)):
         config.GIFT_LAST_GAP = gg
+    cn = data.get("common_near_pts")
+    if isinstance(cn, (int, float)) and 0 < cn <= 500:
+        config.COMMON_NEAR_PTS = float(cn)
     if data.get("broker_start") in ("dry", "sandbox", "live"):
         config.BROKER_START_MODE = data["broker_start"]
     saved_broker = data.get("broker") or {}
@@ -93,6 +96,7 @@ def save() -> str:
         "auto_order": {n: {k: v for k, v in cfg.items() if k in _AUTO_KEYS} for n, cfg in config.AUTO_ORDER.items()},
         "broker": {k: v for k, v in config.BROKER.items() if k in _BROKER_KEYS},
         "broker_start": config.BROKER_START_MODE,
+        "common_near_pts": config.COMMON_NEAR_PTS,
         "bs_rate": config.BS_RISK_FREE_PCT,
         "bs_model": config.BS_MODEL,
         "bs_time": config.BS_TIME,
