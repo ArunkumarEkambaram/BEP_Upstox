@@ -392,7 +392,7 @@ class Engine:
                         "pnl": round((px - fill) * q, 2), "status": o.get("status"), "rules_text": "",
                         "detail": f"Partial exit of order #{o['id']} ({o.get('strike')}{o.get('opt')}): {q // lot} "
                                   f"lot(s) = {q} units @ {px:g} at {pt.get('time', '')}",
-                        "sq_text": "", "sq_action": "", "pe_action": False, "cx_action": "", "md_action": False,
+                        "sq_text": "", "sq_action": "", "pe_action": False, "cx_action": "", "md_action": False, "card_action": False,
                         "rules_edit": False, "open_points": None, "open_pnl": None})
             out.append(row)
             out.extend(reversed(part_rows))
@@ -1106,14 +1106,58 @@ class Engine:
             if o is not None and self.entry_cancellable(o):
                 await self.cancel_limit(o["id"], f"card {r['status'].upper()}")
 
-    async def delete_watch(self, name, row_id):
-        """Deletes a card. A limit order still open at the exchange is cancelled first (cancel_order); an app-side
-        pending entry simply stops. A placed order stays in Order Details (its app SL / Target keep running)."""
-        r = self.watches[name].get(row_id)
+    def order_live(self, o) -> bool:
+        """A placed order that is not finished: a position held, or its entry still waiting / being checked at the
+        exchange (no exit, not cancelled / rejected)."""
+        st = self._bk(o) if o else None
+        return bool(st) and o.get("status") in ("SENT", "DRY RUN") and not st.get("closed")
+
+    def row_order_live(self, r) -> bool:
+        """The card's order is still live: the card can't be deleted (user, 9 Dec)."""
         o = self.row_order(r) if r else None
-        if o is not None and self.entry_cancellable(o):
-            await self.cancel_limit(o["id"], "Card deleted")
+        return o is not None and self.order_live(o)
+
+    def has_card(self, o) -> bool:
+        cw = self.watches.get(o.get("index"))
+        return bool(cw) and any(r.get("order_id") == o["id"] for r in cw.rows)
+
+    def card_restorable(self, o) -> bool:
+        """A live order with no Order Management card (deleted before the lock, user 9 Dec): Show card."""
+        return self.order_live(o) and o.get("index") in self.watches and not self.has_card(o)
+
+    def restore_card(self, order_id) -> str:
+        """Rebuilds a Manual Entry card linked to this live order (Order Details > Show card). The card shows the
+        order's Entry / SL / Target / trail / P&L and its Square off / Partial exit, like the card that was deleted."""
+        o = next((x for x in self.order_log if x["id"] == order_id), None)
+        if o is None or not self.card_restorable(o):
+            return ""
+        st = self._bk(o) or {}
+        et = st.get("etype") or bk.MARKET
+        lim = et != bk.MARKET
+        lots = int(trade_tracker._f(o.get("qty")) or 1)
+        cw = self.watches[o["index"]]
+        r = cw.add_manual(int(float(o["strike"])), o["opt"], lots,
+                          float(st.get("eprice") or 0) if lim else None, _now(), "limit" if lim else None,
+                          float(st.get("etrig") or 0) if et == bk.SL else None)
+        r.update(order_status=o["status"], order_id=o["id"], restored=True,
+                 trig_time=str(o.get("time") or r["trig_time"])[:5])
+        cw.save()
+        self.log(f"{o['index']} {o['strike']}{o['opt']}: card shown again on Manual Entry for order "
+                 f"{self.order_label(o)} (its card was deleted while the order was open).")
+        self.bump("watch")
+        return f"{o['strike']}{o['opt']}: card shown again on Order Management › Manual Entry."
+
+    async def delete_watch(self, name, row_id):
+        """Deletes a card; an app-side pending entry (nothing sent) simply stops. A card whose order is live
+        (position held, or a Limit / Stop-limit entry still waiting) is NOT deleted (user, 9 Dec: a card was deleted
+        by accident with its order open): square off or cancel the order first. Returns True when deleted."""
+        r = self.watches[name].get(row_id)
+        if r is not None and self.row_order_live(r):
+            self.log(f"{name} {r.get('strike')}{r.get('opt') or ''}: card not deleted - its order is still open "
+                     "(square off or cancel it first).")
+            return False
         self.remove_watch(name, row_id)
+        return True
 
     # ------------------------------------------------------------------ entry at a price (Order Management cards)
     @staticmethod
