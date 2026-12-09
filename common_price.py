@@ -9,7 +9,8 @@ At that moment both are worth (Black-76 with F = K, the same as Black-Scholes wi
 It needs only the strike, the volatility and the time to expiry, so it is known before NIFTY gets there (this is
 how a common price such as "26000 CE / PE 192" can be called in advance). Each strike uses its own implied
 volatility, from the LTP of its out-of-the-money leg (the cleaner price; the other leg if that one can't be
-solved). Pure math, no Upstox calls; the page is in common_pages.py.
+solved). Before 09:15 the option LTPs are the last session's closes, so the page passes India VIX for every
+strike instead (decision 68). Pure math, no Upstox calls; the page is in common_pages.py.
 """
 from math import exp
 
@@ -54,9 +55,13 @@ def tick(price):
     return round(round(price / TICK) * TICK, 2)
 
 
-def table(chain_rows, S, S_model, T, r, atm, step, n=5):
+VIX = "VIX"                                # iv_leg when one volatility (India VIX) is used for every strike
+
+
+def table(chain_rows, S, S_model, T, r, atm, step, n=5, sigma=None):
     """Rows for ATM +/- n: strike, CE / PE LTP, simple average, own IV (+ the leg it came from), common price,
-    NIFTY needed for CE = PE and its distance from NIFTY now (+ = NIFTY must rise)."""
+    NIFTY needed for CE = PE and its distance from NIFTY now (+ = NIFTY must rise). With `sigma` (pre-open: India
+    VIX) every strike uses that volatility instead of its own IV (iv_leg "VIX")."""
     out = []
     basis = S_model - S
     for i in range(-n, n + 1):
@@ -64,7 +69,7 @@ def table(chain_rows, S, S_model, T, r, atm, step, n=5):
         legs = (chain_rows or {}).get(K) or {}
         ltps = {o: (legs.get(o) or {}).get("ltp") for o in (bs.CE, bs.PE)}
         ce, pe = ltps["CE"], ltps["PE"]
-        iv, leg = strike_iv(K, ltps, S_model, T, r)
+        iv, leg = (sigma, VIX) if sigma else strike_iv(K, ltps, S_model, T, r)
         need = nifty_needed(K, T, r, basis)
         out.append({"strike": K, "atm": K == atm, "ce": ce, "pe": pe,
                     "avg": (ce + pe) / 2 if ce is not None and pe is not None else None,

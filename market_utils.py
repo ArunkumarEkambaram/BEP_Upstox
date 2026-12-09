@@ -37,6 +37,27 @@ def is_trading_day(now=None) -> bool:
     return now.weekday() < 5 and now.strftime("%Y-%m-%d") not in config.MARKET_HOLIDAYS
 
 
+def is_pre_open(now=None) -> bool:
+    """A trading day before config.MARKET_OPEN (IST): NIFTY options have not traded yet today, so their LTPs
+    are the last session's closes."""
+    now = now or datetime.now(IST)
+    if now.tzinfo is not None:
+        now = now.astimezone(IST)
+    h, m = _parse_hhmm(config.MARKET_OPEN)
+    return is_trading_day(now) and now.hour * 60 + now.minute < h * 60 + m
+
+
+def in_window(start: str, now=None) -> bool:
+    """A trading day from `start` (HH:MM, inclusive) until config.MARKET_CLOSE (exclusive), IST."""
+    now = now or datetime.now(IST)
+    if now.tzinfo is not None:
+        now = now.astimezone(IST)
+    sh, sm = _parse_hhmm(start)
+    ch, cm = _parse_hhmm(config.MARKET_CLOSE)
+    minutes = now.hour * 60 + now.minute
+    return is_trading_day(now) and sh * 60 + sm <= minutes < ch * 60 + cm
+
+
 def nearest_strike(ltp: float, interval: int = config.STRIKE_INTERVAL) -> int:
     """Rounds Nifty LTP to the nearest tradable strike."""
     return int(round(ltp / interval) * interval)

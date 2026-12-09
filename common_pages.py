@@ -3,7 +3,8 @@ common_pages.py - Black-Scholes › Common price (user, 9 Dec 2026). For ATM +/-
 strike's CE and PE trade equal (common_price.py), known before NIFTY gets there, the NIFTY level needed and how far
 it is. A Freeze button keeps the table to compare with later prices; '+ Pair' adds a Pair & ⭐ card (nothing is
 sent). Data: the Black-Scholes pages' snapshot (one option-chain call + one LTP call every BS_REFRESH_SECONDS while
-the page is open in market hours); Model / Time / rate are the Black-Scholes settings.
+the page is open, from BS_COMMON_FROM (09:08) on trading days; before 09:15 every strike uses India VIX:
+decision 68); Model / Time / rate are the Black-Scholes settings.
 """
 from nicegui import ui
 
@@ -70,7 +71,8 @@ def view_rows(rows, frozen=None):
             "id": r["strike"], "strike": r["strike"], "atm": r["atm"], "meet": near is r,
             "ce": _f(r["ce"]), "pe": _f(r["pe"]), "avg": _f(r["avg"]),
             "common": _f(r["common"]),
-            "iv": f"IV {r['iv'] * 100:.2f}% ({r['iv_leg']})" if r["iv"] else "no IV (LTP missing)",
+            "iv": (f"VIX {r['iv'] * 100:.2f}%" if r["iv_leg"] == cp.VIX else f"IV {r['iv'] * 100:.2f}% ({r['iv_leg']})")
+            if r["iv"] else "no IV (LTP missing)",
             "needed": f"{r['needed']:,.2f}",
             "dist": f"{r['dist']:+,.0f} pts", "dist_cls": "text-green-5" if r["dist"] > 0.5 else
             "text-red-5" if r["dist"] < -0.5 else "",
@@ -79,6 +81,16 @@ def view_rows(rows, frozen=None):
                            and r["common"] is not None else ""),
             "pair_price": f"{cp.tick(price):.2f}" if price else ""})
     return out
+
+
+def pre_open_note(vix, open_at):
+    """The amber line shown before the open (decision 68)."""
+    if vix:
+        return (f"Pre-open: NIFTY options have not traded yet, their LTPs are the last session's closes. Every "
+                f"strike uses India VIX {vix * 100:.2f}% (also the last close) until {open_at}; each strike's own "
+                "IV from then. Treat these as a preview; freeze after the open.")
+    return (f"Pre-open: NIFTY options have not traded yet and India VIX is not available, so each strike's IV "
+            f"comes from the last session's LTPs (can be far off after a gap). Freeze after {open_at}.")
 
 
 def common_page():
@@ -133,7 +145,9 @@ def common_page():
             "gets there later, time decay lowers it a little (a few points over a day). (CE + PE) / 2 is the simple "
             "estimate: close near the strike, too high far from it. NIFTY for CE = PE = the spot where the forward "
             "is at the strike; Distance = how far NIFTY must move (+ up / − down). CE ≈ PE now = the strike NIFTY "
-            "is at. Frozen = the Freeze snapshot ('now' = today's value minus the frozen one).") \
+            "is at. Frozen = the Freeze snapshot ('now' = today's value minus the frozen one). Before "
+            f"{config.MARKET_OPEN} (from {config.BS_COMMON_FROM} the page updates by itself) the option LTPs are "
+            "the last session's, so every strike uses India VIX instead of its own IV.") \
             .classes("text-xs opacity-60")
 
     async def on_pair(e):
@@ -170,9 +184,15 @@ def common_page():
                 return
             Sm = st.S_model()
             atm = market_utils.nearest_strike(S)
-            rows = cp.table((st.snap or {}).get("rows"), S, Sm, T, r, atm, config.STRIKE_INTERVAL, EACH_SIDE)
+            pre, vix = market_utils.is_pre_open(), st.vix()
+            sigma = vix if pre and vix else None
+            rows = cp.table((st.snap or {}).get("rows"), S, Sm, T, r, atm, config.STRIKE_INTERVAL, EACH_SIDE,
+                            sigma=sigma)
             last.update(rows=rows, S=S)
-            bs_pages.stale_box(bs_pages.stale_reasons(st, [atm]))
+            if pre:
+                ui.label(pre_open_note(vix, config.MARKET_OPEN)).classes("text-sm text-amber-5")
+            else:
+                bs_pages.stale_box(bs_pages.stale_reasons(st, [atm]))
             near = min((x for x in rows if x["common"] is not None), key=lambda x: abs(x["dist"]), default=None)
             with ui.row().classes("w-full gap-3"):
                 bs_pages.stat("NIFTY spot", bs_pages.f2(S), st.fwd_text() or "live")
@@ -182,8 +202,8 @@ def common_page():
                               f"needs NIFTY {near['needed']:,.0f} ({near['dist']:+,.0f})" if near else "")
                 bs_pages.stat("Model", bs_pages.MODEL_SHORT[config.BS_MODEL],
                               f"{bs_pages.TIMES[config.BS_TIME].lower()} time · r {config.BS_RISK_FREE_PCT:.2f}% · "
-                              "own IV per strike")
+                              + (f"VIX {sigma * 100:.2f}% for all (pre-open)" if sigma else "own IV per strike"))
         t.rows = view_rows(rows, frozen)
         t.update()
 
-    bs_pages.start(st, exp_sel, status, redraw)
+    bs_pages.start(st, exp_sel, status, redraw, live_from=config.BS_COMMON_FROM)
