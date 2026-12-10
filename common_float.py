@@ -4,7 +4,7 @@ mini panel (near_float.py: same look, drag, red / yellow / green buttons, kept p
 
 Content: Engine.cnear, filled at each 5-minute close by Engine.common_near_tick: every CE / PE leg of ATM +/- 5
 whose close is within +/- COMMON_NEAR_PTS of its strike's common price (frozen value when there is one), closest
-first. It opens by itself when a check finds a leg; the header icon opens / closes it. A row click adds a Pair card
+first. It opens by itself when a check finds a leg only with the Common price page's Near alerts ON (decision 76); the header icon opens / closes it. A row click adds a Pair card
 CE / PE of that strike at the common price (like '+ Pair' on the Common price page; nothing is sent).
 """
 from html import escape
@@ -151,7 +151,8 @@ def build(engine):
         if ver == seen["ver"] and not force:
             return
         seen["ver"], seen["slot"] = ver, st.get("slot")
-        if new_slot and st.get("legs") and (not s.get("open") or s.get("min")):     # a check found a leg: open by itself
+        if (new_slot and st.get("legs") and getattr(config, "COMMON_NEAR_ALERTS", False)   # decision 76: only with
+                and (not s.get("open") or s.get("min"))):              # Alerts ON, a found leg opens the panel
             s["open"], s["min"] = True, False
             _save(s)
             apply()

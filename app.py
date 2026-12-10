@@ -445,7 +445,7 @@ def root():
             .props("flat round dense").tooltip("Near BEP mini panel (open / close): floats above every page")
         ui.button(icon="join_inner", on_click=lambda: common_float_toggle(), color=None) \
             .props("flat round dense").tooltip("Near common price panel (open / close): legs near their common "
-                                               "price at each 5-min close; opens by itself when one is found")
+                                               "price at each 5-min close; opens by itself only with Near alerts ON")
         ui.button(icon="contrast", on_click=lambda: apply_theme(
             themes.toggled(theme_name(), app.storage.user.get("light_theme"))), color=None).props("flat round dense") \
             .tooltip("Light / dark (the light theme is chosen on Setup › Appearance)")

@@ -104,6 +104,10 @@ BS_COMMON_REFRESH_SECONDS = 300
 # Near common price (decision 73): at each 5-min close a CE / PE leg within this many points of its strike's common
 # price is listed in the floating panel (Common price page box, saved in settings.json "common_near_pts").
 COMMON_NEAR_PTS = 10
+# Near common price alerts (user, 10 Dec, decision 76): OFF by default. OFF = no toast / notification at the 5-min
+# check and the floating panel does not open by itself (it still updates; the Log has the line). Switch on the Common
+# price page, saved ("alerts_cnear").
+COMMON_NEAR_ALERTS = False
 COMMON_NEAR_DELAY_SEC = 3          # wait after the 5-min close so the feed has the candle's close
 # Model: "bs" = Black-Scholes on the spot, "b76" = Black-76 on the forward implied by the option chain (put-call
 # parity). Time: "cal" = calendar days / 365, "trade" = market minutes only (09:15-15:30 on trading days,
