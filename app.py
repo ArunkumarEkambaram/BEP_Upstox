@@ -172,7 +172,7 @@ AUTO_TIP = (f"Auto order. 09:15 rule (from the legs' 09:15 open): a leg that OPE
             f"first timeframe close above, when the LTP is within the Setup max ('09:15 Pair Auto order: max points') of the price; further above "
             f"it waits up to {config.PAIR_OPEN_WAIT_MIN} min for the LTP to come within it. Both opened below: the "
             f"first leg whose timeframe candle closes above by {config.PAIR_OPEN_B_END[:5]} (LTP within the max). "
-            f"Both opened above: no 09:15 order. After {config.PAIR_AUTO_TO[:5]} until 15:15: the normal Pair rule "
+            f"Both opened above: no 09:15 order. After {config.PAIR_AUTO_TO[:5]} until the exit time: the normal Pair rule "
             f"(opponent below price - buffer) places the order by itself. No \u26a1, no popups.")
 
 
@@ -429,7 +429,7 @@ def root():
         app_sl_badge.tooltip("Limit / Stop-limit entries waiting at the exchange (nothing filled yet)")
         other_badge = ui.badge("").props("rounded color=red-9").classes("text-sm px-2 py-1 cursor-pointer")
         other_badge.tooltip("Positions placed in another order mode are not managed now (no trailing, target or "
-                            "15:15 exit; only their exchange SL). Switch the mode on Setup › Broker orders.")
+                            "exit-time exit; only their exchange SL). Switch the mode on Setup › Broker orders.")
         other_badge.on("click", lambda: ui.navigate.to("/setup"))
         loss_badge = ui.badge("").props("rounded color=red-9").classes("text-sm px-2 py-1")
         loss_badge.tooltip("Max loss per day (this mode's orders, closed + open P&L): new orders ask first; an "
@@ -1261,7 +1261,7 @@ def rule_dialog(title, kind, current, on_save, on_cancel=None, allow_none=False)
                            "LTP": "The value is a price; exit when the price touches it.",
                            "POINT": f"The value is points from entry ({sign}).",
                            exit_rules.NONE: "No target for this order: it exits by the SL, the trailing SL, a manual "
-                                            "square-off or 15:15. The Setup default target is not changed."
+                                            "square-off or the exit time. The Setup default target is not changed."
                            }[typ.value])
         typ.on_value_change(explain)
         tf.on_value_change(explain)
@@ -1489,7 +1489,7 @@ def order_type_dialog(name, r):
                  "already below it). Stop-limit = an SL BUY that waits at the exchange until the LTP RISES to the "
                  "trigger (asked next, above the LTP), then a limit at the limit price. After the fill every type "
                  "gets the SL at the exchange (SL-M), trailing moves it, the target is watched by the app. An "
-                 "unfilled order is cancelled (by its ID) if the card fails, at 15:15 or when deleted.") \
+                 "unfilled order is cancelled (by its ID) if the card fails, at the exit time or when deleted.") \
             .classes("text-xs opacity-70")
 
         def save():
@@ -2351,7 +2351,12 @@ def order_card(name, r, place, live, note=None):
                 fired = r.get("kind") == "pair" and r.get("opt")   # a Pair leg fired: only that leg is shown
                 ui.label(card_symbol(name, r)).classes("mono font-bold " + ("text-xl" if fired else "text-md"))
                 ui.badge("Buy").props("color=green-9 text-color=green-2")
-                ui.badge("INTRADAY").props("color=grey-8")
+                if r.get("product") == "D":                       # decision 77
+                    ui.badge("DELIVERY" + (" · carried" if r.get("carried") else "")).props("color=deep-purple-7") \
+                        .tooltip("Held overnight: the exchange SL is placed again each morning at its last level; "
+                                 f"on its expiry day it exits at {config.EOD_EXIT_TIME} like Intraday.")
+                else:
+                    ui.badge("INTRADAY").props("color=grey-8")
                 if r.get("source") != "manual":
                     ui.badge(CommonWatch.tf_badge(r)).props("color=grey-8").tooltip(TF_TIP)
                 if r.get("source") == "star":
@@ -2788,7 +2793,7 @@ def make_place(name):
                              f"(LTP {ltp:.2f}): the setup may have failed.")
             if exit_rules.is_none(exit_rules.parse(r.get("c_tgt"))) and not engine.row_trail(name, r)["on"]:
                 warns.append("Target is None and the trailing SL is OFF: this order exits only by the SL, a manual "
-                             "square-off or 15:15.")                  # PR #48
+                             "square-off or the exit time.")                  # PR #48
             if warns:
                 confirm_warnings("Check before placing", warns, checked, "Place anyway")
                 return
@@ -2993,11 +2998,11 @@ def pair_star_page():
               "window (level = BEP) and turn red when the BEP Support board row fails. Pair entry: a leg closes above its price while the opponent closes below price − "
               "buffer (the leg must have been at or below its price first). Before \u26a1 the opponent closing back at "
               "or above that line marks the card FAILED; after you order, the order exits only by its own SL / "
-              "Target / trailing SL / square-off / 15:15 (no opponent exit). "
+              "Target / trailing SL / square-off / exit time (no opponent exit). "
               f"Auto order (switch), 09:15 rule from the legs' open: a leg that OPENED above its price is ORDERED BY "
               f"ITSELF at its first timeframe close above (LTP within the Setup max, else up to {config.PAIR_OPEN_WAIT_MIN} "
               f"min wait); both opened below = the first close above by {config.PAIR_OPEN_B_END[:5]}; both above = no "
-              f"09:15 order. After {config.PAIR_AUTO_TO[:5]} until 15:15 the normal Pair rule places it by itself.")
+              f"09:15 order. After {config.PAIR_AUTO_TO[:5]} until the exit time the normal Pair rule places it by itself.")
     for name in engine.active():
         step = config.INDEXES[name]["strike_interval"]
         with ui.card().classes("w-full"):
@@ -3073,7 +3078,7 @@ def pair_star_page():
                           notes=notes)
             if done and not compact:
                 with fold(f"ps_done:{name}", completed_title(done), "task_alt"):
-                    ui.label("Placed and finished: exited (SL / Target / trail / square-off / 15:15) or cancelled "
+                    ui.label("Placed and finished: exited (SL / Target / trail / square-off / exit time) or cancelled "
                              "before a fill. Delete removes a card for good.").classes("text-xs opacity-60")
                     card_list(name, done, place, live, "", ranked=False, notes=notes)
             if expired:                              # not placed / not filled in time (Engine.expire_cards)
@@ -3184,7 +3189,7 @@ def manual_page():
               "that waits at the exchange until the LTP RISES to the trigger, then a limit at the limit price. "
               "After the fill they get the same exchange SL / trailing / target. A card can't be deleted while its "
               "order is open (square off or cancel it first; Order Details › Show card brings back a card that is "
-              "missing); unfilled orders are cancelled at 15:15.")
+              "missing); unfilled orders are cancelled at the exit time.")
     names = engine.card_indexes()
     pick = {"name": names[0]}                         # NIFTY every time the page opens (user, 10 Dec)
     if len(names) > 1:
@@ -3221,6 +3226,11 @@ def manual_form(name):
                 ui.label("Option").classes("text-xs opacity-70")
                 opt = ui.toggle(["CE", "PE"], value="CE").props("dense no-caps")   # like Order (user, 2 Dec)
             lots = ui.number("Lots", value=config.AUTO_ORDER[name]["qty"], min=1, step=1, precision=0).classes("w-24")
+            product = ui.select({"I": "Intraday", "D": "Delivery"}, value="I", label="Product").classes("w-28") \
+                .tooltip(f"Intraday (default): exits at the exit time ({config.EOD_EXIT_TIME}, Setup). Delivery "
+                         "(decision 77): held overnight; the exchange SL is placed again each morning at its last "
+                         "level (none overnight: a gap at the open can fill below it); exits by SL / Target / trail / "
+                         "square-off, or at the exit time on its expiry day. Higher margin. Opens on Intraday.")
             with ui.column().classes("gap-0"):
                 ui.label("Order").classes("text-xs opacity-70")
                 mode = ui.toggle({"price": "Price", "market": "Market", "limit": "Limit",
@@ -3334,7 +3344,8 @@ def manual_form(name):
         opt.on_value_change(get_ltp)
 
         def validated(name=name, step=step, strike=strike, opt=opt, lots=lots, mode=mode, price=price,
-                      trigger=trigger, sl_type=sl_type, sl_val=sl_val, tgt_type=tgt_type, tgt_val=tgt_val):
+                      trigger=trigger, sl_type=sl_type, sl_val=sl_val, tgt_type=tgt_type, tgt_val=tgt_val,
+                      product=product):
             try:
                 k, q = int(strike.value), int(lots.value)
             except (TypeError, ValueError):
@@ -3368,7 +3379,8 @@ def manual_form(name):
             except ValueError as ex:
                 ui.notify(str(ex), type="negative")
                 return None
-            return k, opt.value, q, p, ("limit" if mode.value in ("limit", "stoplimit") else None), t, sl, tgt
+            return (k, opt.value, q, p, ("limit" if mode.value in ("limit", "stoplimit") else None), t, sl, tgt,
+                    "D" if product.value == "D" else None)
 
         async def checked(name=name, validated=validated, ltp_lbl=ltp_lbl):
             """validated() + Stop-limit: the trigger must be above a fresh LTP (else it would trigger at once and
@@ -3390,6 +3402,7 @@ def manual_form(name):
             if v:
                 engine.add_manual(name, *v)
                 page_memory.clear(f"manual_form:{name}")
+                product.set_value("I")
                 ui.notify(f"Manual entry card added: {v[0]}{v[1]}. Check Target / SL / Trailing on the card, "
                           "then ⚡.", type="positive")
 
@@ -3399,6 +3412,7 @@ def manual_form(name):
                 return
             r = engine.add_manual(name, *v)
             page_memory.clear(f"manual_form:{name}")
+            product.set_value("I")
             await make_place(name)(r["id"])
         with ui.row().classes("items-center gap-3"):
             ui.button("LTP", icon="refresh", on_click=get_ltp).props("flat dense")
@@ -3427,7 +3441,7 @@ def manual_list(name):
         card_list(name, rows, place, live, empty)
         if done:
             with fold(f"manual_done:{name}", completed_title(done), "task_alt"):
-                ui.label("Placed and finished: exited (SL / Target / trail / square-off / 15:15) or cancelled "
+                ui.label("Placed and finished: exited (SL / Target / trail / square-off / exit time) or cancelled "
                          "before a fill. Delete removes a card for good.").classes("text-xs opacity-60")
                 card_list(name, done, place, live, "")
     om_list(name, "manual entries", "edit_note", draw, kind="manual")
@@ -3866,6 +3880,19 @@ def broker_card():
                         sdlg.on("hide", lambda: start_sel.set_value(config.BROKER_START_MODE))
                         sdlg.open()
                     start_sel.on_value_change(on_start)
+                    with ui.row().classes("w-full items-end gap-2 no-wrap"):          # decision 77
+                        eod_in = ui.input("Exit time (Intraday, HH:MM)", value=config.EOD_EXIT_TIME) \
+                            .classes("flex-1") \
+                            .tooltip("Intraday positions exit (SL order -> MARKET) and unfilled entries are "
+                                     "cancelled at this time; no automatic orders after it. 09:30-15:24: Upstox "
+                                     "squares off F&O intraday at 3:25 PM (with a charge). Delivery positions are "
+                                     "held overnight and exit at this time only on their expiry day. Saved.")
+
+                        def save_eod(eod_in=eod_in):
+                            msg = engine.set_exit_time(eod_in.value)
+                            ui.notify(msg, type="positive" if msg.startswith("Exit time") else "negative")
+                            eod_in.set_value(config.EOD_EXIT_TIME)
+                        ui.button("Save", icon="save", on_click=save_eod).props("dense flat no-caps")
                     mp = ui.number("Market protection % (market / SL-M orders; -1 = automatic)",
                                    value=config.BROKER["market_protection"], min=-1, max=25, step=1, precision=0) \
                         .classes("w-full")

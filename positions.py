@@ -13,7 +13,7 @@ calls PositionManager.tick, which reads the broker's order book once and moves e
   trail  decision 4's rule (high >= entry + trigger -> SL = high - gap in steps of point, never down): the app
          MODIFIES the SL order's trigger, at most once per MODIFY_EVERY seconds.
   exit   target (LTP / POINT on the live LTP), a CANDLE rule (engine), the Pair opponent, a manual square-off or
-         15:15: the SL order is MODIFIED to MARKET (one sell order, no double sell / short). No SL order: a
+         the exit time (Setup, 15:20; a Delivery position only on its expiry day, decision 77): the SL order is MODIFIED to MARKET (one sell order, no double sell / short). No SL order: a
          MARKET SELL. The SL order filling on its own = exit "SL" / "Trailing SL".
   partial  "Partial exit" (user, 26 Nov): sell X of the open units at MARKET. The exchange SL's quantity is
          lowered to what stays FIRST (so it can never sell more than is held), then the SELL goes out. Each
@@ -55,13 +55,14 @@ DEFAULT_SL_GAP = 5.0      # SL limit = trigger - this (config.AUTO_ORDER_SL_LIMI
 
 
 def new_state(mode: str, tag: str, ik: str, units: int, plan: dict, ref_price, kind: str = "",
-              etype: str = bk.MARKET, eprice: float = 0.0, etrig: float = 0.0) -> dict:
+              etype: str = bk.MARKET, eprice: float = 0.0, etrig: float = 0.0, product: str = bk.INTRADAY) -> dict:
     """plan = {"sl": {"type": "LTP"|"POINT", "value"} | None, "max_sl": points | None,
                "c_lvl": the CANDLE SL level (the exchange safety SL-M = c_lvl - max_sl, 3 Dec; c_gap unused),
                "c_safe": True once the plan uses the 3 Dec safety rule (older plans are moved down once),
                "tgt": {"type": "LTP"|"POINT", "value"} | None, "trail": {"trigger", "gap", "step"} | None}
     etype = the entry order: MARKET, LIMIT (eprice) or SL = stop-limit BUY (etrig -> limit eprice), PR 4."""
     return {"mode": mode, "tag": tag, "ik": ik, "units": int(units), "plan": plan, "ref": ref_price, "kind": kind,
+            "product": product if product == bk.DELIVERY else bk.INTRADAY,
             "etype": etype, "eprice": float(eprice or 0), "etrig": float(etrig or 0), "triggered": False,
             "cancel_req": "", "cancel_sent": 0, "sl_qty": 0,
             "entry_id": "", "entry_st": "", "fill": None, "fill_qty": 0, "fill_time": "",
@@ -71,6 +72,32 @@ def new_state(mode: str, tag: str, ik: str, units: int, plan: dict, ref_price, k
             "exit": None, "exit_time": "", "exit_reason": "", "closed": "", "alert": "",
             "parts": [], "out_qty": 0, "part_req": None, "part_id": "", "part_tries": 0, "sl_mod_fails": 0,
             "ids": [], "unsure": None, "exit_at": 0.0}
+
+
+def product(st) -> str:
+    """The position's Upstox product: INTRADAY (default, older states) or DELIVERY (decision 77). Every order of the
+    position (entry, SL, exits, partial) goes with it, so Upstox closes the right position."""
+    return bk.DELIVERY if (st or {}).get("product") == bk.DELIVERY else bk.INTRADAY
+
+
+def eod_due(st, eod) -> bool:
+    """The exit time closes this position: every Intraday one; a Delivery one only on its option's expiry day
+    (st["exp_today"], set by the engine each round), otherwise it is held overnight (decision 77)."""
+    return bool(eod) and (product(st) != bk.DELIVERY or bool(st.get("exp_today")))
+
+
+def carry_reset(st) -> dict:
+    """A Delivery position carried to a new day (decision 77): yesterday's exchange SL was a day order (gone at
+    the close) and yesterday's order IDs are not in today's order book. The SL is placed again on the next round at
+    the last level (sl_trg is kept, the rule never moves it down); no order is pending."""
+    st.update(sl_id="", sl_st="", sl_tries=0, sl_kind=bk.SLM, sl_qty=0, sl_reset=False, sl_mod_fails=0, trail_at=0.0,
+              exit_id="", exit_how="", exit_tries=0, exit_req="", exit_req_time="", exit_at=0.0,
+              part_req=None, part_id="", part_tries=0, unsure=None, cancel_req="", cancel_sent=0, alert="")
+    if st.get("entry_st") not in bk.FINAL:
+        st["entry_st"] = bk.COMPLETE                      # the filled part is held; the rest expired at the close
+    if st.get("fill_qty"):
+        st["units"] = int(st["fill_qty"])
+    return st
 
 
 def known_ids(st) -> set:
@@ -455,7 +482,7 @@ class PositionManager:
         et = st.get("etype", bk.MARKET)
         return bk.OrderRequest(self._ik(st), bk.BUY, int(st["units"]), et,
                                price=st.get("eprice") or 0.0, trigger_price=st.get("etrig") or 0.0, tag=st["tag"],
-                               ref_price=None)
+                               ref_price=None, product=product(st))
 
     def _assume_entry(self, st, ltp, now_text, events, key):
         """Sandbox (no order status): a Limit fills once LTP <= price; a Stop-limit triggers at LTP >= trigger,
@@ -580,7 +607,7 @@ class PositionManager:
         if entry_open(st) and (st.get("cancel_req") or eod or st.get("exit_req")):
             if self.clock() - (st.get("cancel_sent") or 0) >= MODIFY_EVERY:
                 st["cancel_sent"] = self.clock()
-                why = st.get("cancel_req") or ("15:15" if eod else st.get("exit_req"))
+                why = st.get("cancel_req") or (self._eod_label(eod) if eod else st.get("exit_req"))
                 res = self.broker.cancel(st["entry_id"])
                 self._ev(events, key, "log", text=f"entry {'rest ' if st.get('fill') is not None else ''}cancel "
                          f"({why}): {'sent' if res.ok else 'FAILED: ' + res.message}")
@@ -657,8 +684,8 @@ class PositionManager:
         # 4 -- exits decided by the app
         if not st.get("exit_req"):
             reason = None
-            if eod:
-                reason = "15:15"
+            if eod_due(st, eod):
+                reason = self._eod_label(eod)
             else:
                 tl = target_level(plan, fill)
                 lvl = trail_level(plan.get("trail"), fill, st.get("high"))
@@ -737,6 +764,11 @@ class PositionManager:
                 self._ev(events, key, "log", text=f"SL modify FAILED: {res.message}")
                 self._mod_failed(key, st, res.message, events)
 
+    @staticmethod
+    def _eod_label(eod) -> str:
+        """The exit reason of the exit time: the engine passes the time ("15:20"); True = "15:15" (older tests)."""
+        return eod if isinstance(eod, str) and eod else "15:15"
+
     def _mod_failed(self, key, st, message, events):
         """The exchange refused an SL modify: after SL_TRIES in a row an alert (once) instead of silent retries."""
         st["sl_mod_fails"] = int(st.get("sl_mod_fails") or 0) + 1
@@ -759,7 +791,7 @@ class PositionManager:
         if kind == bk.SL and limit <= 0:
             limit = bk.TICK
         req = bk.OrderRequest(self._ik(st), bk.SELL, int(held(st) or st["units"]), kind,
-                              price=limit, trigger_price=trigger, tag=st["tag"], ref_price=None)
+                              price=limit, trigger_price=trigger, tag=st["tag"], ref_price=None, product=product(st))
         res = self.broker.place(req)
         how = self._placed(st, res)
         if how == "ok":
@@ -813,7 +845,7 @@ class PositionManager:
         else:
             cancelled_sl = None
         req = bk.OrderRequest(self._ik(st), bk.SELL, int(held(st) or st["units"]), bk.MARKET,
-                              tag=st["tag"], ref_price=None)
+                              tag=st["tag"], ref_price=None, product=product(st))
         res = self.broker.place(req)
         how = self._placed(st, res)
         if how == "ok":
@@ -884,7 +916,8 @@ class PositionManager:
                 return True
             st["sl_qty"] = left
             self._ev(events, key, "log", text=f"partial exit: exchange SL quantity lowered to {left}")
-        preq = bk.OrderRequest(self._ik(st), bk.SELL, q, bk.MARKET, tag=st["tag"], ref_price=None)
+        preq = bk.OrderRequest(self._ik(st), bk.SELL, q, bk.MARKET, tag=st["tag"], ref_price=None,
+                               product=product(st))
         res = self.broker.place(preq)
         how = self._placed(st, res)
         if how == "unsure":

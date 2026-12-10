@@ -37,7 +37,7 @@ OPTION_LTP_SECONDS = 2                 # live LTP on the Order Management cards 
 # from the trades (CANDLE SL / Target ~1 s after the close instead of ~15 s). The 2 s REST call stays as fallback.
 FEED_ENABLED = True
 FEED_FROM = "09:00"                    # the connection runs on trading days from ...
-FEED_TO = "15:35"                      # ... until (IST)
+FEED_TO = "15:50"                      # ... until (IST)
 FEED_CLOSE_GRACE_SEC = 1.0             # a candle close is decided this long after the boundary (or at the next trade)
 FEED_STALE_SEC = 15                    # no message for this long -> the feed counts as down (REST fallback)
 FEED_CHECK_SECONDS = 0.5               # how often the engine looks for an exit / candle close due on the feed
@@ -135,7 +135,7 @@ FUNDS_CLOSED_SECONDS = 300           # outside market hours
 
 # Market hours (IST).
 MARKET_OPEN = "09:15"
-MARKET_CLOSE = "15:40"
+MARKET_CLOSE = "15:45"         # F&O trades until 15:45 since 7 Dec 2026 (SEBI CAS 2.0; decision 77)
 MARKET_HOLIDAYS = [           # "YYYY-MM-DD" NSE trading holidays (also used by Black-Scholes Trading time).
     "2026-12-25",               # Christmas. Add 2027 from the official NSE circular (not yet published, 30 Nov 2026).
 ]
@@ -185,7 +185,9 @@ AUTO_ORDER_DRY_RUN = True         # True while the order mode is "dry" (set with
 AUTO_ORDER_PAUSED = False         # "Pause algo trade" button.
 AUTO_ORDER_DAILY_LIMIT = 5       # "Max trades/day" box (Sandbox / Live): past it ⚡ asks first, unclicked orders are BLOCKED (8 Dec).
 AUTO_ORDER_SL_LIMIT_GAP = 5      # exchange SL: if Upstox rejects SL-M, an SL limit at trigger - this many points
-EOD_EXIT_TIME = "15:15"          # open positions are closed (SL order -> MARKET) and unfilled entries cancelled
+EOD_EXIT_TIME = "15:20"          # open positions are closed (SL order -> MARKET) and unfilled entries cancelled
+# (decision 77: Setup > Broker orders "Exit time", saved "eod_exit", 09:30-15:24; Upstox squares off F&O intraday at
+# 3:25 PM since 11 Sep 2026). A DELIVERY position (Manual Entry) is held overnight and exits here on its expiry day only.
 
 # Per-index order defaults (Setup > Order defaults). "tgt_type" / "sl_type" can be "POINT" or "LTP".
 def _default_auto_order() -> dict:

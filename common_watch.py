@@ -146,8 +146,19 @@ class CommonWatch:
         self.save()
         return row
 
+    def carry_card(self, card: dict, order_id: int, now=None) -> dict:
+        """Decision 77: a Delivery order's card carried from an earlier day (same settings, linked to today's
+        order row)."""
+        now = now or datetime.now(IST)
+        self._roll_day(now)
+        self._seq += 1
+        row = {**card, "id": self._seq, "index": self.index, "order_id": order_id, "carried": True}
+        self.rows.append(row)
+        self.save()
+        return row
+
     def add_manual(self, strike: int, opt: str, lots: int, entry_price=None, now=None, mode: str = None,
-                   trigger=None, sl=None, tgt=None) -> dict:
+                   trigger=None, sl=None, tgt=None, product: str = None) -> dict:
         """Manual Entry card (source "manual"): no trigger condition, ready to order at once. Entry price None =
         market at the click; a price = the app waits for the LTP (same as any card's entry price).
         mode "limit" = a Limit (or, with a trigger, Stop-limit) BUY at the exchange (positions.py)."""
@@ -162,6 +173,8 @@ class CommonWatch:
                "entry_price": round(float(entry_price), 2) if entry_price else None, "entry_dir": None,
                "entry_mode": "limit" if mode == "limit" else None,
                "entry_trigger": round(float(trigger), 2) if trigger and mode == "limit" else None}  # stop-limit
+        if product == "D":                       # Delivery (decision 77); missing = Intraday
+            row["product"] = "D"
         if sl:                                   # SL / Target typed on the form (user, 8 Dec); None = Setup default
             row["c_sl"] = sl
         if tgt:
@@ -833,7 +846,7 @@ class CommonWatch:
                     t = now.strftime("%H:%M:%S")
                     if t < config.PAIR_AUTO_TO:
                         return "09:15 AUTO: " + CommonWatch.open_text(r)
-                    return ("Auto order ON: the Pair rule places the order by itself (until 15:15)"
+                    return ("Auto order ON: the Pair rule places the order by itself (until the exit time)"
                             + (f"; {CommonWatch.tf_label(r)} \u2192 1 min candles after {config.PAIR_AUTO_TO[:5]}"
                                if r.get("tf_sec") else "")
                             + " \u00b7 watching both legs \u00b7 " + CommonWatch.armed_text(r))

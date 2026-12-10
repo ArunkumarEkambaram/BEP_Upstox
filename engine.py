@@ -38,6 +38,7 @@ import upstox_client
 from bep_monitor import BepMonitor
 from brokers import base as bk
 from common_watch import CommonWatch  # noqa: F401  (also used for pair titles)
+from common_watch import _file as common_watch_file
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ORDER_FILE_COLUMNS = ["id", "time", "index", "opt", "strike", "kind", "bep", "ltp", "status", "detail", "payload",
@@ -113,6 +114,7 @@ class Engine:
         self._tag_seq = 0
         self.order_log = self._load_orders_today()
         self.day = _now().strftime("%Y-%m-%d")               # the app runs all day, every day: see new_day()
+        self.carry_delivery()                                # Delivery positions held from an earlier day (77)
         self._round_errs = {}
         start = brokers.MODE_LABELS[config.BROKER_MODE]
         self.log(f"App started. {self.settings_status} Order mode: {start} (Setup › Start in)"
@@ -892,7 +894,7 @@ class Engine:
         self.log(f"{name} Order Management: pair added {CommonWatch.pair_title(r)}, buffer {buffer:g}, "
                  f"{CommonWatch.tf_label(r)}, "
                  f"trigger on {'live LTP' if trig_on == 'ltp' else 'candle close'}"
-                 + (f", AUTO ORDER (09:15 rule from the open, then the Pair rule {config.PAIR_AUTO_TO[:5]}-15:15)"
+                 + (f", AUTO ORDER (09:15 rule from the open, then the Pair rule {config.PAIR_AUTO_TO[:5]}-{config.EOD_EXIT_TIME})"
                     if auto_open else "")
                  + (", STOP-LIMIT order." if mode == "stoplimit" else ", LIMIT order." if mode == "limit" else ", strategy order."))
         self.bump("watch")
@@ -915,8 +917,8 @@ class Engine:
         if not r or r["status"] != "triggered" or r.get("order_status") in ORDER_LOCKED + ("PENDING",):
             return None
         head = f"{name} AUTO ORDER Pair {CommonWatch.pair_title(r)}: {r['strike']}{r['opt']}"
-        if _now().time() >= exit_rules.EXIT_TIME:         # no new automatic orders from 15:15
-            self.log(f"{head} NOT placed - after {exit_rules.EXIT_TIME.strftime('%H:%M')}; the card stays TRIGGERED.")
+        if _now().strftime("%H:%M") >= config.EOD_EXIT_TIME:    # no new automatic orders from the exit time
+            self.log(f"{head} NOT placed - after {config.EOD_EXIT_TIME}; the card stays TRIGGERED.")
             return None
         ltp = self.row_live_ltp(name, r)
 
@@ -1260,15 +1262,18 @@ class Engine:
         self.log(f"{name} {strike}{opt}: added from the Near BEP mini panel (Market, not placed; ⚡ on the card).")
         return r, True
 
-    def add_manual(self, name, strike, opt, lots, entry_price=None, mode=None, trigger=None, sl=None, tgt=None):
-        """sl / tgt: rules typed on the Manual Entry form (None = the Setup default, as before)."""
-        extra = {k: v for k, v in (("sl", sl), ("tgt", tgt)) if v}
+    def add_manual(self, name, strike, opt, lots, entry_price=None, mode=None, trigger=None, sl=None, tgt=None,
+                   product=None):
+        """sl / tgt: rules typed on the Manual Entry form (None = the Setup default, as before). product "D" =
+        Delivery (decision 77), else Intraday."""
+        extra = {k: v for k, v in (("sl", sl), ("tgt", tgt), ("product", "D" if product == "D" else None)) if v}
         r = self.watches[name].add_manual(strike, opt, lots, entry_price, _now(), mode, trigger, **extra)
         rules = "".join(f", {w} {exit_rules.describe(x)}" for w, x in (("SL", sl), ("Target", tgt)) if x)
         self.log(f"{name} Manual Entry added: {strike}{opt}, {lots} lot(s), "
                  + (f"STOP-LIMIT trigger {trigger:.2f} limit {entry_price:.2f}" if mode == "limit" and trigger else
                     f"LIMIT at {entry_price:.2f}" if mode == "limit" else
-                    f"entry at {entry_price:.2f}" if entry_price else "market") + rules + ".")
+                    f"entry at {entry_price:.2f}" if entry_price else "market") + rules
+                 + (", DELIVERY" if product == "D" else "") + ".")
         self.bump("watch")
         return r
 
@@ -1417,9 +1422,10 @@ class Engine:
 
     async def check_pending_entries(self, now=None):
         """Every OPTION_LTP_SECONDS: sends a pending card's order when its LTP reaches the price; cancels it when
-        the card fails / exits, or at 15:15."""
+        the card fails / exits, or at the exit time (Setup, decision 77)."""
         now = now or _now()
-        eod = now.replace(hour=exit_rules.EXIT_TIME.hour, minute=exit_rules.EXIT_TIME.minute, second=0, microsecond=0)
+        eh, em = (int(x) for x in config.EOD_EXIT_TIME.split(":"))
+        eod = now.replace(hour=eh, minute=em, second=0, microsecond=0)
         for name in self.card_indexes():
             for r in list(self.watches[name].rows):
                 p = r.get("pending")
@@ -1429,7 +1435,7 @@ class Engine:
                     self.cancel_watch_entry(name, r["id"], f"cancelled (card {r['status'].upper()})")
                     continue
                 if now >= eod:
-                    self.cancel_watch_entry(name, r["id"], "cancelled at 15:15")
+                    self.cancel_watch_entry(name, r["id"], f"cancelled at {config.EOD_EXIT_TIME}")
                     continue
                 ltp = self.row_live_ltp(name, r)
                 if ltp is None:
@@ -1637,6 +1643,85 @@ class Engine:
                      f"(opponent {r.get('trig_opp')}).")
             await self.auto_place(name, r["id"])
 
+    def carry_delivery(self, now=None) -> int:
+        """Decision 77: Delivery positions still held at the end of an earlier day are carried into today's orders
+        file (and their card into today's cards file), once each, so the app keeps managing them: the exchange SL
+        (a day order, gone at the close) is placed again at its last level on the first round in market hours, and
+        trailing / target / CANDLE rules carry on. Looks only at the latest orders file before today, which holds
+        anything carried before. Returns how many were carried."""
+        now = now or _now()
+        today = now.strftime("%Y-%m-%d")
+        files = sorted(f for f in os.listdir(HERE) if f.startswith("orders_") and f.endswith(".csv")
+                       and len(f) == len("orders_YYYY-MM-DD.csv") and f[7:17] < today)
+        if not files:
+            return 0
+        prev = files[-1][7:17]
+        try:
+            with open(os.path.join(HERE, files[-1]), newline="", encoding="utf-8") as f:
+                old_rows = [dict(r) for r in csv.DictReader(f)]
+        except OSError:
+            return 0
+        done = {(self._bk(o) or {}).get("carried") for o in self.order_log}
+        cards = None
+        n = 0
+        for i, r in enumerate(old_rows):
+            try:
+                st = json.loads(r.get("bk") or "null")
+            except (TypeError, ValueError):
+                st = None
+            if (not st or positions.product(st) != bk.DELIVERY or st.get("closed") or st.get("fill") is None
+                    or positions.held(st) <= 0):
+                continue
+            key = f"{prev}#{i}"
+            if key in done:
+                continue
+            st = positions.carry_reset(st)
+            st["carried"] = key
+            row = {k: r.get(k, "") for k in ORDER_FILE_COLUMNS}
+            for k in ("entry", "points", "pnl"):
+                row[k] = "--"
+            row.update(id=len(self.order_log), ltp_live="", _bk=st, bk=json.dumps(st),
+                       detail=f"Carried from {prev} (DELIVERY, {positions.held(st)} held) | {r.get('detail', '')}"
+                       .strip(" |"))
+            if st.get("fill") is not None:
+                row["entry"] = st["fill"]
+            self.order_log.append(row)
+            n += 1
+            if cards is None:
+                try:
+                    with open(common_watch_file(prev), encoding="utf-8") as f:
+                        cards = json.load(f).get("rows", [])
+                except (OSError, ValueError):
+                    cards = []
+            card = next((c for c in cards if c.get("index") == r.get("index") and str(c.get("order_id")) == str(i)),
+                        None)
+            cw = getattr(self, "watches", {}).get(r.get("index"))
+            if card and cw:
+                cw.carry_card(card, row["id"], now)
+            self.log(f"{r.get('index')} {r.get('strike')}{r.get('opt')}: DELIVERY position carried from {prev} "
+                     f"({positions.held(st)} held, {st.get('mode')}); the exchange SL is placed again at "
+                     f"{st.get('sl_trg') or 'its rule'} in market hours.")
+        if n:
+            self._rewrite_orders_file()
+            self.bump("orders", "watch")
+        return n
+
+    def set_exit_time(self, hhmm) -> str:
+        """Setup: the exit time (decision 77, default 15:20): Intraday positions exit and unfilled entries are
+        cancelled then; no automatic orders after it. 09:30-15:24, before Upstox's own F&O square-off (3:25 PM)."""
+        v = str(hhmm or "").strip()
+        try:
+            t = datetime.strptime(v, "%H:%M").strftime("%H:%M")
+        except ValueError:
+            return "Enter the exit time as HH:MM, e.g. 15:20."
+        if not ("09:30" <= t <= "15:24"):
+            return "The exit time must be between 09:30 and 15:24 (Upstox squares off F&O intraday at 3:25 PM)."
+        config.EOD_EXIT_TIME = t
+        saved = settings_store.save()
+        self.log(f"Exit time: {t} (Intraday positions exit, unfilled entries are cancelled). {saved}")
+        self.bump("settings", "watch")
+        return f"Exit time {t}. {saved}"
+
     def new_day(self, now=None) -> bool:
         """The app runs all day, every day (cloud server, no daily restart): at the first round of a new date it
         reloads that day's orders file, forgets yesterday's uploaded BEP CSV (calculated BEPs until today's file is
@@ -1656,6 +1741,7 @@ class Engine:
         self.restore_bep()                            # today's file, if it was already uploaded (not normally)
         for name, cw in getattr(self, "watches", {}).items():
             cw._roll_day(now or _now())
+        self.carry_delivery(now)
         self.log(f"New day {day} (was {old}): today's orders file loaded ({len(self.order_log)} orders); "
                  "yesterday's BEP CSV is no longer used - upload today's on Setup.")
         self.bump(*self.versions.keys())
@@ -1817,6 +1903,8 @@ class Engine:
                  "common": "Manual — common price", "manual": "Manual entry"}[kind]
         if entry:                                     # PR 4: Limit / Stop-limit entry
             label += " — stop-limit" if entry.get("type") == bk.SL else " — limit"
+        if kind == "manual" and r.get("product") == "D":
+            label += " — DELIVERY"                    # decision 77: Order Details shows it in the Type column
         ltp = next((v for v in (fill_ltp, self.row_live_ltp(name, r), r["last_close"], r["trig_close"])
                     if v is not None), None)
         if ltp is None:                               # e.g. a Manual Entry card placed right after adding
@@ -1852,7 +1940,8 @@ class Engine:
                "entry_note": entry_note,
                "expiry": mon.expiry, "order_type": "strategy_order", "kind": kind,
                "kind_label": label, "time": _stamp(), "params": params, "app_rules": app_rules, "entry": entry,
-               "loss_ok": bool(r.pop("loss_ok", None)), "count_ok": bool(r.pop("count_ok", None))}
+               "loss_ok": bool(r.pop("loss_ok", None)), "count_ok": bool(r.pop("count_ok", None)),
+               "product": r.get("product") if kind == "manual" else None}     # Delivery: Manual Entry only (77)
         r["pending"] = None
         cw.set_order_status(row_id, "sending")
         self.bump("watch")
@@ -2464,17 +2553,18 @@ class Engine:
         etype = ent.get("type") or bk.MARKET
         eprice, etrig = float(ent.get("price") or 0), float(ent.get("trigger") or 0)
         payload.update(order_type=etype, price=eprice or None, trigger_price=etrig or None)
+        prod = bk.DELIVERY if sig.get("product") == bk.DELIVERY else bk.INTRADAY      # decision 77
         st = positions.new_state(mode, tag, ik, units, plan, float(sig["ltp"]), sig.get("kind", ""),
-                                 etype=etype, eprice=eprice, etrig=etrig)
+                                 etype=etype, eprice=eprice, etrig=etrig, product=prod)
         ref = float(sig["ltp"])
         if mode == "dry" and etype != bk.MARKET and not market_utils.is_market_open():
             ref = None                                # a stale pre-open LTP must not fill a dry-run limit
         req = bk.OrderRequest(ik, bk.BUY, units, etype, price=eprice, trigger_price=etrig, tag=tag,
-                              symbol=f"{name} {int(sig['strike'])} {sig['opt']}", ref_price=ref)
+                              symbol=f"{name} {int(sig['strike'])} {sig['opt']}", ref_price=ref, product=prod)
         res = await run.io_bound(self._manager().place_entry, st, req, _stamp())
         label = brokers.MODE_LABELS[mode].upper()
         candle_txt = (f"candle SL {plan['c_lvl']:g} by the app, " if plan.get("c_lvl") is not None else "")
-        plan_txt = (candle_txt + ("safety SL-M" if candle_txt else "SL" if etype == bk.MARKET else "SL (from the fill)") +
+        plan_txt = (("DELIVERY (held overnight, exits on expiry day), " if prod == bk.DELIVERY else "") + candle_txt + ("safety SL-M" if candle_txt else "SL" if etype == bk.MARKET else "SL (from the fill)") +
                     f" {positions.sl_trigger(plan, eprice or float(sig['ltp'])) or '-'} at the exchange after the fill"
                     + (f", target {positions.target_level(plan, float(sig['ltp']))}" if plan.get("tgt") else
                        ", no target")
@@ -2772,7 +2862,10 @@ class Engine:
         read_at = self.option_ltp_at                     # the LTPs this round works with were read then
         try:
             now = _now()
-            eod = now.strftime("%H:%M") >= config.EOD_EXIT_TIME
+            eod = config.EOD_EXIT_TIME if now.strftime("%H:%M") >= config.EOD_EXIT_TIME else ""
+            today = now.strftime("%Y-%m-%d")
+            for _k, st_i, _ik, _l in items:                 # a Delivery position exits on its expiry day only (77)
+                st_i["exp_today"] = str(rows[_k].get("expiry") or "")[:10] == today
             ticks = self._paper_ticks(items) if config.BROKER_MODE == "dry" else None
             app_ids = set()
             for o in self.order_log:                     # every order this app sent today (decision 71)
