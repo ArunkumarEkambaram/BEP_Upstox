@@ -1479,7 +1479,8 @@ class Engine:
         """Near common price (decision 73): at each 5-min close (09:20 ... 15:30, COMMON_NEAR_DELAY_SEC after it) the
         common prices of ATM +/- 5 (one option-chain call + one LTP call) and the CE / PE legs whose close (live
         feed, else the chain LTP) is within +/- COMMON_NEAR_PTS of them. The Common price page's Freeze (today, same
-        expiry) is used when there is one. Log line always; a toast unless alerts are paused; the panel opens."""
+        expiry) is used when there is one. Log line always; a toast only when the Common price page's Alerts switch is ON (decision 76) and alerts are not
+        paused."""
         now = _now()
         slot = common_near.slot_of(now)
         if (slot is None or slot == self.cnear.get("slot") or self._cnear_busy or not self.connected
@@ -1520,6 +1521,8 @@ class Engine:
                          f"{'frozen ' + frozen['time'][:5] if frozen else 'live'}): {text}")
                 if config.ALERTS_PAUSED:
                     self.log("Near common price alert not shown (alerts paused).")
+                elif not getattr(config, "COMMON_NEAR_ALERTS", False):
+                    self.log("Near common price alert not shown (Alerts OFF on Common price).")
                 else:
                     self.notify("Near common price: " + "; ".join(common_near.short(x) for x in legs[:3])
                                 + (f" (+{len(legs) - 3} more)" if len(legs) > 3 else ""), "info",
@@ -1993,7 +1996,8 @@ class Engine:
 
     ALERT_KINDS = {"support": ("SUPPORT_ALERTS", "BEP Support alerts", "board"),
                    "cross": ("CROSS_ALERTS", "BEP Pair cross alerts", "cross"),
-                   "pair": ("PAIR_ALERTS", "Pair & \u2b50 trigger alerts", "watch")}
+                   "pair": ("PAIR_ALERTS", "Pair & \u2b50 trigger alerts", "watch"),
+                   "cnear": ("COMMON_NEAR_ALERTS", "Near common price alerts", "cnear")}
 
     def set_alerts(self, kind: str, on: bool) -> bool:
         """Decision 64: a page's signal alerts (toast + notification) ON / OFF. Saved. The Log lines, rows and cards

@@ -145,6 +145,20 @@ def common_page():
                 ui.notify(engine.set_common_near_pts(near_box.value))
         near_box.on("blur", save_near)
         near_box.on("keydown.enter", save_near)
+        alerts_sw = ui.switch("Near alerts", value=config.COMMON_NEAR_ALERTS).props("dense") \
+            .tooltip("Near common price alerts (decision 76). OFF (default): no toast / notification at the 5-min "
+                     "check and the floating panel does not open by itself; it still updates (header ⊙) and the "
+                     "Log has the line. ON: a toast and the panel opens when a leg is near. Saved.")
+
+        def alerts_changed(e):
+            if engine.set_alerts("cnear", e.value):
+                ui.notify(f"Near common price alerts: {'ON' if e.value else 'OFF'}", type="info")
+        alerts_sw.on_value_change(alerts_changed)
+
+        def alerts_sync():                       # changed in another browser
+            if alerts_sw.value != config.COMMON_NEAR_ALERTS:
+                alerts_sw.set_value(config.COMMON_NEAR_ALERTS)
+        ui.timer(2.0, alerts_sync)
         clear_btn = ui.button("Clear freeze", icon="close", on_click=clear_freeze).props("dense flat no-caps size=sm")
 
     body = ui.column().classes("w-full gap-4")

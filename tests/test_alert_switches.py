@@ -14,7 +14,7 @@ import engine as engine_mod  # noqa: E402
 import settings_store  # noqa: E402
 from tests.test_add_cards import CROSS, make_engine  # noqa: E402
 
-KEYS = ("SUPPORT_ALERTS", "CROSS_ALERTS", "PAIR_ALERTS", "ALERTS_PAUSED", "BEP_CROSS_ADD_PAIR")
+KEYS = ("SUPPORT_ALERTS", "CROSS_ALERTS", "PAIR_ALERTS", "COMMON_NEAR_ALERTS", "ALERTS_PAUSED", "BEP_CROSS_ADD_PAIR")
 
 
 class AlertSwitchTest(unittest.TestCase):
@@ -92,6 +92,19 @@ class AlertSwitchTest(unittest.TestCase):
             config.SUPPORT_ALERTS = config.PAIR_ALERTS = True
             settings_store.load()
             self.assertEqual((config.SUPPORT_ALERTS, config.PAIR_ALERTS), (False, False))
+
+    def test_common_near_switch(self):
+        """Decision 76: Near common price alerts, saved as "alerts_cnear", bumps "cnear"."""
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(settings_store, "PATH", os.path.join(d, "s.json")):
+            config.COMMON_NEAR_ALERTS = False
+            self.assertTrue(self.e.set_alerts("cnear", True))
+            with open(settings_store.PATH, encoding="utf-8") as f:
+                self.assertTrue(json.load(f)["alerts_cnear"])
+            config.COMMON_NEAR_ALERTS = False
+            settings_store.load()
+            self.assertTrue(config.COMMON_NEAR_ALERTS)
+        self.assertEqual(self.e.bumped, ["cnear"])
+        self.assertIn("Near common price alerts ON", self.e.log_lines[0])
 
 
 if __name__ == "__main__":

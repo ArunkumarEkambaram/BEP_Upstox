@@ -67,7 +67,7 @@ def load() -> str:
     if isinstance(data.get("add_cross_cards"), bool):
         config.BEP_CROSS_ADD_PAIR = data["add_cross_cards"]
     for key, attr in (("alerts_support", "SUPPORT_ALERTS"), ("alerts_cross", "CROSS_ALERTS"),
-                      ("alerts_pair", "PAIR_ALERTS")):
+                      ("alerts_pair", "PAIR_ALERTS"), ("alerts_cnear", "COMMON_NEAR_ALERTS")):
         if isinstance(data.get(key), bool):
             setattr(config, attr, data[key])
     ti = data.get("ticker")
@@ -110,6 +110,7 @@ def save() -> str:
         "alerts_support": config.SUPPORT_ALERTS,
         "alerts_cross": config.CROSS_ALERTS,
         "alerts_pair": config.PAIR_ALERTS,
+        "alerts_cnear": config.COMMON_NEAR_ALERTS,
     }
     try:
         tmp = PATH + ".tmp"

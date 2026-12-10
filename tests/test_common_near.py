@@ -129,7 +129,7 @@ class EngineTickTest(unittest.TestCase):
         c = {r["strike"]: r["common"] for r in rows}[26000]
         self.run_at(e, at(10, 5, 1))                                  # within the 3 s delay: nothing yet
         self.assertEqual(e.client.calls, 0)
-        with mock.patch.object(config, "ALERTS_PAUSED", False):
+        with mock.patch.object(config, "ALERTS_PAUSED", False), mock.patch.object(config, "COMMON_NEAR_ALERTS", True):
             self.run_at(e, at(10, 5, 4), {(26000, "CE"): c + 1.0})
             self.run_at(e, at(10, 5, 9), {(26000, "CE"): c + 1.0})    # same slot: not again
         self.assertEqual(e.client.calls, 1)
@@ -154,6 +154,20 @@ class EngineTickTest(unittest.TestCase):
         self.assertIn((26000, "PE", 400.0), [(x["strike"], x["opt"], x["common"]) for x in e.cnear["legs"]])
         self.assertEqual(e.toasts, [])
         self.assertTrue(any("alerts paused" in line for line in e.logs))
+
+    def test_alerts_off_by_default(self):
+        """Decision 76: Near alerts OFF (the default) = the legs and the Log line, no toast."""
+        page_memory.clear(engine_mod.COMMON_FREEZE_MEM)
+        self.assertIn("\nCOMMON_NEAR_ALERTS = False\n", open(config.__file__, encoding="utf-8").read())
+        e = self.make()
+        rows = cn.build_rows(chain(at(10, 5)), EXPIRY, at(10, 5, 4))
+        c = {r["strike"]: r["common"] for r in rows}[26000]
+        with mock.patch.object(config, "ALERTS_PAUSED", False), mock.patch.object(config, "COMMON_NEAR_ALERTS", False):
+            self.run_at(e, at(10, 5, 4), {(26000, "CE"): c + 1.0})
+        self.assertTrue(e.cnear["legs"])
+        self.assertEqual(e.toasts, [])
+        self.assertTrue(any(line.startswith("Near common price 10:05") for line in e.logs))
+        self.assertTrue(any("Alerts OFF on Common price" in line for line in e.logs))
 
     def test_not_connected(self):
         e = self.make()
