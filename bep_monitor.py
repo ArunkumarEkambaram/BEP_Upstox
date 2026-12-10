@@ -185,6 +185,19 @@ class BepMonitor:
         self.strikes = None
         self.last_recalc = None
 
+    def ensure_expiry(self, client, now, log_fn) -> bool:
+        """The nearest weekly expiry (rolls over once it has passed: the always-on server, decision 66). Also used
+        alone for a Manual-Entry-only index (SENSEX, decision 75), which has no scan. False when unknown."""
+        if self.expiry and str(self.expiry) < now.strftime("%Y-%m-%d"):
+            log_fn(f"BEP monitor {self.name}: expiry {self.expiry} has passed - reading the next one.")
+            self.expiry = None                       # the always-on server keeps running past an expiry day
+        if not self.expiry:
+            self.expiry = market_utils.current_weekly_expiry(client, self.cfg["underlying_key"])
+        if not self.expiry:
+            log_fn(f"BEP monitor {self.name}: could not determine weekly expiry.")
+            return False
+        return True
+
     def step(self, client, index_ltp: float, expiry_hint, now) -> dict:
         self._client = client
         logs = []
@@ -193,13 +206,7 @@ class BepMonitor:
                   "latest_updated": False, "logs": logs}
         if expiry_hint:
             self.expiry = expiry_hint
-        if self.expiry and str(self.expiry) < now.strftime("%Y-%m-%d"):
-            log_fn(f"BEP monitor {self.name}: expiry {self.expiry} has passed - reading the next one.")
-            self.expiry = None                       # the always-on server keeps running past an expiry day
-        if not self.expiry:
-            self.expiry = market_utils.current_weekly_expiry(client, self.cfg["underlying_key"])
-        if not self.expiry:
-            log_fn(f"BEP monitor {self.name}: could not determine weekly expiry.")
+        if not self.ensure_expiry(client, now, log_fn):
             return result
 
         if self.strikes is None or (now - self.last_recalc).total_seconds() >= config.RECALC_INTERVAL_SECONDS:

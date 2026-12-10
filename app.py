@@ -177,9 +177,10 @@ AUTO_TIP = (f"Auto order. 09:15 rule (from the legs' 09:15 open): a leg that OPE
 
 
 def om_rows(kind, name=None):
-    """Order Management rows of one kind ("pair" / "star" / "manual"; "pairstar" = Pair + ⭐) for one index, or for all active ones."""
+    """Order Management rows of one kind ("pair" / "star" / "manual"; "pairstar" = Pair + ⭐) for one index, or for
+    every index with cards (NIFTY + the Manual-Entry-only SENSEX, decision 75)."""
     out = []
-    for n in ([name] if name else engine.active()):
+    for n in ([name] if name else engine.card_indexes()):
         for r in engine.watches[n].rows:
             src = r.get("source")
             k = src if src in ("pair", "star", "manual") else "same"
@@ -3184,222 +3185,252 @@ def manual_page():
               "After the fill they get the same exchange SL / trailing / target. A card can't be deleted while its "
               "order is open (square off or cancel it first; Order Details › Show card brings back a card that is "
               "missing); unfilled orders are cancelled at 15:15.")
-    for name in engine.active():
-        step = config.INDEXES[name]["strike_interval"]
-        with ui.card().classes("w-full"):
-            card_title(f"{name} — new manual entry", "add_circle")
-            with ui.row().classes("items-end gap-6"):
-                strike = ui.number("Strike", value=None, step=step, precision=0).classes("w-32")   # no pre-fill (user, 1 Dec)
-                with ui.column().classes("gap-0"):
-                    ui.label("Option").classes("text-xs opacity-70")
-                    opt = ui.toggle(["CE", "PE"], value="CE").props("dense no-caps")   # like Order (user, 2 Dec)
-                lots = ui.number("Lots", value=config.AUTO_ORDER[name]["qty"], min=1, step=1, precision=0).classes("w-24")
-                with ui.column().classes("gap-0"):
-                    ui.label("Order").classes("text-xs opacity-70")
-                    mode = ui.toggle({"price": "Price", "market": "Market", "limit": "Limit",
-                                      "stoplimit": "Stop-limit"}, value="stoplimit").props("dense no-caps")   # default (PR #40)
-                trigger = ui.number("Trigger (LTP rises to)", value=None, min=0, step=0.05).classes("w-40")
-                trigger.bind_visibility_from(mode, "value", lambda v: v == "stoplimit")
-                price = ui.number("Limit price", value=None, min=0, step=0.05).classes("w-32")
-                price.bind_visibility_from(mode, "value", lambda v: v in ("price", "limit", "stoplimit"))
-                mode.on_value_change(lambda e, price=price: price.props(
-                    f'label="{"Limit price" if e.value in ("limit", "stoplimit") else "Entry price"}"'))
+    names = engine.card_indexes()
+    pick = {"name": names[0]}                         # NIFTY every time the page opens (user, 10 Dec)
+    if len(names) > 1:
+        with ui.row().classes("items-center gap-3"):
+            ui.label("Index").classes("text-sm opacity-70")
+            idx = ui.toggle(names, value=names[0]).props("dense no-caps")
+            ui.label("SENSEX: Manual Entry only (BSE options, own BEP CSV on Setup, own order defaults); "
+                     "no BEP Support, Pair or Near panels.").classes("text-xs opacity-60")
+    form_box = ui.column().classes("w-full gap-0")
 
-                def trigger_set(_e=None, trigger=trigger, price=price):     # limit = trigger + gap, editable
-                    if trigger.value:
-                        price.set_value(round(float(trigger.value) + config.STOP_LIMIT_GAP, 2))
-                trigger.on("blur", trigger_set)
-                with ui.column().classes("gap-0 items-start"):
-                    ui.label("LTP").classes("text-xs opacity-70")
-                    ltp_lbl = ui.label("--").classes("text-lg font-bold")
-                with ui.column().classes("gap-0 items-start"):     # PR #48: the strike's BEP, shown only (no check)
-                    ui.label("BEP").classes("text-xs opacity-70")
-                    with ui.row().classes("items-baseline gap-1 no-wrap"):
-                        bep_lbl = ui.label("--").classes("text-lg font-bold")
-                        gap_lbl = ui.label("").classes("text-sm")
-            with ui.row().classes("items-end gap-6"):           # SL / Target on the form (user, 8 Dec)
-                sl_type = ui.select(exit_rules.FORM_SL, value="DEFAULT", label="Stoploss").classes("w-36")
-                sl_val = ui.number("SL value", value=None, min=0, step=0.05).classes("w-28")
-                sl_val.bind_visibility_from(sl_type, "value", lambda v: v not in ("DEFAULT", None))
-                tgt_type = ui.select(exit_rules.FORM_TGT, value="DEFAULT", label="Target").classes("w-36")
-                tgt_val = ui.number("Target value", value=None, min=0, step=0.05).classes("w-28")
-                tgt_val.bind_visibility_from(tgt_type, "value", lambda v: v not in ("DEFAULT", exit_rules.NONE, None))
-                rule_hint = ui.label("").classes("text-xs opacity-70 self-center")
+    def build_form():
+        form_box.clear()
+        with form_box:
+            manual_form(pick["name"])
+    if len(names) > 1:
+        def on_index(ev):
+            if ev.value and ev.value != pick["name"]:
+                pick["name"] = ev.value
+                build_form()
+        idx.on_value_change(on_index)
+    build_form()
+    for name in names:
+        manual_list(name)
 
-            def form_rules_text(name=name, sl_type=sl_type, sl_val=sl_val, tgt_type=tgt_type, tgt_val=tgt_val):
-                cfg = config.AUTO_ORDER[name]
-                t_type, t_val = engine.default_target(name, "manual")
-                out = []
-                for what, kind, typ, val, dflt in (("SL", "sl", sl_type, sl_val, f"Setup {cfg['sl']:g} {cfg['sl_type']}"),
-                                                    ("Target", "tgt", tgt_type, tgt_val, f"Setup {t_val:g} {t_type}")):
-                    try:
-                        rule = exit_rules.form_rule(kind, typ.value, val.value)
-                        out.append(f"{what}: " + (exit_rules.describe(rule) if rule else dflt))
-                    except ValueError:
-                        out.append(f"{what}: enter the value")
-                return " · ".join(out)
 
-            def rule_labels(_e=None, sl_type=sl_type, sl_val=sl_val, tgt_type=tgt_type, tgt_val=tgt_val,
-                            rule_hint=rule_hint, form_rules_text=form_rules_text):
-                for what, typ, val in (("SL", sl_type, sl_val), ("Target", tgt_type, tgt_val)):
-                    v = typ.value or ""
-                    side = "below" if what == "SL" else "above"
-                    lbl = (f"{what} points" if v == "POINT" else f"{what} price (LTP)" if v == "LTP" else
-                           f"Close {side}" if v.startswith("CANDLE") else f"{what} value")
-                    val.props(f'label="{lbl}"')
-                rule_hint.set_text(form_rules_text())
-            for el in (sl_type, sl_val, tgt_type, tgt_val):
-                el.on_value_change(rule_labels)
+def manual_form(name):
+    """Manual Entry form for one index (the NIFTY / SENSEX toggle above it rebuilds it, decision 75)."""
+    step = config.INDEXES[name]["strike_interval"]
+    with ui.card().classes("w-full"):
+        card_title(f"{name} — new manual entry", "add_circle")
+        with ui.row().classes("items-end gap-6"):
+            strike = ui.number("Strike", value=None, step=step, precision=0).classes("w-32")   # no pre-fill (user, 1 Dec)
+            with ui.column().classes("gap-0"):
+                ui.label("Option").classes("text-xs opacity-70")
+                opt = ui.toggle(["CE", "PE"], value="CE").props("dense no-caps")   # like Order (user, 2 Dec)
+            lots = ui.number("Lots", value=config.AUTO_ORDER[name]["qty"], min=1, step=1, precision=0).classes("w-24")
+            with ui.column().classes("gap-0"):
+                ui.label("Order").classes("text-xs opacity-70")
+                mode = ui.toggle({"price": "Price", "market": "Market", "limit": "Limit",
+                                  "stoplimit": "Stop-limit"}, value="stoplimit").props("dense no-caps")   # default (PR #40)
+            trigger = ui.number("Trigger (LTP rises to)", value=None, min=0, step=0.05).classes("w-40")
+            trigger.bind_visibility_from(mode, "value", lambda v: v == "stoplimit")
+            price = ui.number("Limit price", value=None, min=0, step=0.05).classes("w-32")
+            price.bind_visibility_from(mode, "value", lambda v: v in ("price", "limit", "stoplimit"))
+            mode.on_value_change(lambda e, price=price: price.props(
+                f'label="{"Limit price" if e.value in ("limit", "stoplimit") else "Entry price"}"'))
 
-            live = {"key": None, "bep": None, "ltp": None, "busy": False}   # what the LTP / BEP labels show
+            def trigger_set(_e=None, trigger=trigger, price=price):     # limit = trigger + gap, editable
+                if trigger.value:
+                    price.set_value(round(float(trigger.value) + config.STOP_LIMIT_GAP, 2))
+            trigger.on("blur", trigger_set)
+            with ui.column().classes("gap-0 items-start"):
+                ui.label("LTP").classes("text-xs opacity-70")
+                ltp_lbl = ui.label("--").classes("text-lg font-bold")
+            with ui.column().classes("gap-0 items-start"):     # PR #48: the strike's BEP, shown only (no check)
+                ui.label("BEP").classes("text-xs opacity-70")
+                with ui.row().classes("items-baseline gap-1 no-wrap"):
+                    bep_lbl = ui.label("--").classes("text-lg font-bold")
+                    gap_lbl = ui.label("").classes("text-sm")
+        with ui.row().classes("items-end gap-6"):           # SL / Target on the form (user, 8 Dec)
+            sl_type = ui.select(exit_rules.FORM_SL, value="DEFAULT", label="Stoploss").classes("w-36")
+            sl_val = ui.number("SL value", value=None, min=0, step=0.05).classes("w-28")
+            sl_val.bind_visibility_from(sl_type, "value", lambda v: v not in ("DEFAULT", None))
+            tgt_type = ui.select(exit_rules.FORM_TGT, value="DEFAULT", label="Target").classes("w-36")
+            tgt_val = ui.number("Target value", value=None, min=0, step=0.05).classes("w-28")
+            tgt_val.bind_visibility_from(tgt_type, "value", lambda v: v not in ("DEFAULT", exit_rules.NONE, None))
+            rule_hint = ui.label("").classes("text-xs opacity-70 self-center")
 
-            def show_ltp(v, b, ltp_lbl=ltp_lbl, gap_lbl=gap_lbl, live=live):
-                live["ltp"] = v
-                ltp_lbl.set_text(f"{v:.2f}" if v is not None else "--")
-                d = round(v - b, 2) if v is not None and b is not None else None
-                gap_lbl.set_text("" if d is None else f"({d:+.2f})")
-                gap_lbl.classes(replace="text-sm " + ("" if d is None else "text-green-5" if d >= 0 else "text-red-5"))
-
-            async def get_ltp(_e=None, name=name, strike=strike, opt=opt, price=price, mode=mode, bep_lbl=bep_lbl,
-                              live=live, show_ltp=show_ltp):
+        def form_rules_text(name=name, sl_type=sl_type, sl_val=sl_val, tgt_type=tgt_type, tgt_val=tgt_val):
+            cfg = config.AUTO_ORDER[name]
+            t_type, t_val = engine.default_target(name, "manual")
+            out = []
+            for what, kind, typ, val, dflt in (("SL", "sl", sl_type, sl_val, f"Setup {cfg['sl']:g} {cfg['sl_type']}"),
+                                                ("Target", "tgt", tgt_type, tgt_val, f"Setup {t_val:g} {t_type}")):
                 try:
-                    k = int(strike.value)
-                except (TypeError, ValueError):
-                    return None
-                live["busy"] = True
-                try:
-                    v = await engine.quote_option(name, k, opt.value)
-                    b = await engine.row_bep(name, {"source": "manual", "strike": k, "opt": opt.value})
-                finally:
-                    live["busy"] = False
-                live.update(key=(k, opt.value), bep=b)
-                bep_lbl.set_text(f"{b:.2f}" if b is not None else "--")
-                show_ltp(v, b)
-                if v is not None and not price.value and mode.value in ("price", "limit"):   # Stop-limit: the
-                    price.set_value(v)                    # trigger must be above the LTP, so you type it
-                return v
-            strike.on("blur", get_ltp)
+                    rule = exit_rules.form_rule(kind, typ.value, val.value)
+                    out.append(f"{what}: " + (exit_rules.describe(rule) if rule else dflt))
+                except ValueError:
+                    out.append(f"{what}: enter the value")
+            return " · ".join(out)
 
-            async def live_ltp(name=name, step=step, strike=strike, opt=opt, live=live, get_ltp=get_ltp,
-                               show_ltp=show_ltp):
-                """Every second (user, 8 Dec): the LTP / BEP gap follow the 2 s LTP batch / live feed (the form's
-                option joins it; no Upstox call of its own). A new strike / CE-PE is read once with get_ltp."""
-                try:
-                    k = int(strike.value)
-                except (TypeError, ValueError):
-                    return
-                if k <= 0 or k % step or live["busy"]:      # half-typed strike: wait
-                    return
-                engine.watch_form_option(name, k, opt.value)
-                if live["key"] != (k, opt.value):
-                    await get_ltp()
-                    return
-                v = engine.option_ltp.get((name, k, opt.value))
-                if v is not None and v != live["ltp"]:
-                    show_ltp(v, live["bep"])
-            ui.timer(1.0, live_ltp)
-            mem = f"manual_form:{name}"                     # typed values remembered until a restart / Add
-            for el, key in ((strike, "strike"), (opt, "opt"), (lots, "lots"), (mode, "mode"), (trigger, "trigger"),
-                            (price, "price"), (sl_type, "sl_type"), (sl_val, "sl_val"), (tgt_type, "tgt_type"),
-                            (tgt_val, "tgt_val")):
-                page_memory.keep(el, mem, key)
-            rule_labels()
-            opt.on_value_change(get_ltp)
+        def rule_labels(_e=None, sl_type=sl_type, sl_val=sl_val, tgt_type=tgt_type, tgt_val=tgt_val,
+                        rule_hint=rule_hint, form_rules_text=form_rules_text):
+            for what, typ, val in (("SL", sl_type, sl_val), ("Target", tgt_type, tgt_val)):
+                v = typ.value or ""
+                side = "below" if what == "SL" else "above"
+                lbl = (f"{what} points" if v == "POINT" else f"{what} price (LTP)" if v == "LTP" else
+                       f"Close {side}" if v.startswith("CANDLE") else f"{what} value")
+                val.props(f'label="{lbl}"')
+            rule_hint.set_text(form_rules_text())
+        for el in (sl_type, sl_val, tgt_type, tgt_val):
+            el.on_value_change(rule_labels)
 
-            def validated(name=name, step=step, strike=strike, opt=opt, lots=lots, mode=mode, price=price,
-                          trigger=trigger, sl_type=sl_type, sl_val=sl_val, tgt_type=tgt_type, tgt_val=tgt_val):
-                try:
-                    k, q = int(strike.value), int(lots.value)
-                except (TypeError, ValueError):
-                    ui.notify("Enter the strike and lots.", type="negative")
-                    return None
-                if k <= 0 or k % step or q < 1:
-                    ui.notify(f"Strike must be a multiple of {step}; lots 1 or more.", type="negative")
-                    return None
-                p = t = None
-                if mode.value == "stoplimit":
-                    try:
-                        t = float(trigger.value)
-                    except (TypeError, ValueError):
-                        ui.notify("Enter the trigger price.", type="negative")
-                        return None
-                if mode.value in ("price", "limit", "stoplimit"):
-                    try:
-                        p = float(price.value)
-                    except (TypeError, ValueError):
-                        ui.notify("Enter the price (or choose Market).", type="negative")
-                        return None
-                    if p <= 0:
-                        ui.notify("Entry price must be above 0.", type="negative")
-                        return None
-                if t is not None and (t <= 0 or p < t):
-                    ui.notify("Stop-limit: the limit price must be at or above the trigger.", type="negative")
-                    return None
-                try:                                      # SL / Target on the form; Default = Setup (None)
-                    sl = exit_rules.form_rule("sl", sl_type.value, sl_val.value)
-                    tgt = exit_rules.form_rule("tgt", tgt_type.value, tgt_val.value)
-                except ValueError as ex:
-                    ui.notify(str(ex), type="negative")
-                    return None
-                return k, opt.value, q, p, ("limit" if mode.value in ("limit", "stoplimit") else None), t, sl, tgt
+        live = {"key": None, "bep": None, "ltp": None, "busy": False}   # what the LTP / BEP labels show
 
-            async def checked(name=name, validated=validated, ltp_lbl=ltp_lbl):
-                """validated() + Stop-limit: the trigger must be above a fresh LTP (else it would trigger at once and
-                ⚡ refuses it). No LTP (not connected) -> added anyway, ⚡ still checks."""
-                v = validated()
-                if not v or v[5] is None:
-                    return v
-                ltp = await engine.quote_option(name, v[0], v[1])
-                if ltp is not None:
-                    ltp_lbl.set_text(f"{ltp:.2f}")
-                if ltp is not None and v[5] <= ltp:
-                    ui.notify(f"Stop-limit: the trigger {v[5]:.2f} must be above the LTP {ltp:.2f}. "
-                              "To buy on a dip, use Limit or Price.", type="negative", multi_line=True)
-                    return None
-                return v
+        def show_ltp(v, b, ltp_lbl=ltp_lbl, gap_lbl=gap_lbl, live=live):
+            live["ltp"] = v
+            ltp_lbl.set_text(f"{v:.2f}" if v is not None else "--")
+            d = round(v - b, 2) if v is not None and b is not None else None
+            gap_lbl.set_text("" if d is None else f"({d:+.2f})")
+            gap_lbl.classes(replace="text-sm " + ("" if d is None else "text-green-5" if d >= 0 else "text-red-5"))
 
-            async def add(name=name, checked=checked):
-                v = await checked()
-                if v:
-                    engine.add_manual(name, *v)
-                    page_memory.clear(f"manual_form:{name}")
-                    ui.notify(f"Manual entry card added: {v[0]}{v[1]}. Check Target / SL / Trailing on the card, "
-                              "then ⚡.", type="positive")
+        async def get_ltp(_e=None, name=name, strike=strike, opt=opt, price=price, mode=mode, bep_lbl=bep_lbl,
+                          live=live, show_ltp=show_ltp):
+            try:
+                k = int(strike.value)
+            except (TypeError, ValueError):
+                return None
+            live["busy"] = True
+            try:
+                v = await engine.quote_option(name, k, opt.value)
+                b = await engine.row_bep(name, {"source": "manual", "strike": k, "opt": opt.value})
+            finally:
+                live["busy"] = False
+            live.update(key=(k, opt.value), bep=b)
+            bep_lbl.set_text(f"{b:.2f}" if b is not None else "--")
+            show_ltp(v, b)
+            if v is not None and not price.value and mode.value in ("price", "limit"):   # Stop-limit: the
+                price.set_value(v)                    # trigger must be above the LTP, so you type it
+            return v
+        strike.on("blur", get_ltp)
 
-            async def add_and_place(name=name, checked=checked):
-                v = await checked()
-                if not v:
-                    return
-                r = engine.add_manual(name, *v)
-                page_memory.clear(f"manual_form:{name}")
-                await make_place(name)(r["id"])
-            with ui.row().classes("items-center gap-3"):
-                ui.button("LTP", icon="refresh", on_click=get_ltp).props("flat dense")
-                ui.button("Add card", icon="add", on_click=add)
-                ui.button("Add & place", icon="bolt", on_click=add_and_place).props("color=green")
-                ui.button("Clear form", icon="restart_alt",
-                          on_click=lambda name=name: page_memory.clear_and_reload(f"manual_form:{name}")) \
-                    .props("flat dense no-caps").tooltip("Typed values stay until the app restarts or you Add.")
-                ui.label("SL / Target: Default = the Setup value. Add card still lets you change them (and the "
-                         "Trailing) on the card; Add & place uses what is on the form.") \
-                    .classes("text-xs opacity-60")
-            ui.timer(0.5, get_ltp, once=True)              # LTP + BEP once when the page opens (PR #48)
-
-        def draw(place, live, compact, name=name):
-            rows = om_rows("manual", name)
-            done = [r for r in rows if is_completed(r)]        # exited / cancelled (user, 8 Dec): folded away
-            rows = [r for r in rows if not is_completed(r)]
-            empty = "No open manual entries - add one above." if done else "No manual entries yet - add one above."
-            if compact:
-                section(f"Manual Entry ({len(rows)})", "edit_note", rows, empty, place, name)
+        async def live_ltp(name=name, step=step, strike=strike, opt=opt, live=live, get_ltp=get_ltp,
+                           show_ltp=show_ltp):
+            """Every second (user, 8 Dec): the LTP / BEP gap follow the 2 s LTP batch / live feed (the form's
+            option joins it; no Upstox call of its own). A new strike / CE-PE is read once with get_ltp."""
+            try:
+                k = int(strike.value)
+            except (TypeError, ValueError):
                 return
-            card_list(name, rows, place, live, empty)
-            if done:
-                with fold(f"manual_done:{name}", completed_title(done), "task_alt"):
-                    ui.label("Placed and finished: exited (SL / Target / trail / square-off / 15:15) or cancelled "
-                             "before a fill. Delete removes a card for good.").classes("text-xs opacity-60")
-                    card_list(name, done, place, live, "")
-        om_list(name, "manual entries", "edit_note", draw, kind="manual")
+            if k <= 0 or k % step or live["busy"]:      # half-typed strike: wait
+                return
+            engine.watch_form_option(name, k, opt.value)
+            if live["key"] != (k, opt.value):
+                await get_ltp()
+                return
+            v = engine.option_ltp.get((name, k, opt.value))
+            if v is not None and v != live["ltp"]:
+                show_ltp(v, live["bep"])
+        ui.timer(1.0, live_ltp)
+        mem = f"manual_form:{name}"                     # typed values remembered until a restart / Add
+        for el, key in ((strike, "strike"), (opt, "opt"), (lots, "lots"), (mode, "mode"), (trigger, "trigger"),
+                        (price, "price"), (sl_type, "sl_type"), (sl_val, "sl_val"), (tgt_type, "tgt_type"),
+                        (tgt_val, "tgt_val")):
+            page_memory.keep(el, mem, key)
+        rule_labels()
+        opt.on_value_change(get_ltp)
+
+        def validated(name=name, step=step, strike=strike, opt=opt, lots=lots, mode=mode, price=price,
+                      trigger=trigger, sl_type=sl_type, sl_val=sl_val, tgt_type=tgt_type, tgt_val=tgt_val):
+            try:
+                k, q = int(strike.value), int(lots.value)
+            except (TypeError, ValueError):
+                ui.notify("Enter the strike and lots.", type="negative")
+                return None
+            if k <= 0 or k % step or q < 1:
+                ui.notify(f"Strike must be a multiple of {step}; lots 1 or more.", type="negative")
+                return None
+            p = t = None
+            if mode.value == "stoplimit":
+                try:
+                    t = float(trigger.value)
+                except (TypeError, ValueError):
+                    ui.notify("Enter the trigger price.", type="negative")
+                    return None
+            if mode.value in ("price", "limit", "stoplimit"):
+                try:
+                    p = float(price.value)
+                except (TypeError, ValueError):
+                    ui.notify("Enter the price (or choose Market).", type="negative")
+                    return None
+                if p <= 0:
+                    ui.notify("Entry price must be above 0.", type="negative")
+                    return None
+            if t is not None and (t <= 0 or p < t):
+                ui.notify("Stop-limit: the limit price must be at or above the trigger.", type="negative")
+                return None
+            try:                                      # SL / Target on the form; Default = Setup (None)
+                sl = exit_rules.form_rule("sl", sl_type.value, sl_val.value)
+                tgt = exit_rules.form_rule("tgt", tgt_type.value, tgt_val.value)
+            except ValueError as ex:
+                ui.notify(str(ex), type="negative")
+                return None
+            return k, opt.value, q, p, ("limit" if mode.value in ("limit", "stoplimit") else None), t, sl, tgt
+
+        async def checked(name=name, validated=validated, ltp_lbl=ltp_lbl):
+            """validated() + Stop-limit: the trigger must be above a fresh LTP (else it would trigger at once and
+            ⚡ refuses it). No LTP (not connected) -> added anyway, ⚡ still checks."""
+            v = validated()
+            if not v or v[5] is None:
+                return v
+            ltp = await engine.quote_option(name, v[0], v[1])
+            if ltp is not None:
+                ltp_lbl.set_text(f"{ltp:.2f}")
+            if ltp is not None and v[5] <= ltp:
+                ui.notify(f"Stop-limit: the trigger {v[5]:.2f} must be above the LTP {ltp:.2f}. "
+                          "To buy on a dip, use Limit or Price.", type="negative", multi_line=True)
+                return None
+            return v
+
+        async def add(name=name, checked=checked):
+            v = await checked()
+            if v:
+                engine.add_manual(name, *v)
+                page_memory.clear(f"manual_form:{name}")
+                ui.notify(f"Manual entry card added: {v[0]}{v[1]}. Check Target / SL / Trailing on the card, "
+                          "then ⚡.", type="positive")
+
+        async def add_and_place(name=name, checked=checked):
+            v = await checked()
+            if not v:
+                return
+            r = engine.add_manual(name, *v)
+            page_memory.clear(f"manual_form:{name}")
+            await make_place(name)(r["id"])
+        with ui.row().classes("items-center gap-3"):
+            ui.button("LTP", icon="refresh", on_click=get_ltp).props("flat dense")
+            ui.button("Add card", icon="add", on_click=add)
+            ui.button("Add & place", icon="bolt", on_click=add_and_place).props("color=green")
+            ui.button("Clear form", icon="restart_alt",
+                      on_click=lambda name=name: page_memory.clear_and_reload(f"manual_form:{name}")) \
+                .props("flat dense no-caps").tooltip("Typed values stay until the app restarts or you Add.")
+            ui.label("SL / Target: Default = the Setup value. Add card still lets you change them (and the "
+                     "Trailing) on the card; Add & place uses what is on the form.") \
+                .classes("text-xs opacity-60")
+        ui.timer(0.5, get_ltp, once=True)              # LTP + BEP once when the page opens (PR #48)
+
+
+def manual_list(name):
+    """Manual Entry cards of one index (open, then Completed folded away)."""
+
+    def draw(place, live, compact, name=name):
+        rows = om_rows("manual", name)
+        done = [r for r in rows if is_completed(r)]        # exited / cancelled (user, 8 Dec): folded away
+        rows = [r for r in rows if not is_completed(r)]
+        empty = "No open manual entries - add one above." if done else "No manual entries yet - add one above."
+        if compact:
+            section(f"Manual Entry ({len(rows)})", "edit_note", rows, empty, place, name)
+            return
+        card_list(name, rows, place, live, empty)
+        if done:
+            with fold(f"manual_done:{name}", completed_title(done), "task_alt"):
+                ui.label("Placed and finished: exited (SL / Target / trail / square-off / 15:15) or cancelled "
+                         "before a fill. Delete removes a card for good.").classes("text-xs opacity-60")
+                card_list(name, done, place, live, "")
+    om_list(name, "manual entries", "edit_note", draw, kind="manual")
 
 
 # ====================================================================== Orders
@@ -3414,7 +3445,14 @@ def orders_page():
             ui.button("XLSX", icon="download", on_click=lambda: ui.download(
                 export_utils.build_xlsx(engine.display_rows(), ORDER_EXPORT_COLUMNS),
                 f"bep_orders_{datetime.now().strftime('%Y-%m-%d')}.xlsx")).props("dense outline")
-    summary = ui.label("").classes("text-sm")
+    od_filter = {"index": "All"}
+    names = engine.card_indexes()
+    with ui.row().classes("w-full items-center gap-3"):
+        summary = ui.label("").classes("text-sm")
+        if len(names) > 1:                            # NIFTY / SENSEX (decision 75)
+            ui.toggle(["All"] + names, value="All",
+                      on_change=lambda ev: (od_filter.update(index=ev.value or "All"), render())) \
+                .props("dense no-caps size=sm")
     with ui.card().classes("w-full"):
         table = ui.table(columns=ORDER_COLUMNS, rows=[], row_key="id").classes("w-full").props("dense flat")
         table.add_slot("body-cell-status", '''
@@ -3556,6 +3594,8 @@ def orders_page():
             r["card_action"] = engine.card_restorable(r)
             r["co_action"] = engine.outside_closable(r)
         rows = engine.display_rows()                  # orders + their partial-exit rows (open P&L on lots held)
+        if od_filter["index"] != "All":
+            rows = [x for x in rows if x.get("index") == od_filter["index"]]
         table.rows = rows
         table.update()
         s = engine.pnl_summary(rows)
@@ -3620,6 +3660,9 @@ def setup_page():
                 up = uploaders[name] = ui.upload(on_upload=on_upload, auto_upload=True, max_files=1).props("accept=.csv").classes("hidden")
                 ui.button(f"Upload {name} BEP CSV", icon="upload", on_click=lambda u=up: u.run_method("pickFiles")) \
                     .classes("w-full")
+                if not config.INDEXES[name]["enabled"]:      # SENSEX (decision 75)
+                    ui.label(f"{name}: optional, for Manual Entry's BEP; a strike not in the file is calculated.") \
+                        .classes("text-xs opacity-70")
 
         # ---- Scanner
         with setup_section("Scanner", "radar", "flex-1 min-w-[250px]"):
@@ -4054,8 +4097,14 @@ def order_defaults_card(name):
                              "Live; one value for all). Once the loss reaches this: \u26a1 / Add & place ask first, "
                              "an order nobody clicks (PENDING firing, Pair Auto order) is not placed, open positions "
                              "are left alone.")
-                ui.label("Max loss: every mode (Dry run / Sandbox / Live), that mode's orders only.") \
+                ml_note = ui.label("Max loss: every mode (Dry run / Sandbox / Live), that mode's orders only.") \
                     .classes("text-xs opacity-70")
+                if not config.INDEXES[name]["enabled"]:       # SENSEX: Manual Entry only (decision 75)
+                    for w in (ad_tgt_pair, ad_tgt_star, ad_pair_open, ad_expire, ad_star_win, ad_max_loss, ml_note):
+                        w.set_visibility(False)
+                    ui.label(f"{name} has Manual Entry cards only. Max loss per day: the "
+                             f"{engine.active()[0] if engine.active() else 'NIFTY'} value counts "
+                             "every index's orders together.").classes("text-xs opacity-70")
 
         with ui.row().classes("items-center gap-2"):
             ui.button("Save", icon="save", on_click=lambda: save())
@@ -4121,7 +4170,8 @@ def order_defaults_card(name):
         ad_status.set_text(f"✅ {saved} Target {nums['tgt']} ({nums['tgt_type']}; rows: pair {nums['tgt_pair']:g}, \u2b50 {nums['tgt_star']:g}, manual {nums['tgt_manual']:g}), "
                            f"SL {nums['sl']} ({nums['sl_type']}), qty {nums['qty']}; {trail_txt}; "
                            f"CANDLE-SL cards: exchange SL at the candle level; "
-                           + (f"max loss per day ₹{nums['max_loss_day']:,.0f} (Dry run)." if nums['max_loss_day']
+                           + ("" if not config.INDEXES[name]["enabled"] else
+                              f"max loss per day ₹{nums['max_loss_day']:,.0f}." if nums['max_loss_day']
                               else "max loss per day OFF."))
 
 

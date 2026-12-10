@@ -88,6 +88,8 @@ def current_weekly_expiry(client, underlying_key: str = None):
 
 # (underlying, expiry) -> {strike: {"CE": instrument_key, "PE": instrument_key}}
 _option_key_cache: dict = {}
+# (underlying, expiry) -> lot size of those contracts (Upstox "lot_size"), when Upstox sends it
+_option_lot_cache: dict = {}
 
 
 def option_instrument_keys(client, expiry: str, underlying_key: str = None):
@@ -105,12 +107,23 @@ def option_instrument_keys(client, expiry: str, underlying_key: str = None):
         return None, err
     mapping: dict = {}
     for c in contracts:
+        try:
+            lot = int(float(c.get("lot_size") or 0))
+        except (TypeError, ValueError):
+            lot = 0
+        if lot > 0:
+            _option_lot_cache.setdefault(cache_key, lot)
         strike, opt, ik = c.get("strike_price"), c.get("instrument_type"), c.get("instrument_key")
         if strike is None or opt not in ("CE", "PE") or not ik:
             continue
         mapping.setdefault(int(strike), {})[opt] = ik
     _option_key_cache[cache_key] = mapping
     return mapping, None
+
+
+def option_lot_size(underlying_key: str, expiry: str):
+    """Lot size of an index's option contracts for that expiry (read with option_instrument_keys), or None."""
+    return _option_lot_cache.get((underlying_key, expiry))
 
 
 def option_symbol(index, expiry, strike, opt) -> str:
