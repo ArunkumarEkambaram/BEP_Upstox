@@ -17,12 +17,15 @@ NIFTY_INDEX_KEY = "NSE_INDEX|Nifty 50"
 # Underlying key used for option-chain / option-expiry lookups
 NIFTY_OPTION_UNDERLYING_KEY = "NSE_INDEX|Nifty 50"
 
-# Indices the BEP Support monitor can watch (NIFTY only). To bring SENSEX back, add:
-#   "SENSEX": {"index_key": "BSE_INDEX|SENSEX", "underlying_key": "BSE_INDEX|SENSEX",
-#              "strike_interval": 100, "enabled": False, "lot_size": 20},
+# Indices. "enabled" = BEP Support scans, Pair / BEP cross / star cards, Near panels, Common price (NIFTY only).
+# "manual" = Manual Entry cards only (user, 10 Dec, decision 75): SENSEX has no scans, its own BEP CSV upload
+# (missing strikes calculated), its own expiry and order defaults. Its lot size is read from the Upstox option
+# contracts of the current expiry (BSE moves SENSEX from 20 to 25 for January 2027 expiries); 20 until then.
 INDEXES = {
     "NIFTY":  {"index_key": "NSE_INDEX|Nifty 50", "underlying_key": "NSE_INDEX|Nifty 50",
                "strike_interval": 50,  "enabled": True, "lot_size": 65},
+    "SENSEX": {"index_key": "BSE_INDEX|SENSEX", "underlying_key": "BSE_INDEX|SENSEX",
+               "strike_interval": 100, "enabled": False, "manual": True, "lot_size": 20},
 }
 
 STRIKE_INTERVAL = 50        

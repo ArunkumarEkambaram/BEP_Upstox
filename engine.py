@@ -136,7 +136,17 @@ class Engine:
         del self.events[:-50]
 
     def active(self):
+        """Indexes with BEP Support scans, Pair / BEP cross / star cards and the Near panels (NIFTY)."""
         return [n for n in config.INDEXES if config.INDEXES[n]["enabled"]]
+
+    @staticmethod
+    def manual_only():
+        """Indexes for Manual Entry cards only (SENSEX, decision 75): no scans, no other cards."""
+        return [n for n in config.INDEXES if not config.INDEXES[n]["enabled"] and config.INDEXES[n].get("manual")]
+
+    def card_indexes(self):
+        """Every index that can hold Order Management cards: the active ones + the Manual-Entry-only ones."""
+        return self.active() + [n for n in self.manual_only() if n in (getattr(self, "watches", None) or {})]
 
     def fetch_index_ltps(self, names):
         """Index LTPs ({name: ltp}, error). One full-quote call, which also gives the net change for the header
@@ -1043,7 +1053,7 @@ class Engine:
         if not self.connected or self._opt_ltp_busy or not market_utils.is_market_open():
             return
         wanted = set()
-        for name in self.active():
+        for name in self.card_indexes():
             for r in self.watches[name].rows:
                 if r.get("kind") == "pair":
                     wanted.update({(name, r["ce_strike"], "CE"), (name, r["pe_strike"], "PE")})
@@ -1410,7 +1420,7 @@ class Engine:
         the card fails / exits, or at 15:15."""
         now = now or _now()
         eod = now.replace(hour=exit_rules.EXIT_TIME.hour, minute=exit_rules.EXIT_TIME.minute, second=0, microsecond=0)
-        for name in self.active():
+        for name in self.card_indexes():
             for r in list(self.watches[name].rows):
                 p = r.get("pending")
                 if r.get("order_status") != "PENDING" or not p:
@@ -1438,7 +1448,7 @@ class Engine:
         """Every OPTION_LTP_SECONDS in market hours: arms Same strike / Pair legs on the live LTP and fires rows set
         to Trigger on live LTP (alert + Place order ready, like a candle trigger)."""
         now = _now()
-        for name in self.active():
+        for name in self.card_indexes():
             await self._pair_opens(name, now)
             fired, changed = self.watches[name].live_step(
                 lambda strike, opt, name=name: self.option_ltp.get((name, int(strike), opt)), now,
@@ -2202,9 +2212,37 @@ class Engine:
                     await self.cancel_dead_limits(name)
                 except Exception as ex:
                     self.log(f"{name} BEP monitor error: {ex}")
+            for name in self.manual_only():
+                try:
+                    await self._manual_index_step(name)
+                except Exception as ex:
+                    self.log(f"{name} Manual Entry step error: {ex}")
             await self.refresh_order_tracking()
         finally:
             self._scan_busy = False
+
+    async def _manual_index_step(self, name, now=None):
+        """A Manual-Entry-only index (SENSEX, decision 75) in the scan: no Support board, no index LTP, no other
+        cards. Only its current expiry (rolls over by itself), its lot size from the Upstox option contracts of
+        that expiry, and a card that turned FAILED / EXITED cancels its open limit order."""
+        now = now or _now()
+        mon = self.monitors[name]
+        logs = []
+        ok = await run.io_bound(mon.ensure_expiry, self.client, now, logs.append)
+        for msg in logs:
+            if msg != getattr(self, "_manual_log", {}).get(name):
+                self.log(msg)
+            self.__dict__.setdefault("_manual_log", {})[name] = msg
+        if not ok:
+            return
+        cfg = config.INDEXES[name]
+        await run.io_bound(market_utils.option_instrument_keys, self.client, mon.expiry, cfg["underlying_key"])
+        lot = market_utils.option_lot_size(cfg["underlying_key"], mon.expiry)
+        if lot and lot != cfg["lot_size"] and not any(
+                o.get("index") == name and (self.is_open(o) or self.entry_open(o)) for o in self.order_log):
+            self.log(f"{name} lot size {cfg['lot_size']} -> {lot} (Upstox option contracts, expiry {mon.expiry}).")
+            cfg["lot_size"] = lot
+        await self.cancel_dead_limits(name)
 
     async def refresh_order_tracking(self):
         if not any(r.get("status") in trade_tracker.TRACKED for r in self.order_log):
