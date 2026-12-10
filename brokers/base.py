@@ -16,6 +16,7 @@ MARKET, LIMIT, SL, SLM = "MARKET", "LIMIT", "SL", "SL-M"     # SL = stop-limit, 
 ORDER_TYPES = (MARKET, LIMIT, SL, SLM)
 BUY, SELL = "BUY", "SELL"
 INTRADAY = "I"
+DELIVERY = "D"                        # Upstox "D": F&O carry forward (NRML), decision 77
 
 # Normalised order statuses (each adapter maps its broker's status names to these).
 SENT = "SENT"                         # accepted by the broker, status not read yet

@@ -25,8 +25,8 @@ class PreOpenTimeTest(unittest.TestCase):
         self.assertFalse(market_utils.in_window("09:08", at(9, 7)))
         self.assertTrue(market_utils.in_window("09:08", at(9, 8)))
         self.assertTrue(market_utils.in_window("09:08", at(9, 14)))
-        self.assertTrue(market_utils.in_window("09:08", at(15, 39)))
-        self.assertFalse(market_utils.in_window("09:08", at(15, 40)))
+        self.assertTrue(market_utils.in_window("09:08", at(15, 44)))      # F&O until 15:45 (decision 77)
+        self.assertFalse(market_utils.in_window("09:08", at(15, 45)))
         self.assertFalse(market_utils.in_window("09:08", at(9, 10, "2026-12-13")))
 
 

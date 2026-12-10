@@ -119,7 +119,7 @@ class ExpireTest(unittest.TestCase):
             config.BROKER_MODE = saved
 
     def test_market_close(self):
-        """A card triggered at 15:30 (15 min not reached by 15:40) expires at the close; a PENDING one is left."""
+        """A card triggered at 15:30 (15 min not reached by 15:45) expires at the close; a PENDING one is left."""
         r = {"id": 1, "source": "pair", "kind": "pair", "ce_strike": 25900, "pe_strike": 26000, "ce_price": 101.0, "pe_price": 101.0,
              "status": "triggered",
              "order_status": ""}
@@ -128,9 +128,9 @@ class ExpireTest(unittest.TestCase):
         e = make_engine([r, p])
         t = market_utils.IST.localize(datetime(2026, 12, 1, 15, 30, 14))
         run(e, t)
-        run(e, t + timedelta(minutes=9))                        # 15:39:14: market still open
+        run(e, t + timedelta(minutes=14))                       # 15:44:14: market still open (close 15:45, 77)
         self.assertNotIn("expired", r)
-        run(e, market_utils.IST.localize(datetime(2026, 12, 1, 15, 40, 0)))
+        run(e, market_utils.IST.localize(datetime(2026, 12, 1, 15, 45, 0)))
         self.assertEqual(r["status"], "expired")
         self.assertIn("before the market closed", r["expire_why"])
         self.assertNotIn("expired", p)
