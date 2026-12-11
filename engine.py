@@ -99,7 +99,7 @@ class Engine:
         self.events = []                                     # (seq, {"msg", "type", "title"})
         self.event_seq = 0
         self.versions = {k: 0 for k in ("board", "cards", "watch", "orders", "plan", "log", "settings", "bep",
-                                                 "cross", "replay", "broker", "cnear")}
+                                                 "cross", "replay", "broker", "cnear", "levels")}
         self.bep_upload_text = {n: "" for n in config.INDEXES}
         self.scan_timer = None
         self.cnear = {"slot": None, "legs": [], "err": "", "expiry": None, "frozen": None}   # decision 73
@@ -1247,6 +1247,46 @@ class Engine:
         self.log(f"{name} {K}CE / {K}PE: Pair card added from Black-Scholes › Common price at {price:.2f} "
                  "(nothing sent; ⚡ on the card).")
         return self.watches[name].rows[-1], True
+
+    def add_level_card(self, name, strike, opt, price, sl_pts=None):
+        """Black-Scholes › Levels click (decision 81): a Manual Entry card for this leg with the Setup lots, the entry
+        price = the leg's price at the level (the app waits for the LTP once armed) and a CANDLE 5m SL at
+        price − sl_pts (the user's SL, no gap). Nothing is sent. Not added again while an unplaced card for the same
+        leg and price is there. Returns (row, added)."""
+        K, price = int(strike), round(float(price), 2)
+        pts = config.LEVEL_SL_PTS if sl_pts is None else float(sl_pts)
+        for r in self.watches[name].rows:
+            if (r.get("source") == "manual" and r.get("strike") == K and r.get("opt") == opt
+                    and abs(float(r.get("entry_price") or 0) - price) < 0.001 and r.get("status") == "triggered"
+                    and not r.get("order_status") and not r.get("order_id") and not r.get("expired")):
+                return r, False
+        sl = exit_rules.make_rule("sl", "CANDLE", round(price - pts, 2), 5) if price - pts > 0 else None
+        lots = int(config.AUTO_ORDER[name].get("qty", 1) or 1)
+        r = self.add_manual(name, K, opt, lots, entry_price=price, sl=sl)
+        self.log(f"{name} {K}{opt}: Manual Entry card from Black-Scholes › Levels at {price:.2f}"
+                 + (f", SL 5-min close below {price - pts:.2f}" if sl else "") + " (nothing sent; arm or ⚡ on the card).")
+        return r, True
+
+    def set_levels(self, levels) -> str:
+        """Black-Scholes › Levels: the saved NIFTY levels (decision 81)."""
+        config.LEVELS = [round(float(x), 2) for x in levels]
+        saved = settings_store.save()
+        self.log("Levels: " + (", ".join(f"{x:,.2f}" for x in config.LEVELS) or "none") + f". {saved}")
+        self.bump("levels")
+        return saved
+
+    def set_level_opts(self, sl_pts=None, rate_zero=None) -> str:
+        """Black-Scholes › Levels: SL points below the leg's price and the rate-0 switch (decision 81), saved."""
+        if sl_pts is not None:
+            v = round(float(sl_pts), 2)
+            if not 0 <= v <= 100:
+                return "SL points must be between 0 and 100."
+            config.LEVEL_SL_PTS = v
+        if rate_zero is not None:
+            config.LEVEL_RATE_ZERO = bool(rate_zero)
+        saved = settings_store.save()
+        self.bump("levels")
+        return saved
 
     def pick_manual(self, name, strike, opt):
         """Near BEP mini panel click (user, 2 Dec): a Market Manual Entry card for this option with the Setup

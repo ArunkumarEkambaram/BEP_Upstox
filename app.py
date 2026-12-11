@@ -26,6 +26,7 @@ from brokers import base as bk
 import bs_pages
 import common_float
 import common_pages
+import level_pages
 import gift_pages
 import near_bep
 import near_float
@@ -116,6 +117,7 @@ BS_ROOT = "/black-scholes"
 BS_SUB = [
     (BS_ROOT + "/strike", "calculate", "Strike calculator", None),
     (common_pages.PATH, "join_inner", "Common price", None),     # CE = PE price per strike (common_pages.py)
+    (level_pages.PATH, "horizontal_rule", "Levels", None),        # Level → CE / PE (level_pages.py, decision 81)
 ]
 NAV = [
     ("/", "space_dashboard", "Dashboard"),
@@ -602,6 +604,7 @@ def root():
         ("/", dashboard_page), (SUPPORT_SUB[0][0], support_page), (SUPPORT_SUB[1][0], pair_cross_page),
         (SUPPORT_SUB[2][0], near_bep_page),
         (BS_SUB[0][0], bs_pages.strike_page), (BS_SUB[1][0], common_pages.common_page),
+        (BS_SUB[2][0], level_pages.levels_page),
         (OM_SUB[0][0], pair_star_page), (OM_SUB[1][0], manual_page),
         (gift_pages.PATH, gift_pages.gift_page),
         ("/order-details", orders_page), ("/setup", setup_page), ("/logs", logs_page))}
