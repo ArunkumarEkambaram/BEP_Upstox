@@ -560,8 +560,8 @@ def strike_page():
             app.storage.user["bs_" + key] = bool(value)
         except Exception:
             pass
-    view = page_memory.store("bs_strike_view")             # strike, ce, pe, target: remembered until a restart
-    for k in ("strike", "ce", "pe", "target"):
+    view = page_memory.store("bs_strike_view")    # strike, ce, pe, trigger, target: remembered until a restart
+    for k in ("strike", "ce", "pe", "trigger", "target"):
         view.setdefault(k, None)
     sent = gift_pages.take_target()                       # GIFT page's "Use as Target NIFTY"
     if sent:
@@ -588,6 +588,10 @@ def strike_page():
                 ui.number(f"{leg.upper()} LTP (empty = live)", value=view[leg], step=0.05, format="%.2f",
                           on_change=lambda e, leg=leg: (view.update({leg: e.value}),
                                                         redraw())).classes("w-40"))
+        ui.number("Trigger NIFTY", value=view["trigger"], step=config.STRIKE_INTERVAL, format="%.0f",
+                  on_change=lambda e: (view.update(trigger=e.value), redraw())).classes("w-48") \
+            .tooltip("The NIFTY level where you would enter (e.g. NIFTY crosses 25,690). With a Target NIFTY, the "
+                     "'Trigger → Target plan' section shows the CE / PE at the trigger and at the target.")
         ui.number("Target NIFTY", value=view["target"], step=config.STRIKE_INTERVAL, format="%.0f",
                   on_change=lambda e: (view.update(target=e.value), redraw())).classes("w-48") \
             .tooltip("A level you expect NIFTY to reach (e.g. a support / resistance). Shows the strike's CE / PE "
@@ -642,6 +646,8 @@ def strike_page():
                      f"vol {pct(idx_sig, 2)} ({SIGMA_SOURCES[st.sigma_source]}) · r {config.BS_RISK_FREE_PCT:.2f}% · "
                      f"{MODELS[config.BS_MODEL]}, {TIMES[config.BS_TIME].lower()} time")
 
+            # ---- Trigger -> Target plan (decision 82)
+            plan_card(st, S, T, r, view, K, legs, idx_sig, basis)
             # ---- beginner view: what if NIFTY goes to X? + time decay
             simple_view(S, K, T, r, legs, view, st.expiry, basis)
             adv = ui.switch("Show advanced details (Greeks, scenarios, your view)", value=prefs["advanced"])
@@ -922,3 +928,140 @@ def target_card(S, Y, K, T, r, legs, expiry, basis=0.0):
                     "Calendar time: nights and weekends decay too. ")
                  + "On sharp falls IV usually rises (puts most), so real PE "
                  "prices often beat these.").classes("text-xs opacity-60")
+
+
+def plan_legs(st, K, Sm, T, r, legs, page_K):
+    """Each leg's LTP and vol for the plan's strike: the page's legs when it is the page's strike (LTP boxes
+    included), else that strike's live LTPs (its own IV) or the page's vol."""
+    if K == page_K:
+        return {o: {"ltp": legs[o]["ltp"], "sigma": legs[o]["iv"] or legs[o]["sigma"]} for o in (bs.CE, bs.PE)}
+    row = st.row(K) or {"CE": {}, "PE": {}}
+    out = {}
+    for o in (bs.CE, bs.PE):
+        ltp = (row.get(o) or {}).get("ltp")
+        iv = bs.implied_vol(ltp, Sm, K, T, r, o) if ltp else None
+        out[o] = {"ltp": ltp, "sigma": iv or st.sigma(iv)}
+    return out
+
+
+def _duration_text(years):
+    """Market time (trading years) as '2 h 05 min' or '1 trading day 3 h 10 min' (a day = 09:15-15:30)."""
+    d, m = divmod(int(round(years * bs.TRADING_DAYS * bs.SESSION_MINUTES)), bs.SESSION_MINUTES)
+    h, m = divmod(m, 60)
+    return (f"{d} trading day{'s' if d != 1 else ''} " if d else "") + (f"{h} h " if h else "") + f"{m:02d} min"
+
+
+def plan_card(st, S, T, r, view, page_K, legs, idx_sig, basis=0.0):
+    """'Trigger → Target plan' (decision 82): the strike's CE / PE now, when NIFTY crosses the trigger (the entry),
+    and when it reaches the target (the gaining leg's target price, the other leg's decayed value) for each time it
+    might take, with the chance NIFTY gets there by then and the 'likely' (50 %) time. Planning only."""
+    trig = float(view["trigger"]) if view.get("trigger") else None
+    tgt = float(view["target"]) if view.get("target") else None
+    with ui.card().classes("w-full plan-card"):
+        title("Trigger → Target plan", "route")
+        if not trig or not tgt:
+            ui.label("Type a Trigger NIFTY (where you enter, e.g. NIFTY crosses 25,690) and a Target NIFTY (where you "
+                     "exit, e.g. 25,830) above. This section then shows: ① the CE / PE now, ② their prices when NIFTY "
+                     "crosses the trigger (your entry), ③ the CE target price and the PE decayed value when NIFTY "
+                     "reaches the target, for each time it might take, ④ how likely and how long. Planning only: "
+                     "nothing is sent.").classes("text-sm opacity-80")
+            return
+        bad = [f"{name} {v:,.0f}" for name, v in (("Trigger", trig), ("Target", tgt)) if not S * 0.5 <= v <= S * 1.5]
+        if bad:
+            ui.label(f"{' and '.join(bad)} too far from NIFTY {S:,.0f}: type a full NIFTY level such as "
+                     f"{market_utils.nearest_strike(S)}.").classes("text-orange-6")
+            return
+        if trig == tgt:
+            ui.label("Trigger and Target are the same level: type a Target beyond the trigger.").classes("text-orange-6")
+            return
+        K = int(view["strike"]) if view.get("strike") else market_utils.nearest_strike(trig)
+        plegs = plan_legs(st, K, S + basis, T, r, legs, page_K)
+        sig = {o: plegs[o]["sigma"] for o in (bs.CE, bs.PE)}
+        if not all(sig.values()):
+            ui.label(f"Waiting for the {K} CE / PE prices or a volatility (India VIX / Manual).").classes("opacity-70")
+            return
+        now = now_ist().replace(tzinfo=None)
+        lot = int(config.INDEXES.get("NIFTY", {}).get("lot_size", 1) or 1)
+        points = bs.timeline_points(now, st.expiry, trading_day)
+        hit_sig = idx_sig or sig[bs.CE]
+        dist = tgt - trig
+        # the chance and the likely time run on market minutes from now (or the next open), whatever the Time
+        # setting: NIFTY moves only while the market is open; prices follow the page's time (dt)
+        start = bs.next_open(now, trading_day)
+        year_min = bs.TRADING_DAYS * bs.SESSION_MINUTES
+
+        def mkt(when):
+            return bs.trading_minutes(start, when, trading_day) / year_min
+        likely = bs.median_hit_years(trig, dist, hit_sig)
+        likely_ok = likely < mkt(datetime.combine(_expiry_date(st.expiry), bs.EXPIRY_TIME))
+        rows = [(label, when, _years_between(now, when, T), False) for label, when in points]
+        if likely_ok:
+            when = bs.last_market_time(bs.add_trading_years(start, likely, trading_day), trading_day)
+            rows.append(("Likely (50 %)", when, _years_between(now, when, T), True))
+            rows.sort(key=lambda x: (x[1], x[3]))
+        plan = bs.trigger_plan(S, trig, tgt, K, T, r, sig, [x[2] for x in rows], basis, hit_sig,
+                               [mkt(x[1]) for x in rows])
+        win, lose = plan["win"], plan["lose"]
+        entry = plan["trigger"][win]
+        ui.label(f"NIFTY now {S:,.0f} → crosses {trig:,.0f} (entry) → reaches {tgt:,.0f} (target): {dist:+,.0f} pts "
+                 f"after the trigger. Strike {K} = "
+                 + ("the Strike box above." if view.get("strike") else "the strike nearest the trigger (type a Strike "
+                                                                       "above to change it).")
+                 + f" You buy the {K} {win}; the {K} {lose} is its opponent.").classes("text-sm opacity-80")
+        if (plan["up"] and S >= trig) or (not plan["up"] and S <= trig):
+            ui.label(f"NIFTY {S:,.0f} is already {'above' if plan['up'] else 'below'} the trigger {trig:,.0f}: "
+                     "step ② shows the prices at the trigger level, not today's.").classes("text-sm text-amber-5")
+
+        # ① and ②
+        ui.label(f"① Now and ② at the trigger (your entry) · {K} CE / PE").classes("text-sm font-bold mt-2")
+        now_ltp = {o: plegs[o]["ltp"] for o in (bs.CE, bs.PE)}
+        table(["Step", "NIFTY", f"{K} CE", f"{K} PE"], [
+            ["① Now", f"{S:,.2f}",
+             *[f2(now_ltp[o]) if now_ltp[o] else f"{f2(plan['now'][o])} (model)" for o in (bs.CE, bs.PE)]],
+            [f"② NIFTY crosses {trig:,.0f} (entry)", f"{trig:,.0f}",
+             *[f"{f2(plan['trigger'][o])}  ({plan['trigger'][o] - plan['now'][o]:+,.2f})" for o in (bs.CE, bs.PE)]],
+        ])
+        ui.label(f"Entry: buy the {K} {win} at about ₹{entry:,.2f} when NIFTY crosses {trig:,.0f} "
+                 f"(₹{entry * lot:,.0f} per lot of {lot}).").classes("text-sm")
+
+        # ③
+        ui.label(f"③ At the target · NIFTY reaches {tgt:,.0f} (time unknown: one row per time it might take)") \
+            .classes("text-sm font-bold mt-2")
+        out = []
+        for (label, when, dt, is_likely), pr in zip(rows, plan["rows"]):
+            w, lo = pr[win], pr[lose]
+            gain = w["price"] - entry
+            out.append([("★ " if is_likely else "") + _when_text(label, when, now),
+                        f2(w["price"]), f"{gain:+,.2f} ({_money(gain * lot)}/lot)",
+                        f2(lo["price"]), f"{lo['price'] - plan['trigger'][lose]:+,.2f} (decay {lo['decay']:+,.2f})",
+                        pct(pr["chance"], 0)])
+        table([f"NIFTY reaches {tgt:,.0f} …", f"{win} target price", f"{win} gain from entry",
+               f"{lose} decayed value", f"{lose} change from entry", "Chance"], out)
+        ui.label(f"{win} = the {K} {win} you bought at the trigger; {lose} = the {K} {lose} (opponent). "
+                 f"'{lose} change from entry' = its fall since the trigger, of which 'decay' is the time decay. "
+                 "Chance = NIFTY has touched the target by that time (★ Likely = the 50 % time).").classes("text-xs opacity-60")
+
+        # ④
+        ui.label("④ How likely, how long").classes("text-sm font-bold mt-2")
+        sd_day = bs.sigma_to_points(hit_sig, trig)
+        if likely_ok:
+            by = bs.last_market_time(bs.add_trading_years(start, likely, trading_day), trading_day)
+            ui.label(f"Likely time to cover {abs(dist):,.0f} pts: about {_duration_text(likely)} of market time "
+                     f"(★ row, by {by.strftime('%a %d %b %H:%M')}): a 50 % chance NIFTY touches {tgt:,.0f} by "
+                     "then.").classes("text-sm")
+        else:
+            ui.label(f"Less than a 50 % chance NIFTY touches {tgt:,.0f} before expiry "
+                     f"({pct(plan['rows'][-1]['chance'], 0)} by expiry).").classes("text-sm text-amber-5")
+        ui.label(f"Based on vol {pct(hit_sig, 1)} (about ±{sd_day:,.0f} pts a trading day), market minutes only "
+                 "(09:15–15:30) and no trend: your chart reason for the move is what should beat these "
+                 "odds.").classes("text-sm")
+        ui.label("Prices: Black-Scholes at each leg's own IV (from its LTP; else the vol used), held unchanged. The "
+                 "trigger is taken as reached soon (no decay before it). Decayed value = the opponent's price at the "
+                 "target, after the move and the time decay; CE − PE at the target = target − strike (put-call "
+                 "parity). Chance = NIFTY touches the target from the trigger within that time. IV often drops "
+                 "after a rally and rises on a fall, so real prices can differ. Planning only: nothing is "
+                 "sent.").classes("text-xs opacity-60")
+
+
+def _expiry_date(expiry):
+    return datetime.strptime(expiry, "%Y-%m-%d").date() if isinstance(expiry, str) else expiry

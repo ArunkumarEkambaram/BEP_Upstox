@@ -354,3 +354,45 @@ def hist_vol(closes, n):
     mean = sum(rets) / n
     var = sum((x - mean) ** 2 for x in rets) / (n - 1)
     return sqrt(var) * sqrt(TRADING_DAYS)
+
+
+# ---------------------------------------------------------------------------------- trigger -> target (decision 82)
+MEDIAN_Z = 0.6744897501960817          # N^-1(0.75): the touch chance is 50 % when distance = MEDIAN_Z x 1 sd
+
+
+def hit_chance(S, distance, t, sigma) -> float:
+    """Chance NIFTY touches a level `distance` points away within t years (no drift; reflection rule:
+    2 x (1 - N(distance / (S x sigma x sqrt t)))). 1 for distance 0, 0 for no time."""
+    d = abs(distance)
+    if d == 0:
+        return 1.0
+    if t <= 0 or not sigma or sigma <= 0:
+        return 0.0
+    return min(1.0, 2.0 * (1.0 - norm_cdf(d / (S * sigma * sqrt(t)))))
+
+
+def median_hit_years(S, distance, sigma) -> float:
+    """The time (years) by which NIFTY has a 50 % chance of touching a level `distance` points away."""
+    return (abs(distance) / (MEDIAN_Z * S * sigma)) ** 2
+
+
+def trigger_plan(S, trigger, target, K, T, r, sigma, dts, basis=0.0, hit_sigma=None, hit_ts=None) -> dict:
+    """Now -> trigger -> target for one strike. sigma = {CE: s, PE: s} (each leg's vol). The trigger is taken as
+    reached soon (no decay before it); the target is reached dt years from now for each dt in dts.
+    Returns {"up", "win", "lose", "now": {CE, PE}, "trigger": {CE, PE},
+             "rows": [{"dt", "chance", CE: {price, decay}, PE: {price, decay}}]};
+    chance = the touch chance from the trigger to the target within hit_ts[i] (default dt; the page passes market
+    time, as NIFTY moves only while the market is open), at hit_sigma (default: the gaining leg's vol)."""
+    up = target >= trigger
+    out = {"up": up, "win": CE if up else PE, "lose": PE if up else CE,
+           "now": {o: price(S + basis, K, T, r, sigma[o], o) for o in (CE, PE)},
+           "trigger": {o: target_row(S, trigger, K, T, 0.0, r, sigma[o], o, basis)["price"] for o in (CE, PE)},
+           "rows": []}
+    for i, dt in enumerate(dts):
+        th = hit_ts[i] if hit_ts is not None else dt
+        row = {"dt": dt, "chance": hit_chance(trigger, target - trigger, th, hit_sigma or sigma[out["win"]])}
+        for o in (CE, PE):
+            t = target_row(S, target, K, T, dt, r, sigma[o], o, basis)
+            row[o] = {"price": t["price"], "decay": t["decay"]}
+        out["rows"].append(row)
+    return out
