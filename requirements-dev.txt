@@ -1,0 +1,4 @@
+# Test-only extras (the app itself needs only requirements.txt).
+# qtmath: independent Black-Scholes used by tests/test_bs_crosscheck.py to cross-check bs_calc.py.
+# Pinned to a commit so the reference does not change under the tests. Pulls in numpy + scipy.
+quant-trading-math @ git+https://github.com/51bodila/quant-trading-math@19e52378e8ac499bd833d51c35bb6efbadf4315c
