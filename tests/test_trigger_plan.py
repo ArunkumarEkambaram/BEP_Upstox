@@ -82,5 +82,21 @@ class TriggerPlanTest(unittest.TestCase):
         self.assertLess(p["rows"][0][bs.CE]["decay"], 0.0)
 
 
+class PageStrikeTest(unittest.TestCase):
+    """Decision 83: one strike for the whole Strike calculator."""
+
+    def test_order_box_trigger_atm(self):
+        import bs_pages
+        S = 25922
+        self.assertEqual(bs_pages.page_strike({"strike": 25800, "trigger": 26007}, S), (25800, "box"))
+        self.assertEqual(bs_pages.page_strike({"strike": None, "trigger": 26007}, S), (26000, "trigger"))
+        self.assertEqual(bs_pages.page_strike({"strike": None, "trigger": 26030}, S), (26050, "trigger"))
+        self.assertEqual(bs_pages.page_strike({"strike": None, "trigger": None}, S), (25900, "atm"))
+
+    def test_half_typed_trigger_falls_back_to_atm(self):
+        import bs_pages
+        self.assertEqual(bs_pages.page_strike({"strike": None, "trigger": 26}, 25922), (25900, "atm"))
+
+
 if __name__ == "__main__":
     unittest.main()
