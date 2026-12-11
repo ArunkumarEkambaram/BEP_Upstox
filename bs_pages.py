@@ -581,7 +581,7 @@ def strike_page():
 
     exp_sel, status = common_controls(st, redraw)
     with ui.row().classes("w-full items-end gap-3"):
-        ui.number("Strike (empty = ATM)", value=view["strike"], step=config.STRIKE_INTERVAL, format="%d",
+        ui.number("Strike (empty = ATM / trigger)", value=view["strike"], step=config.STRIKE_INTERVAL, format="%d",
                   on_change=lambda e: (view.update(strike=e.value), redraw())).classes("w-40")
         for leg in ("ce", "pe"):
             page_memory.mark_override(
@@ -609,7 +609,7 @@ def strike_page():
                 return
             Sm, yd, ms = st.S_model(), st.year_days(), MODEL_SHORT[config.BS_MODEL]
             basis = Sm - S                                # Black-76: forward's spot equivalent - spot (else 0)
-            K = int(view["strike"]) if view["strike"] else market_utils.nearest_strike(S)
+            K, k_from = page_strike(view, S)
             if not S * 0.5 <= K <= S * 1.5:                # a half-typed / wrong strike (e.g. 0, 25, 2565)
                 ui.label(f"Strike {view['strike']:g} is too far from NIFTY {S:,.0f}: type a full strike such as "
                          f"{market_utils.nearest_strike(S)} (empty = ATM).").classes("text-orange-6")
@@ -638,7 +638,8 @@ def strike_page():
             with ui.row().classes("w-full gap-3"):
                 stat("NIFTY spot", f2(S), ("override" if st.spot_override else "live") + f" · VIX {pct(st.vix(), 2)}"
                      + f" · {st.fwd_text()}")
-                stat("Strike", f"{K}", ("ATM" if K == market_utils.nearest_strike(S) else f"{K - S:+,.0f} vs spot")
+                stat("Strike", f"{K}", {"box": "", "trigger": "nearest the trigger · ", "atm": ""}[k_from]
+                     + ("ATM" if K == market_utils.nearest_strike(S) else f"{K - S:+,.0f} vs spot")
                      + f" · {left_text(st.T_cal())} · {trade_text(st.T_trade())} to expiry")
                 stat("CE fair price", f2(legs["CE"]["fair"]), fair_sub(legs["CE"]))
                 stat("PE fair price", f2(legs["PE"]["fair"]), fair_sub(legs["PE"]))
@@ -821,7 +822,7 @@ def simple_view(S, K, T, r, legs, view, expiry, basis):
         else:
             move = Y - S
             up = move >= 0
-            title(f"What if NIFTY goes to {Y:,.0f}?  ({move:+,.0f} points from {S:,.0f})", "flag")
+            title(f"What if NIFTY goes to {Y:,.0f}?  ({move:+,.0f} points from {S:,.0f}) · {K} CE / PE", "flag")
             ui.label(("NIFTY going UP helps the CE and hurts the PE." if up else
                       "NIFTY going DOWN helps the PE and hurts the CE")
                      + f" Profit / loss is per lot ({lot} units), compared with buying now at the LTP "
@@ -930,6 +931,18 @@ def target_card(S, Y, K, T, r, legs, expiry, basis=0.0):
                  "prices often beat these.").classes("text-xs opacity-60")
 
 
+def page_strike(view, S):
+    """The Strike calculator's strike, used by every section (decision 83): the Strike box; else, with a Trigger
+    NIFTY typed (within half to 1.5 x spot), the strike nearest the trigger; else ATM (nearest spot).
+    Returns (strike, "box" | "trigger" | "atm")."""
+    if view.get("strike"):
+        return int(view["strike"]), "box"
+    trig = view.get("trigger")
+    if trig and S * 0.5 <= float(trig) <= S * 1.5:
+        return market_utils.nearest_strike(float(trig)), "trigger"
+    return market_utils.nearest_strike(S), "atm"
+
+
 def plan_legs(st, K, Sm, T, r, legs, page_K):
     """Each leg's LTP and vol for the plan's strike: the page's legs when it is the page's strike (LTP boxes
     included), else that strike's live LTPs (its own IV) or the page's vol."""
@@ -974,7 +987,7 @@ def plan_card(st, S, T, r, view, page_K, legs, idx_sig, basis=0.0):
         if trig == tgt:
             ui.label("Trigger and Target are the same level: type a Target beyond the trigger.").classes("text-orange-6")
             return
-        K = int(view["strike"]) if view.get("strike") else market_utils.nearest_strike(trig)
+        K, _ = page_strike(view, S)
         plegs = plan_legs(st, K, S + basis, T, r, legs, page_K)
         sig = {o: plegs[o]["sigma"] for o in (bs.CE, bs.PE)}
         if not all(sig.values()):
@@ -1005,8 +1018,9 @@ def plan_card(st, S, T, r, view, page_K, legs, idx_sig, basis=0.0):
         entry = plan["trigger"][win]
         ui.label(f"NIFTY now {S:,.0f} → crosses {trig:,.0f} (entry) → reaches {tgt:,.0f} (target): {dist:+,.0f} pts "
                  f"after the trigger. Strike {K} = "
-                 + ("the Strike box above." if view.get("strike") else "the strike nearest the trigger (type a Strike "
-                                                                       "above to change it).")
+                 + ("the Strike box above." if view.get("strike") else "the strike nearest the trigger, used by every "
+                                                                       "section on this page (type a Strike above to "
+                                                                       "change it).")
                  + f" You buy the {K} {win}; the {K} {lose} is its opponent.").classes("text-sm opacity-80")
         if (plan["up"] and S >= trig) or (not plan["up"] and S <= trig):
             ui.label(f"NIFTY {S:,.0f} is already {'above' if plan['up'] else 'below'} the trigger {trig:,.0f}: "
