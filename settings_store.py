@@ -3,7 +3,8 @@ settings_store.py - keeps the "once a day" settings in settings.json next to the
 not ask for them again: strike count, scan interval, max orders/day and each index's order defaults
 (target / SL / trail, quantity, per-type targets, the 09:15 Pair Auto order max, max SL for candle-SL cards) and the Black-Scholes
 risk-free rate ("bs_rate", %), model ("bs_model") and time ("bs_time"), and the last GIFT - NIFTY gap seen in
-market hours ("gift_gap", for the GIFT -> NIFTY page before the open).
+market hours ("gift_gap", for the GIFT -> NIFTY page before the open), and the Black-Scholes › Levels list, SL points
+and rate-0 switch ("levels", "level_sl_pts", "level_rate_zero"; decision 81).
 
 The Upstox token is saved separately in upstox_token.json with today's date and is only reused on that same
 date (Upstox tokens expire daily). Deliberately NOT saved: the order mode chosen on the toggle (the app starts
@@ -80,6 +81,14 @@ def load() -> str:
     cn = data.get("common_near_pts")
     if isinstance(cn, (int, float)) and 0 < cn <= 500:
         config.COMMON_NEAR_PTS = float(cn)
+    lv = data.get("levels")
+    if isinstance(lv, list):
+        config.LEVELS = [round(float(x), 2) for x in lv if isinstance(x, (int, float)) and 1000 <= x <= 200000]
+    sp = data.get("level_sl_pts")
+    if isinstance(sp, (int, float)) and 0 <= sp <= 100:
+        config.LEVEL_SL_PTS = float(sp)
+    if isinstance(data.get("level_rate_zero"), bool):
+        config.LEVEL_RATE_ZERO = data["level_rate_zero"]
     ex = data.get("eod_exit")
     if isinstance(ex, str) and len(ex) == 5 and ex[2] == ":" and "09:30" <= ex <= "15:24":
         config.EOD_EXIT_TIME = ex
@@ -101,6 +110,9 @@ def save() -> str:
         "broker_start": config.BROKER_START_MODE,
         "eod_exit": config.EOD_EXIT_TIME,
         "common_near_pts": config.COMMON_NEAR_PTS,
+        "levels": config.LEVELS,
+        "level_sl_pts": config.LEVEL_SL_PTS,
+        "level_rate_zero": config.LEVEL_RATE_ZERO,
         "bs_rate": config.BS_RISK_FREE_PCT,
         "bs_model": config.BS_MODEL,
         "bs_time": config.BS_TIME,

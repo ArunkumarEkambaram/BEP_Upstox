@@ -109,6 +109,12 @@ COMMON_NEAR_PTS = 10
 # price page, saved ("alerts_cnear").
 COMMON_NEAR_ALERTS = False
 COMMON_NEAR_DELAY_SEC = 3          # wait after the 5-min close so the feed has the candle's close
+# Black-Scholes › Levels (user, 11 Dec, decision 81): NIFTY levels typed on the page (saved, "levels"), the SL points
+# below each leg's price ("level_sl_pts") and rate 0 (ON by default, "level_rate_zero"; OFF = BS_RISK_FREE_PCT).
+LEVELS = []
+LEVEL_SL_PTS = 2.0
+LEVEL_RATE_ZERO = True
+LEVEL_EACH_SIDE = 2                # strikes each side of the one nearest the level (2 = level ± 100 on NIFTY)
 # Model: "bs" = Black-Scholes on the spot, "b76" = Black-76 on the forward implied by the option chain (put-call
 # parity). Time: "cal" = calendar days / 365, "trade" = market minutes only (09:15-15:30 on trading days,
 # BS_TRADING_DAYS a year; holidays from MARKET_HOLIDAYS). Both chosen on the pages and saved ("bs_model", "bs_time").
