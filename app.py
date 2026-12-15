@@ -33,6 +33,7 @@ import near_float
 import support_chart
 import ticker
 import page_memory
+import pnl_pages
 import config
 import exit_rules
 import export_utils
@@ -748,6 +749,8 @@ def dashboard_page():
         stats["orders_sub"].set_text(engine.order_counts_text())
 
     ui.timer(1.0, refresh_stats)
+
+    pnl_pages.pnl_report_card()                          # P&L report between two dates (decision 84)
 
     for name in engine.active():
         mon = engine.monitors[name]
