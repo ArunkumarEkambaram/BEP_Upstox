@@ -32,16 +32,15 @@ def _fmt(v) -> str:
 def pnl_report_card():
     today = datetime.now(market_utils.IST).date()
     state = {"data": None}
-    with ui.card().classes("w-full"):
-        with ui.row().classes("items-center gap-2"):
-            ui.icon("assessment").classes("text-xl text-blue-5")
-            ui.label("P&L report").classes("text-md font-bold sec-title")
+    with ui.card().classes("w-full"), \
+            ui.expansion("P&L report", icon="assessment", value=True).classes("w-full sec-title font-bold"):
         with ui.row().classes("w-full items-end gap-4"):
             d_from = ui.input("From", value=(today - timedelta(days=7)).isoformat()).props("dense type=date") \
                 .classes("w-40")
             d_to = ui.input("To", value=today.isoformat()).props("dense type=date").classes("w-40")
             mode = ui.select(pnl_report.MODES, value="live", label="Mode").props("dense").classes("w-36")
             ui.button("Show", icon="search", on_click=lambda: show()).props("dense")
+            ui.button("Reset", icon="restart_alt", on_click=lambda: reset()).props("dense outline")
             ui.space()
             ui.button("CSV · days", icon="download", on_click=lambda: download("days")).props("dense outline")
             ui.button("CSV · trades", icon="download", on_click=lambda: download("trades")).props("dense outline")
@@ -60,6 +59,15 @@ def pnl_report_card():
             ui.label(value).classes(f"stat-value whitespace-nowrap {colour}")
             if sub:
                 ui.label(sub).classes("text-xs opacity-60")
+
+    def reset():
+        """Back to the opening state: last 7 days, Live, no results."""
+        d_from.set_value((today - timedelta(days=7)).isoformat())
+        d_to.set_value(today.isoformat())
+        mode.set_value("live")
+        state["data"] = None
+        tiles.clear()
+        body.clear()
 
     def show():
         f, t = (d_from.value or "").strip(), (d_to.value or "").strip()
