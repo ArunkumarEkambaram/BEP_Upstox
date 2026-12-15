@@ -194,3 +194,10 @@ Repo: `ArunkumarEkambaram/BEP_Upstox` (default branch `master`, latest merge = P
     - **Waiting on the user:** the replies from AlgoDelta and Upstox. When they arrive, turn them into the cloud server + Upstox direct plan.
 - **Ideas offered but not built:** a manual pre-open override; an AlgoDelta exit webhook for other features; "Modify price" for a limit (cancel + new limit; declined for now); the Upstox **order-update** WebSocket (fills pushed; the market feed itself is decision 28).
 - **15 Dec:** Dashboard P&L report between two dates built (decision 84). To check on the real server: pick a range with Live trades and compare the gross with the Upstox P&L report; net uses the estimated charges table.
+
+- **15 Dec: Copy trade Upstox → Dhan (idea kept, build later).** The user has one Upstox and one Dhan account of their own. **Scope (user, 15 Dec): Manual Entry orders only. No Pair, ⭐, BEP cross or BEP Support copying.**
+  - **Shape:** Upstox stays the master. A `brokers/dhan.py` adapter plus a small "mirror" copy each Manual Entry action (entry, exchange SL and trail modifies, exits, cancels) to Dhan after Upstox. A Dhan failure never blocks Upstox (toast + log line "Dhan copy failed"; no exits for a leg that was not copied).
+  - **Mapping:** Dhan has its own security IDs: download Dhan's instrument list daily and match NIFTY / SENSEX, strike, expiry, CE / PE. Tag goes in `correlationId`.
+  - **To verify in Dhan's docs before building** (the pages were thin on 15 Dec): order fields and segments (NSE_FNO / BSE_FNO), static IP registration for the server, token expiry, rate limits, square-off time.
+  - **Suggested answers, not yet confirmed by the user:** Dhan quantity multiplier on Setup (lots rounded); copy follows the app mode with its own Dhan Off / Dry run / Live switch; the SL is a real SL-M at Dhan, trailed like Upstox; Dhan client ID + token saved on Setup; own max-loss pause for Dhan; start in Dry run; one PR with a decision entry and a "How to use" box.
+  - **Open question:** manual trades placed in the Upstox app cannot be copied (the app only sees positions).
