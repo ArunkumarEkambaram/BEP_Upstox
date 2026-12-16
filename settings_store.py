@@ -63,6 +63,8 @@ def load() -> str:
         config.SUPPORT_TF_LOG = {"date": str(tl.get("date") or ""),
                                  "log": [[str(t), int(v)] for t, v in tl["log"]
                                          if int(v) in config.SUPPORT_TF_CHOICES]}
+    if isinstance(data.get("support_after_breakout"), bool):
+        config.SUPPORT_AFTER_BREAKOUT = data["support_after_breakout"]
     if isinstance(data.get("add_star_cards"), bool):
         config.STAR_ADD_CARDS = data["add_star_cards"]
     if isinstance(data.get("add_cross_cards"), bool):
@@ -121,6 +123,7 @@ def save() -> str:
         "ticker": config.TICKER_ITEMS,
         "support_tf": config.SUPPORT_TF,
         "support_tf_log": config.SUPPORT_TF_LOG,
+        "support_after_breakout": config.SUPPORT_AFTER_BREAKOUT,
         "add_star_cards": config.STAR_ADD_CARDS,
         "add_cross_cards": config.BEP_CROSS_ADD_PAIR,
         "alerts_support": config.SUPPORT_ALERTS,

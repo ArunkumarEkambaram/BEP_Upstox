@@ -21,6 +21,9 @@ Per candle of one leg (5 min by default; 1 / 3 / 5 min chosen on the Support boa
                              and it opened above BEP.
                              fail level = the lowest low of the dip candle and the support candle
 
+  after a breakout (decision 86, switch OFF by default): the candle right after a breakout candle (opened at /
+                             below BEP, closed above it) that dips back to BEP also counts, rule 2.
+
   FAIL  a LATER candle (of the row's own timeframe) whose close is below the row's fail level turns the row
         red, but only within FAIL_WINDOW minutes after the support candle (config.SUPPORT_FAIL_WINDOW_CANDLES 5-min
         candles = 15 minutes on every timeframe: 3 candles on 5m, 5 on 3m, 15 on 1m; user, 7 Dec).
@@ -90,7 +93,13 @@ def qualifies(st, level, o, l, c, start, first_start, candle=CANDLE):
     if prev["c"] > level:
         # pullback touch: only when the previous candle stayed clear of BEP (a candle that broke out from
         # below or touched BEP itself is not "from above")
-        return (2, l) if _clear_above(prev, level) else None
+        if _clear_above(prev, level):
+            return 2, l
+        # decision 86 (switch, default OFF): the first retest right after a breakout candle (it opened at / below BEP
+        # and closed above it) counts as a support
+        if getattr(config, "SUPPORT_AFTER_BREAKOUT", False) and prev["o"] <= level:
+            return 2, l
+        return None
     # one candle closed at / below BEP: a failed breakdown if the price was clear above BEP before it
     prev2 = st.get("prev2")
     if (_before(prev2, prev, candle) and _clear_above(prev2, level)) or _from_above(prev, level, first_start):
