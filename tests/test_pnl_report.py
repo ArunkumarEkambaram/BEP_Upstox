@@ -59,3 +59,52 @@ class TestPnlReport(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class FakeClient:
+    """Stands in for UpstoxClient: Upstox's Trade P&L report, F&O (decision 85)."""
+    def __init__(self, rows, charges):
+        self.rows, self.charges = rows, charges
+
+    def fetch_trade_pnl(self, a, b, segment):
+        assert segment == "FO"
+        return self.rows, None
+
+    def fetch_trade_charges(self, a, b, segment):
+        return self.charges.get(a, 0.0), None
+
+
+class TestUpstoxReport(unittest.TestCase):
+    ROWS = [
+        {"scrip_name": "NIFTY 25800 PE", "trade_type": "OPT", "quantity": 65, "buy_date": "09-12-2026",
+         "sell_date": "09-12-2026", "buy_average": 100.0, "sell_average": 120.0, "buy_amount": 6500.0,
+         "sell_amount": 7800.0},
+        {"scrip_name": "NIFTY 25900 CE", "trade_type": "OPT", "quantity": 65, "buy_date": "10-12-2026",
+         "sell_date": "10-12-2026", "buy_average": 200.0, "sell_average": 180.0, "buy_amount": 13000.0,
+         "sell_amount": 11700.0},
+        {"scrip_name": "OLD", "trade_type": "OPT", "quantity": 65, "buy_date": "01-11-2026",
+         "sell_date": "01-11-2026", "buy_average": 1.0, "sell_average": 2.0, "buy_amount": 65.0,
+         "sell_amount": 130.0}]
+
+    def test_build_upstox(self):
+        c = FakeClient(self.ROWS, {"2026-12-09": 80.0, "2026-12-10": 70.0})
+        r = pnl_report.build_upstox(c, "2026-12-09", "2026-12-10")
+        s = r["summary"]
+        self.assertEqual((s["trades"], s["wins"], s["source"]), (2, 1, "upstox"))
+        self.assertAlmostEqual(s["gross"], 0.0)
+        self.assertAlmostEqual(s["charges"], 150.0)
+        self.assertAlmostEqual(s["net"], -150.0)
+        self.assertEqual([d["net"] for d in r["days"]], [1220.0, -1370.0])
+        self.assertEqual(s["best_day"]["date"], "2026-12-09")
+
+    def test_error_raises(self):
+        class Bad(FakeClient):
+            def fetch_trade_pnl(self, a, b, segment):
+                return None, "UDAPI100050: Invalid token"
+        with self.assertRaises(RuntimeError):
+            pnl_report.build_upstox(Bad([], {}), "2026-12-09", "2026-12-10")
+
+    def test_financial_year_split(self):
+        import upstox_client
+        self.assertEqual(upstox_client._financial_years("2026-03-30", "2026-04-02"),
+                         [("2526", "2026-03-30", "2026-03-31"), ("2627", "2026-04-01", "2026-04-02")])

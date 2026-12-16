@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import io
 import csv
+from datetime import datetime
 
 from tools import edge_check as ec
 
@@ -43,6 +44,71 @@ def build(folder: str, date_from: str, date_to: str, mode: str = "live") -> dict
         "worst_day": min(traded, key=lambda d: d["net"]) if traded else None,
     }
     return {"trades": trades, "days": rows, "open": open_count, "summary": summary}
+
+
+def build_upstox(client, date_from: str, date_to: str) -> dict:
+    """Same shape as build(), but from Upstox's own Trade P&L report, F&O only (decision 85). Upstox gives gross
+    amounts per trade and total charges for a range, so charges are fetched per traded day and shown per day;
+    per-trade charges / net are left blank. Raises RuntimeError with Upstox's message on an error."""
+    if date_from and date_to and date_from > date_to:
+        date_from, date_to = date_to, date_from
+    rows, err = client.fetch_trade_pnl(date_from, date_to, "FO")
+    if err:
+        raise RuntimeError(err)
+    trades = []
+    for r in rows:
+        buy, sell = _iso(r.get("buy_date")), _iso(r.get("sell_date"))
+        day = max(buy, sell)
+        if not day or not (date_from <= day <= date_to):
+            continue
+        qty = _f(r.get("quantity"))
+        trades.append({"date": day, "time": "", "exit_time": "", "index": "", "option": r.get("scrip_name") or "",
+                       "type": r.get("trade_type") or "", "mode": "Live", "product": "", "units": qty,
+                       "entry": _f(r.get("buy_average")), "avg_exit": _f(r.get("sell_average")),
+                       "points": round(_f(r.get("sell_average")) - _f(r.get("buy_average")), 2),
+                       "gross": round(_f(r.get("sell_amount")) - _f(r.get("buy_amount")), 2),
+                       "charges": "", "net": "", "exit_reason": ""})
+    trades.sort(key=lambda t: (t["date"], t["option"]))
+    by = {}
+    for t in trades:
+        d = by.setdefault(t["date"], {"date": t["date"], "trades": 0, "gross": 0.0, "charges": 0.0, "net": 0.0})
+        d["trades"] += 1
+        d["gross"] += t["gross"]
+    notes = []
+    for d in by.values():
+        c, cerr = client.fetch_trade_charges(d["date"], d["date"], "FO")
+        if cerr:
+            notes.append(f"Charges for {d['date']}: {cerr}")
+            c = 0.0
+        d["gross"] = round(d["gross"], 2)
+        d["charges"] = round(c, 2)
+        d["net"] = round(d["gross"] - d["charges"], 2)
+    days = [by[k] for k in sorted(by)]
+    wins = sum(1 for t in trades if t["gross"] > 0)
+    summary = {
+        "from": date_from, "to": date_to, "mode": "live", "source": "upstox", "trades": len(trades), "open": 0,
+        "gross": round(sum(d["gross"] for d in days), 2), "charges": round(sum(d["charges"] for d in days), 2),
+        "net": round(sum(d["net"] for d in days), 2), "wins": wins,
+        "win_rate": wins / len(trades) if trades else 0.0, "days": len(days),
+        "best_day": max(days, key=lambda d: d["net"]) if days else None,
+        "worst_day": min(days, key=lambda d: d["net"]) if days else None,
+    }
+    return {"trades": trades, "days": days, "open": 0, "summary": summary, "notes": notes}
+
+
+def _f(v) -> float:
+    try:
+        return float(v)
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def _iso(dmy) -> str:
+    """'14-09-2021' -> '2021-09-14' ('' when missing or not a date)."""
+    try:
+        return datetime.strptime(str(dmy), "%d-%m-%Y").strftime("%Y-%m-%d")
+    except ValueError:
+        return ""
 
 
 def to_csv(rows: list, columns: list) -> bytes:
