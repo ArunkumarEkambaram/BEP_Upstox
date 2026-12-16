@@ -194,3 +194,4 @@ Repo: `ArunkumarEkambaram/BEP_Upstox` (default branch `master`, latest merge = P
     - **Waiting on the user:** the replies from AlgoDelta and Upstox. When they arrive, turn them into the cloud server + Upstox direct plan.
 - **Ideas offered but not built:** a manual pre-open override; an AlgoDelta exit webhook for other features; "Modify price" for a limit (cancel + new limit; declined for now); the Upstox **order-update** WebSocket (fills pushed; the market feed itself is decision 28).
 - **15 Dec:** Dashboard P&L report between two dates built (decision 84). To check on the real server: pick a range with Live trades and compare the gross with the Upstox P&L report; net uses the estimated charges table.
+- **16 Dec:** P&L report in Live mode now reads Upstox's Trade P&L report, F&O only (decision 85). To check on the server: compare a range with the Upstox app's P&L; check whether today's trades appear before the close and that the metadata page size works.

@@ -2,11 +2,11 @@
 a per-day table, a per-trade table, CSV download. Read only; the figures come from pnl_report.py."""
 from datetime import datetime, timedelta
 
-from nicegui import ui
+from nicegui import run, ui
 
 import market_utils
 import pnl_report
-from engine import HERE
+from engine import HERE, engine
 
 HOW_TO = [
     ("What it counts",
@@ -14,7 +14,10 @@ HOW_TO = [
      "read from the app's daily orders files. A trade is counted on the day it closed (a Delivery position carried "
      "overnight counts on its exit day). Trades still open are not counted."),
     ("Mode",
-     "Opens on Live so Dry run / Sandbox trades never mix into real P&L. Pick 'All modes' to add them together."),
+     "Opens on Live. Live reads Upstox's own Trade P&L report, F&O only (options and futures), so it matches the "
+     "Upstox app, including trades made outside this app; charges are Upstox's own. Today's trades may show only "
+     "after Upstox settles the day. Sandbox / Dry run / All modes still read the app's own order files (estimated "
+     "charges)."),
     ("Gross, charges, net",
      "Gross = exit − entry × units. Charges are an ESTIMATE (brokerage, STT, exchange, SEBI, GST, stamp; the table in "
      "tools/edge_check.py, not yet checked against a contract note). Net = gross − charges. Your Upstox contract "
@@ -69,25 +72,39 @@ def pnl_report_card():
         tiles.clear()
         body.clear()
 
-    def show():
+    async def show():
         f, t = (d_from.value or "").strip(), (d_to.value or "").strip()
         if not f or not t:
             ui.notify("Pick both dates", type="warning")
             return
-        data = pnl_report.build(HERE, f, t, mode.value)
+        if mode.value == "live":
+            # Live = Upstox's own Trade P&L report, F&O only (decision 85)
+            try:
+                data = await run.io_bound(pnl_report.build_upstox, engine.client, f, t)
+            except Exception as e:
+                ui.notify(f"Upstox P&L report: {e}", type="negative", multi_line=True)
+                return
+        else:
+            data = pnl_report.build(HERE, f, t, mode.value)
         state["data"] = data
         s = data["summary"]
         tiles.clear()
         body.clear()
         colour = "text-green-6" if s["net"] >= 0 else "text-red-6"
-        tile("Net P&L (est.)", _fmt(s["net"]), f"{s['from']} to {s['to']} · {pnl_report.MODES[s['mode']]}", colour)
+        tile("Net P&L" if s.get("source") == "upstox" else "Net P&L (est.)", _fmt(s["net"]), f"{s['from']} to {s['to']} · {pnl_report.MODES[s['mode']]}", colour)
         tile("Gross P&L", _fmt(s["gross"]))
-        tile("Charges (est.)", _fmt(s["charges"]))
+        tile("Charges" if s.get("source") == "upstox" else "Charges (est.)", _fmt(s["charges"]))
         tile("Trades", str(s["trades"]), f"{s['wins']} won ({s['win_rate']:.0%}) · {s['days']} day(s)")
         if s["best_day"]:
             tile("Best day", _fmt(s["best_day"]["net"]), s["best_day"]["date"])
             tile("Worst day", _fmt(s["worst_day"]["net"]), s["worst_day"]["date"])
         with body:
+            if s.get("source") == "upstox":
+                ui.label("Source: Upstox Trade P&L report · F&O only (options and futures) · charges are Upstox's own"
+                         " (per day; per trade not given). Today's trades may appear only after Upstox settles the"
+                         " day.").classes("text-xs opacity-70")
+            for n in data.get("notes", []):
+                ui.label(n).classes("text-xs text-orange-8")
             if s["open"]:
                 ui.label(f"{s['open']} trade(s) still open, not counted.").classes("text-xs text-orange-8")
             if not data["trades"]:
