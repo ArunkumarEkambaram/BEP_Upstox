@@ -1974,8 +1974,16 @@ class Engine:
         sl_rule = exit_rules.parse(r.get("c_sl"))
         if sl_rule and sl_rule["type"] == "CANDLE" and tr["on"]:   # trail kept as c_trail; positions.py moves the SL
             app_rules["c_trail"] = self._trail_json(tr)
+        bep_val = r["price"]
+        if kind == "manual":                          # the strike's BEP (CSV, else calculated), not the entry price
+            try:
+                bep_val = (await run.io_bound(mon.get_bep, self.client, int(r["strike"])))[0]
+            except Exception:
+                bep_val = None
+            if bep_val is None:
+                bep_val = r.get("entry_price") or ltp
         sig = {"index": name, "opt": r["opt"], "strike": r["strike"],
-               "bep": (r.get("entry_price") or ltp) if kind == "manual" else r["price"],
+               "bep": bep_val,
                "ltp": ltp,
                "entry_note": entry_note,
                "expiry": mon.expiry, "order_type": "strategy_order", "kind": kind,
