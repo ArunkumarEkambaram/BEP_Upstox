@@ -919,6 +919,26 @@ ADD_CARDS_TEXT = {
 }
 
 
+def after_breakout_switch():
+    """Decision 86: ON / OFF switch above the Support board, a retest right after a breakout candle counts."""
+    with ui.row().classes("items-center gap-2"):
+        sw = ui.switch("Count retest right after a breakout", value=bool(config.SUPPORT_AFTER_BREAKOUT)).props("dense")
+        sw.tooltip("OFF (default): a candle that dips back to BEP right after a breakout candle (one that opened at / "
+                   "below BEP and closed above it) gets no row, because the price was not yet clear above BEP. "
+                   "ON: that first retest counts as a support (fail level = its own low). Applies to new candles; "
+                   "Replay: run it again. Saved, the same on every device.")
+
+        def changed(e):
+            if engine.set_support_after_breakout(e.value):
+                ui.notify(f"Retest after breakout: {'ON' if e.value else 'OFF'}", type="info")
+
+        def refresh():
+            if sw.value != bool(config.SUPPORT_AFTER_BREAKOUT):
+                sw.set_value(bool(config.SUPPORT_AFTER_BREAKOUT))
+        sw.on_value_change(changed)
+        when_changed(["board"], refresh, 1.0)
+
+
 def add_cards_switch(kind: str):
     """Decision 60: ON / OFF switch for the Order Management cards made by BEP Support ⭐ ("star") or BEP Pair cross
     ("cross") signals, above that page's table."""
@@ -991,6 +1011,7 @@ def support_page():
     support_tf_bar()
     with ui.row().classes("w-full items-center gap-6"):
         add_cards_switch("star")
+        after_breakout_switch()
         alerts_switch("support")
     ui.label("Each row = a candle (red or green) that touched BEP (low <= BEP) and closed above it, coming from above: the "
              "candle before it stayed clear above BEP (a breakout from below counts only after a pullback), or one "

@@ -161,6 +161,10 @@ SUPPORT_FAIL_WINDOW_CANDLES = 3
 # SUPPORT_TF_LOG = today's switches {"date": "YYYY-MM-DD", "log": [["HH:MM:SS", tf], ...]} (saved): a candle
 # belongs to the timeframe chosen before its close, so rows found before a switch stay and a restart rebuilds
 # the same board. BEP Pair cross and Near BEP stay on 5-min candles.
+# BEP Support "after a breakout" (decision 86): False (default) = the candle right after a breakout candle (one that
+# opened at / below BEP and closed above it) that dips back to BEP gets no row (the price was not yet clear above BEP).
+# True = that first retest counts as a support (rule 2, fail level = its own low). Switch above the Support board, saved.
+SUPPORT_AFTER_BREAKOUT = False
 SUPPORT_TF_CHOICES = (1, 3, 5)
 SUPPORT_TF = 5
 SUPPORT_TF_LOG = {}

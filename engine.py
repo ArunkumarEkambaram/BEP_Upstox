@@ -2142,6 +2142,19 @@ class Engine:
         self.bump(ver)
         return True
 
+    def set_support_after_breakout(self, on: bool) -> bool:
+        """Decision 86: count the first retest right after a breakout candle as a BEP Support. Saved. Applies to
+        candles from now on (Replay: run it again). Returns True when it changed."""
+        on = bool(on)
+        if bool(config.SUPPORT_AFTER_BREAKOUT) == on:
+            return False
+        config.SUPPORT_AFTER_BREAKOUT = on
+        settings_store.save()
+        self.log(f"BEP Support: retest right after a breakout {'counts' if on else 'does not count'} "
+                 f"(from the next candle on).")
+        self.bump("board")
+        return True
+
     def set_add_cards(self, kind: str, on: bool) -> bool:
         """Decision 60: switch whether new BEP Support \u2b50 / BEP Pair cross signals add an Order Management card.
         Saved; cards already there stay. Returns True when it changed."""
