@@ -36,7 +36,10 @@ class ReplayClient:
     def fetch_intraday_candles(self, instrument_key: str, interval_minutes: int = 5):
         key = (instrument_key, interval_minutes)
         if key not in self._candles:
-            candles, err = self._client.fetch_candles(instrument_key, self.date_str, interval_minutes)
+            if self.date_str == datetime.now(IST).strftime("%Y-%m-%d"):      # today, after the close: its own candles
+                candles, err = self._client.fetch_intraday_candles(instrument_key, interval_minutes)
+            else:
+                candles, err = self._client.fetch_candles(instrument_key, self.date_str, interval_minutes)
             if candles is None:
                 return None, err
             self._candles[key] = candles
@@ -57,8 +60,11 @@ def build(client, name: str, date_str: str, bep_source: str, expiry: str, tf: in
         day = datetime.strptime(date_str, "%Y-%m-%d")
     except ValueError:
         return None, None, "Pick a date."
-    if day.date() >= datetime.now(IST).date():
-        return None, None, "Pick a PAST trading day (today runs live)."
+    now_ist = datetime.now(IST)
+    if day.date() > now_ist.date():
+        return None, None, "Pick a PAST trading day, or today after the market close."
+    if day.date() == now_ist.date() and now_ist.replace(tzinfo=None) < day.replace(hour=15, minute=45):
+        return None, None, "Today runs live until the close (15:45 IST): replay today after that, or pick a past day."
     if not market_utils.is_trading_day(IST.localize(day)):
         return None, None, f"{day:%a %d %b %Y} is not a trading day."
     if not expiry:
