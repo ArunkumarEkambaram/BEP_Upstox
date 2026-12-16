@@ -360,12 +360,77 @@ class UpstoxClient:
         except Exception as e:
             return None, str(e)
 
+    # ---------------------------------------------------------- Trade P&L report (decision 85)
+    def _pnl_get(self, path: str, params: dict):
+        try:
+            resp = requests.get(f"{BASE_V2}/trade/profit-loss/{path}", headers=self.headers, params=params,
+                                timeout=20)
+            if resp.status_code != 200:
+                return None, _api_error(resp)
+            return resp.json(), None
+        except Exception as e:
+            return None, str(e)
+
+    def fetch_trade_pnl(self, date_from: str, date_to: str, segment: str = "FO"):
+        """Upstox's own realised trade-wise P&L report (GET /v2/trade/profit-loss/data, read only, F&O by
+        default) between two ISO dates, both included. A range over 1 April is split into financial years.
+        Returns (rows, None) or (None, error). Each row: scrip_name, trade_type (OPT / FUT), quantity, buy_date,
+        sell_date (dd-mm-yyyy), buy_average, sell_average, buy_amount, sell_amount."""
+        rows = []
+        for fy, a, b in _financial_years(date_from, date_to):
+            base = {"segment": segment, "financial_year": fy, "from_date": _dmy(a), "to_date": _dmy(b)}
+            meta, err = self._pnl_get("metadata", base)
+            if err:
+                return None, err
+            m = (meta or {}).get("data") or {}
+            size = int(_num(m.get("page_size_limit")) or 0) or 100
+            page = 1
+            while page <= 200:
+                js, err = self._pnl_get("data", dict(base, page_number=page, page_size=size))
+                if err:
+                    return None, err
+                got = (js or {}).get("data") or []
+                rows.extend(got)
+                if len(got) < size:
+                    break
+                page += 1
+        return rows, None
+
+    def fetch_trade_charges(self, date_from: str, date_to: str, segment: str = "FO"):
+        """Total charges Upstox booked on the trades of the range (GET /v2/trade/profit-loss/charges: brokerage +
+        taxes + exchange / clearing charges). Returns (total, None) or (None, error)."""
+        total = 0.0
+        for fy, a, b in _financial_years(date_from, date_to):
+            js, err = self._pnl_get("charges", {"segment": segment, "financial_year": fy,
+                                                "from_date": _dmy(a), "to_date": _dmy(b)})
+            if err:
+                return None, err
+            total += _num((((js or {}).get("data") or {}).get("charges_breakdown") or {}).get("total")) or 0.0
+        return round(total, 2), None
+
 
 def _num(v):
     try:
         return None if v is None else float(v)
     except (TypeError, ValueError):
         return None
+
+
+def _dmy(iso: str) -> str:
+    return datetime.strptime(iso, "%Y-%m-%d").strftime("%d-%m-%Y")
+
+
+def _financial_years(date_from: str, date_to: str) -> list:
+    """[(fy "2526", from_iso, to_iso)] splitting the range at each 1 April (Upstox wants one financial year a call)."""
+    a = datetime.strptime(date_from, "%Y-%m-%d").date()
+    z = datetime.strptime(date_to, "%Y-%m-%d").date()
+    out = []
+    while a <= z:
+        y = a.year if a.month >= 4 else a.year - 1
+        end = min(z, datetime(y + 1, 3, 31).date())
+        out.append((f"{y % 100:02d}{(y + 1) % 100:02d}", a.isoformat(), end.isoformat()))
+        a = end + timedelta(days=1)
+    return out
 
 
 def _api_error(resp) -> str:
