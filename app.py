@@ -293,6 +293,32 @@ def logout():
     ui.navigate.to("/login")
 
 
+# Enter in a dialog presses its default button (user, 17 Dec). The default is the button made with enter_btn().
+# Not for a multi-line box, a dropdown or a focused button; a held key (repeat) never fires twice.
+# The Live-switch dialogs (Yes, live / Yes, start in Live / Place live order) have no default: click only.
+ENTER_JS = """<script>
+document.addEventListener('keydown', function (e) {
+  if (e.key !== 'Enter' || e.repeat || e.isComposing || e.shiftKey || e.ctrlKey || e.altKey || e.metaKey) return;
+  const t = e.target;
+  if (!t || !t.closest) return;
+  if (t.closest('textarea, button, a, .q-select, .q-menu, [role=listbox], [contenteditable=true]')) return;
+  const dlgs = document.querySelectorAll('.q-dialog');
+  if (!dlgs.length) return;
+  const top = dlgs[dlgs.length - 1];
+  if (!top.contains(t) && t !== document.body) return;
+  const btn = top.querySelector('button.enter-default:not([disabled]):not(.disabled)');
+  if (!btn) return;
+  e.preventDefault();
+  btn.click();
+}, true);
+</script>"""
+
+
+def enter_btn(*args, **kwargs):
+    """A dialog's default button: Enter presses it (ENTER_JS)."""
+    return ui.button(*args, **kwargs).classes("enter-default")
+
+
 # Header clock (user, 1 Dec): the app server's IST time, ticking in the browser and re-synced from the server
 # every minute (CLOCK_SYNC_SECONDS), so a device whose clock is off still shows the server's time.
 CLOCK_SYNC_SECONDS = 60
@@ -391,7 +417,7 @@ def ticker_bar():
 @ui.page("/")
 @ui.page("/{_:path}")
 def root():
-    ui.add_head_html(CSS + themes.css() + CLOCK_JS + near_float.CSS + common_float.CSS + ticker.CSS)
+    ui.add_head_html(CSS + themes.css() + CLOCK_JS + ENTER_JS + near_float.CSS + common_float.CSS + ticker.CSS)
     ui.colors(primary="#3b82f6")                         # the themes set --q-primary on <body> (themes.py)
     apply_theme(theme_name())
     ui.run_javascript('if (Notification.permission === "default") { Notification.requestPermission(); }')
@@ -1314,7 +1340,7 @@ def rule_dialog(title, kind, current, on_save, on_cancel=None, allow_none=False)
                     pass
         with ui.row().classes("w-full justify-end gap-2"):
             ui.button("Close", on_click=cancel).props("color=red")
-            ui.button("Add" if not current else "Save", on_click=save)
+            enter_btn("Add" if not current else "Save", on_click=save)
     dlg.props("persistent")
     dlg.open()
 
@@ -1497,7 +1523,7 @@ def stoplimit_dialog(name, r, on_cancel=None):
             dlg.close()
         with ui.row().classes("w-full justify-end gap-2"):
             ui.button("Cancel", on_click=cancel).props("flat")
-            ui.button("Save", on_click=save)
+            enter_btn("Save", on_click=save)
     dlg.on("hide", lambda: (on_cancel() if on_cancel and not state["saved"] else None))
     dlg.open()
 
@@ -1534,7 +1560,7 @@ def order_type_dialog(name, r):
             dlg.close()
         with ui.row().classes("w-full justify-end gap-2"):
             ui.button("Close", on_click=dlg.close).props("flat")
-            ui.button("Save", on_click=save)
+            enter_btn("Save", on_click=save)
     dlg.open()
 
 
@@ -1884,7 +1910,7 @@ def trail_dialog(name, r, cur=None, on_save=None, note=None):
                 ui.button("Use Setup", on_click=use_setup).props("flat" + ("" if r.get("c_trail") else " disable"))
             with ui.row().classes("gap-2"):
                 ui.button("Close", on_click=dlg.close).props("color=red")
-                ui.button("Save", on_click=save)
+                enter_btn("Save", on_click=save)
     dlg.props("persistent")
     dlg.open()
 
@@ -1980,7 +2006,7 @@ def edit_dialog(name, r):
                 dlg.close()
         with ui.row().classes("w-full justify-end gap-2"):
             ui.button("Close", on_click=dlg.close).props("color=red")
-            ui.button("Save", on_click=save)
+            enter_btn("Save", on_click=save)
     dlg.open()
 
 
@@ -2015,7 +2041,7 @@ def confirm_delete(name, r):
                 ui.notify(LIVE_TIP + ".", type="warning")
         with ui.row().classes("w-full justify-end gap-2"):
             ui.button("Cancel", on_click=dlg.close).props("flat")
-            ui.button("Delete", on_click=go).props("color=red")
+            enter_btn("Delete", on_click=go).props("color=red")
     dlg.open()
 
 
@@ -2083,13 +2109,13 @@ def modify_entry_dialog(order_id):
                         await send()
                     with ui.row().classes("w-full justify-end gap-2"):
                         ui.button("Cancel", on_click=warn.close).props("flat")
-                        ui.button("Send anyway", on_click=anyway).props("color=orange-9")
+                        enter_btn("Send anyway", on_click=anyway).props("color=orange-9")
                 warn.open()
                 return
             await send()
         with ui.row().classes("w-full justify-end gap-2"):
             ui.button("Close", on_click=dlg.close).props("flat")
-            ui.button("Modify", icon="edit_note", on_click=save).props("color=primary")
+            enter_btn("Modify", icon="edit_note", on_click=save).props("color=primary")
     dlg.open()
 
 
@@ -2113,7 +2139,7 @@ def cancel_entry_dialog(o):
             await engine.cancel_limit(o["id"])
         with ui.row().classes("w-full justify-end gap-2"):
             ui.button("Close", on_click=dlg.close).props("flat")
-            ui.button("Cancel order", icon="cancel", on_click=go).props("color=orange-9")
+            enter_btn("Cancel order", icon="cancel", on_click=go).props("color=orange-9")
     dlg.open()
 
 
@@ -2147,7 +2173,7 @@ def square_off_dialog(order_id):
             await engine.square_off(o["id"])
         with ui.row().classes("w-full justify-end gap-2"):
             ui.button("Cancel", on_click=dlg.close).props("flat")
-            ui.button("Retry square off" if retry else "Square off", icon="logout", on_click=go).props("color=red")
+            enter_btn("Retry square off" if retry else "Square off", icon="logout", on_click=go).props("color=red")
     dlg.open()
 
 
@@ -2190,7 +2216,7 @@ def closed_outside_dialog(order_id):
             ui.notify(f"{sym}: marked Closed in Upstox - no SELL sent", type="positive")
         with ui.row().classes("w-full justify-end gap-2"):
             ui.button("Cancel", on_click=dlg.close).props("flat")
-            ui.button("Mark closed (no SELL)", icon="task_alt", on_click=go).props("color=blue-grey-8")
+            enter_btn("Mark closed (no SELL)", icon="task_alt", on_click=go).props("color=blue-grey-8")
     dlg.open()
 
 
@@ -2246,7 +2272,7 @@ def partial_exit_dialog(order_id):
             ui.notify(f"Partial exit: selling {n} lot(s) of {sym}; {held - n} stay.", type="positive")
         with ui.row().classes("w-full justify-end gap-2"):
             ui.button("Cancel", on_click=dlg.close).props("flat")
-            ui.button("Close these lots", icon="content_cut", on_click=go).props("color=deep-orange-8")
+            enter_btn("Close these lots", icon="content_cut", on_click=go).props("color=deep-orange-8")
     dlg.open()
 
 
@@ -2271,7 +2297,7 @@ def square_off_all_dialog():
             ui.notify(f"Square off all: {len(res)} option(s) sent.", type="warning")
         with ui.row().classes("w-full justify-end gap-2"):
             ui.button("Cancel", on_click=dlg.close).props("flat")
-            ui.button("Square off all", icon="logout", on_click=go).props("color=red")
+            enter_btn("Square off all", icon="logout", on_click=go).props("color=red")
     dlg.open()
 
 
@@ -2295,7 +2321,7 @@ def confirm_same_option(name, r, then):
                 await res
         with ui.row().classes("w-full justify-end gap-2"):
             ui.button("Cancel", on_click=dlg.close).props("flat")
-            ui.button("Continue", on_click=go).props("color=orange-9")
+            enter_btn("Continue", on_click=go).props("color=orange-9")
     dlg.open()
 
 
@@ -2733,7 +2759,7 @@ def confirm_warnings(title, lines, then, ok_label="Continue"):
                 await res
         with ui.row().classes("w-full justify-end gap-2"):
             ui.button("Cancel", on_click=dlg.close).props("flat")
-            ui.button(ok_label, on_click=go).props("color=orange-9")
+            enter_btn(ok_label, on_click=go).props("color=orange-9")
     dlg.open()
 
 
@@ -2865,7 +2891,7 @@ def limit_above_ltp(name, r, price, ltp, then):
                           f"{price + config.STOP_LIMIT_GAP:.2f}. Check it on the card, then \u26a1.", type="positive")
         with ui.row().classes("w-full justify-end gap-2"):
             ui.button("Cancel", on_click=dlg.close).props("flat")
-            ui.button("Switch to Stop-limit", on_click=switch).props("color=primary")
+            enter_btn("Switch to Stop-limit", on_click=switch).props("color=primary")
             ui.button("Send limit anyway", on_click=go).props("color=orange-9")
     dlg.open()
 
@@ -2886,7 +2912,7 @@ def limit_sanity_ok(price, ltp, then) -> bool:
             await then()
         with ui.row().classes("w-full justify-end gap-2"):
             ui.button("Cancel", on_click=dlg.close).props("flat")
-            ui.button("Send anyway", on_click=go).props("color=orange-9")
+            enter_btn("Send anyway", on_click=go).props("color=orange-9")
     dlg.open()
     return False
 
@@ -4033,7 +4059,7 @@ def broker_card():
                     ui.notify(text, type="positive" if ok else "negative")
                 with ui.row():
                     ui.button("Cancel", on_click=dlg.close)
-                    ui.button("Modify", on_click=save).props("color=primary")
+                    enter_btn("Modify", on_click=save).props("color=primary")
             dlg.open()
 
         async def act(fn, *args):
