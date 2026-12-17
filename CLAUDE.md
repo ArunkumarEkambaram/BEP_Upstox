@@ -125,6 +125,7 @@ Related repos: `ArunkumarEkambaram/BEP-AlgoDelta` (port 8083; **frozen since 29 
 87. Replay accepts today after the 15:45 close (intraday candles); before that it says today runs live.
 88. Order Details BEP column for Manual Entry orders = the strike's BEP (CSV, else calculated), not the entry / limit price.
 89. Floating Near BEP panel: the ▲ / ▼ column shows the strike's BEP (green / red = above / below).
+90. Exits (CANDLE close, target, trailing SL) react on the feed trade (`MarketFeed.on_ticks` → `_fast_exit`), not the 2 s round; 0.5 s / 2 s stay as fallback.
 
 **Inherited from BEP-AlgoDelta** (`docs/decisions.md`, part 2; PR numbers there are BEP-AlgoDelta's; any AlgoDelta JSON / webhook / `squareoff_position` part is replaced by decision 6): 1 polling fix · 2 NIFTY only · 3 AlgoDelta JSON (gone) · **4 trailing SL rule** (high − gap in steps, never down) · 5 09:15 order (removed) · 6 Order Details · 7 Order Management sections · 8 targets per type · 9 per-order SL / Target (LTP / POINT / CANDLE) · 10 UI · 11 per-card trailing · 12 manual square-off · 13 Manual Entry · 14 target read at placing · 15 cards · 16 Manual Limit · 17 Limit on all cards · 18 editing after placing · 19 card box names · 20 arming on a touch, Trigger on Live LTP · 21 LTP on forms · 22 open P&L · **23 warnings at ⚡** (SL at / above the buy price, far above BEP) · 24 support fixes (replaced by 54) · **25 BEP Pair cross, Replay** · 26 short toasts · 27 BEP box on cross cards · **28 Stop-limit + limit-above-LTP warning** · 29 Manual BEP, Target None.
 

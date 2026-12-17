@@ -215,6 +215,7 @@ class MarketFeed:
         self.since = None                                  # this connection's start (epoch s)
         self._stop = False
         self._fails = 0
+        self.on_ticks = None                               # optional: called with the keys of every message's trades
 
     # ---- engine side
     def set_token(self, token: str):
@@ -333,6 +334,11 @@ class MarketFeed:
                                 continue
                             for key, f in msg["ltpc"].items():
                                 self.store.add(key, f["ltp"], f.get("ltt"), now)
+                            if self.on_ticks and msg["ltpc"]:
+                                try:
+                                    self.on_ticks(list(msg["ltpc"]))
+                                except Exception as ex:    # never break the feed for a listener's error
+                                    self.error = f"on_ticks: {ex}"
                         await self._sync_subs(ws)
             except asyncio.CancelledError:
                 break
