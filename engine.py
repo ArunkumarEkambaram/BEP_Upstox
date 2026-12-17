@@ -91,6 +91,8 @@ class Engine:
         self._fast_busy = False                              # check_candle_rules_fast running
         self._tick_busy = False                              # option_tick running (2 s timer or an early feed round)
         self.feed = market_feed.MarketFeed(self.log, grace=config.FEED_CLOSE_GRACE_SEC, stale=config.FEED_STALE_SEC)
+        self.feed.on_ticks = self._feed_ticked                # decision 90: exits react on the trade, not the 2 s round
+        self._fast_exit_busy = False
         self.ltp_source = ""                                 # "feed" / "REST": where the last option LTPs came from
         self.option_ik = {}                                  # (index, strike, opt) -> instrument key (2 s round)
         self._sec_done = None                                # last seconds-candle boundary an early round ran for
@@ -1606,7 +1608,40 @@ class Engine:
         if why:
             await self.option_tick()
 
-    def _feed_due(self, now):
+    def _feed_ticked(self, keys):
+        """Decision 90: called by the live feed on every message. When a trade of an open position's option shows an
+        exit or a CANDLE close due, the exit is decided and sent at once (own task), not at the next 0.5 / 2 s look."""
+        if self._fast_exit_busy or not self.connected or not self.feed.live():
+            return
+        now = _now()
+        if not market_utils.is_market_open(now):
+            return
+        hit = set(keys)
+        if not any((self._bk(o) or {}).get("ik") in hit or o.get("ik") in hit for o in self.order_log
+                   if self._bk(o) and not self._bk(o).get("closed")):
+            return
+        if not self._feed_due(now, positions_only=True):
+            return
+        self._fast_exit_busy = True
+        background_tasks.create(self._fast_exit())
+
+    async def _fast_exit(self):
+        try:
+            for o in self.order_log:                       # the feed's latest trade, not the 2 s old LTP
+                st = self._bk(o)
+                if st and not st.get("closed") and st.get("mode") == config.BROKER_MODE:
+                    v = self.feed.ltp(st.get("ik") or o.get("ik"))
+                    k = self._opt_key(o)
+                    if v is not None and k:
+                        self.option_ltp[k] = v
+            await self.check_candle_rules_fast()
+            await self.broker_tick()
+        except Exception as ex:
+            self.log(f"Fast exit error: {ex}")
+        finally:
+            self._fast_exit_busy = False
+
+    def _feed_due(self, now, positions_only=False):
         paper = config.BROKER_MODE == "dry"
         session0 = now.replace(hour=exit_rules.SESSION_START.hour, minute=exit_rules.SESSION_START.minute,
                                second=0, microsecond=0)
@@ -1632,6 +1667,8 @@ class Engine:
                         0 <= (now - b).total_seconds() <= self.FAST_CANDLE_UNTIL and \
                         self.feed.close_at(ik, b.timestamp())[0] == "ok":
                     return "candle"
+        if positions_only:
+            return None
         if CommonWatch.auto_window(now):              # 10 / 15 / 30 s Pair candles (Auto order, 09:15-09:30)
             t0 = CommonWatch._hms(now, config.PAIR_AUTO_FROM)
             for name in self.active():
