@@ -6,7 +6,7 @@ behind it stays clickable, it can be dragged by its title bar and stays open whi
 macOS-style buttons: red = close, yellow = minimise (title bar only), green = larger text. Open / closed,
 minimised, larger and the position are remembered per browser (app.storage.user). The header icon opens /
 closes it. Content: the 4 rows of BEP Support > Near BEP (CE / PE closest above and below their BEP), with only
-Strike, ▲ / ▼ and LTP - BEP; clicking a row adds a Market Manual Entry card for it (not placed) and opens
+Strike, its BEP and LTP - BEP (green / red = above / below the BEP); clicking a row adds a Market Manual Entry card for it (not placed) and opens
 Manual Entry. Data from Engine.near (the same 2 s refresh as the page): no Upstox calls of its own.
 """
 from nicegui import app, ui
@@ -34,7 +34,7 @@ CSS = """<style>
 .bep-float table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
 .bep-float td { padding: 4px 9px; }
 .bep-float td.d { text-align: right; font-weight: 700; }
-.bep-float td.a { text-align: center; width: 22px; font-weight: 700; }
+.bep-float td.a { text-align: right; font-weight: 600; }
 .bep-float tr.near td { background: rgba(245,158,11,.18); }
 .bep-float tr.near td:first-child { box-shadow: inset 3px 0 0 #f59e0b; }
 .bep-float .up { color: var(--bep-pos, #4ade80); } .bep-float .dn { color: var(--bep-neg, #f87171); }
@@ -83,10 +83,11 @@ def mini_rows(st: dict) -> list:
         if r.get("diff") is None:
             above = r.get("side") == "above"
             out.append({"opt": f"-- {r['opt']}", "arrow": "▲" if above else "▼", "up": above, "diff": "--",
-                        "near": False, "empty": True, "strike": None, "o": r["opt"]})
+                        "bep": "--", "near": False, "empty": True, "strike": None, "o": r["opt"]})
             continue
         d = float(r["diff"])
         out.append({"opt": f"{r['strike']}{r['opt']}", "arrow": "▲" if d >= 0 else "▼", "up": d >= 0,
+                    "bep": f"{float(r['bep']):.2f}" if r.get("bep") is not None else "--",
                     "diff": f"{d:+.2f}", "near": abs(d) <= near_bep.NEAR_PTS, "empty": False,
                     "strike": int(r["strike"]), "o": r["opt"]})
     return out
@@ -102,7 +103,7 @@ def table_html(rows: list) -> str:
             f' title="Add {r["opt"]} to Manual Entry (Market, not placed)"'
             f' onclick="emitEvent(\'bep_float_pick\', {{strike: {r["strike"]}, opt: \'{r["o"]}\'}})"')
         return (f'<tr class="{cls.strip()}"{click}>'
-                f'<td>{r["opt"]}</td><td class="a {"up" if r["up"] else "dn"}">{r["arrow"]}</td>'
+                f'<td>{r["opt"]}</td><td class="a {"up" if r["up"] else "dn"}">{r["bep"]}</td>'
                 f'<td class="d {"" if r["empty"] else ("up" if r["up"] else "dn")}">{r["diff"]}</td></tr>')
     return "<table>" + "".join(tr(r) for r in rows) + "</table>"
 

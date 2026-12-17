@@ -577,3 +577,6 @@ Everything below describes the app as copied. PR numbers (#2 … #49) are **BEP-
 
 ### 88. Order Details BEP column for Manual Entry (16 Dec)
 The BEP column showed the entry / limit price (or LTP) for Manual Entry orders (`engine.py`, signal `bep`). It now holds the strike's BEP from the uploaded CSV, else the calculated one (`mon.get_bep`); falls back to entry price / LTP only if no BEP can be found. Other order types were already correct. Old orders in the files keep the value they were saved with.
+
+### 89. Floating Near BEP panel shows the BEP (17 Dec)
+The ▲ / ▼ column of the floating Near BEP mini panel (`near_float.py`) now shows the strike's BEP (2 decimals). Green / red on the row already tells above / below the BEP. No new switch.

@@ -10,18 +10,20 @@ import near_float  # noqa: E402
 
 class NearFloatTest(unittest.TestCase):
     def test_rows(self):
-        st = {"rows": [dict(strike=25850, opt="CE", side="above", diff=3.4),
+        st = {"rows": [dict(strike=25850, opt="CE", side="above", diff=3.4, bep=100.5),
                        dict(strike=25800, opt="CE", side="below", diff=-16.1),
                        dict(strike=25950, opt="PE", side="below", diff=None)]}
         r = near_float.mini_rows(st)
         self.assertEqual((r[0]["opt"], r[0]["arrow"], r[0]["diff"], r[0]["near"]), ("25850CE", "▲", "+3.40", True))
         self.assertEqual((r[1]["arrow"], r[1]["up"], r[1]["diff"], r[1]["near"]), ("▼", False, "-16.10", False))
+        self.assertEqual((r[0]["bep"], r[1]["bep"]), ("100.50", "--"))
         self.assertTrue(r[2]["empty"])
         html = near_float.table_html(r)
         self.assertIn('class="near pick"', html)
         self.assertIn("emitEvent('bep_float_pick', {strike: 25850, opt: 'CE'})", html)
         self.assertEqual(html.count("bep_float_pick"), 2)                     # not on the empty slot
         self.assertIn("25850CE", html)
+        self.assertIn(">100.50</td>", html)
         self.assertIn("Waiting", near_float.table_html([]))
         self.assertEqual(near_float.mini_rows({}), [])
 
