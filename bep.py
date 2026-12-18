@@ -104,10 +104,10 @@ def load_csv(data: bytes, filename: str = "", index: str = "NIFTY"):
 def status_text(index: str = "NIFTY") -> str:
     info = _info_store(index)
     if not info["loaded_at"]:
-        text = "BEP file: not uploaded (all BEPs calculated)"
+        text = f"{index} BEP file: not uploaded (all BEPs calculated)"
     else:
         loaded_at = info["loaded_at"]
-        text = f"BEP file: {info['count']} strikes loaded at {loaded_at.strftime('%d-%b %H:%M')}"
+        text = f"{index} BEP file: {info['count']} strikes loaded at {loaded_at.strftime('%d-%b %H:%M')}"
         if loaded_at.date() != datetime.now(market_utils.IST).date():
             text += "  ⚠ NOT from today"
     calc = _calc_strikes_by_index.get(index)

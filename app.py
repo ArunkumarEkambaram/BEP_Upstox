@@ -3709,27 +3709,28 @@ def setup_page():
             import bep as _bep
             uploaders = {}
             for name in config.INDEXES:
-                status = ui.label(_bep.status_text(name)).classes("text-sm opacity-80")
-                result = ui.label(engine.bep_upload_text[name]).classes("text-sm")
+              with ui.column().classes("w-full gap-1 p-2 rounded border border-gray-500/40"):
+                  status = ui.label(_bep.status_text(name)).classes("text-sm opacity-80")
+                  result = ui.label(engine.bep_upload_text[name]).classes("text-sm")
 
-                async def on_upload(e, name=name, status=status, result=result):
-                    if hasattr(e, "file"):
-                        data, fname = await e.file.read(), getattr(e.file, "name", "")
-                    else:
-                        data, fname = e.content.read(), getattr(e, "name", "")
-                    engine.upload_bep(name, data, fname)
-                    result.set_text(engine.bep_upload_text[name])
-                    status.set_text(_bep.status_text(name))
-                    try:
-                        uploaders[name].reset()
-                    except Exception:
-                        pass
-                up = uploaders[name] = ui.upload(on_upload=on_upload, auto_upload=True, max_files=1).props("accept=.csv").classes("hidden")
-                ui.button(f"Upload {name} BEP CSV", icon="upload", on_click=lambda u=up: u.run_method("pickFiles")) \
-                    .classes("w-full")
-                if not config.INDEXES[name]["enabled"]:      # SENSEX (decision 75)
-                    ui.label(f"{name}: optional, for Manual Entry's BEP; a strike not in the file is calculated.") \
-                        .classes("text-xs opacity-70")
+                  async def on_upload(e, name=name, status=status, result=result):
+                      if hasattr(e, "file"):
+                          data, fname = await e.file.read(), getattr(e.file, "name", "")
+                      else:
+                          data, fname = e.content.read(), getattr(e, "name", "")
+                      engine.upload_bep(name, data, fname)
+                      result.set_text(engine.bep_upload_text[name])
+                      status.set_text(_bep.status_text(name))
+                      try:
+                          uploaders[name].reset()
+                      except Exception:
+                          pass
+                  up = uploaders[name] = ui.upload(on_upload=on_upload, auto_upload=True, max_files=1).props("accept=.csv").classes("hidden")
+                  ui.button(f"Upload {name} BEP CSV", icon="upload", on_click=lambda u=up: u.run_method("pickFiles")) \
+                      .classes("w-full")
+                  if not config.INDEXES[name]["enabled"]:      # SENSEX (decision 75)
+                      ui.label(f"{name}: optional, for Manual Entry's BEP; a strike not in the file is calculated.") \
+                          .classes("text-xs opacity-70")
 
         # ---- Scanner
         with setup_section("Scanner", "radar", "flex-1 min-w-[250px]"):
