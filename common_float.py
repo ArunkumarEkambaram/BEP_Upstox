@@ -35,6 +35,18 @@ def mini_rows(st: dict) -> list:
     return out
 
 
+def ends_html(e) -> str:
+    """ATM-5 / ATM+5 common prices and whether their whole numbers match (friend's check, display only)."""
+    if not e:
+        return ""
+    ok = e["match"]
+    return ('<div class="bep-float-foot" style="padding:6px 9px" title="Common price of the two end strikes (ATM-5 and '
+            'ATM+5): a match means the whole-number parts are the same. Display only.">'
+            f'ATM-5 {e["lo"]}: {e["lo_price"]:.2f} · ATM+5 {e["hi"]}: {e["hi_price"]:.2f}<br>'
+            f'<b style="color:{"#4caf50" if ok else "inherit"}">{"MATCH" if ok else "No match"}</b> '
+            f'({int(e["lo_price"])} vs {int(e["hi_price"])})</div>')
+
+
 def table_html(st: dict) -> str:
     st = st or {}
     pts = f"{st.get('pts', config.COMMON_NEAR_PTS):g}"
@@ -44,9 +56,10 @@ def table_html(st: dict) -> str:
     if st.get("err"):
         return f'<div class="bep-float-foot" style="padding:8px 9px">Not checked: {escape(st["err"])}</div>'
     rows = mini_rows(st)
+    ends = ends_html(st.get("ends"))
     if not rows:
         return (f'<div class="bep-float-foot" style="padding:8px 9px">Nothing within ±{pts} at '
-                f'{st["slot"]:%H:%M}.</div>')
+                f'{st["slot"]:%H:%M}.</div>' + ends)
 
     def tr(r):
         cls = "up" if r["up"] else "dn"
@@ -56,7 +69,7 @@ def table_html(st: dict) -> str:
                 f'<td>{r["opt"]}</td><td class="n">{r["close"]}</td><td class="n">{r["common"]}</td>'
                 f'<td class="d {cls}">{r["diff"]}</td></tr>')
     head = '<tr class="hd"><td>Option</td><td class="n">Close</td><td class="n">Common</td><td class="d">Diff</td></tr>'
-    return "<table>" + head + "".join(tr(r) for r in rows) + "</table>"
+    return "<table>" + head + "".join(tr(r) for r in rows) + "</table>" + ends
 
 
 def _state() -> dict:

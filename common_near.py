@@ -83,6 +83,24 @@ def near_legs(rows, frozen=None, closes=None, pts=None):
     return out
 
 
+def ends_match(rows, frozen=None):
+    """The two end strikes of the table (ATM - n and ATM + n): their common prices and whether the whole-number
+    parts are the same (112.71 and 112.95 match, 112.71 and 114.96 don't). Friend's check (user, 28 Dec 2026);
+    display only. {"lo", "hi", "lo_price", "hi_price", "match"} or None without both prices."""
+    rows = sorted((rows or []), key=lambda r: r["strike"])
+    if len(rows) < 2:
+        return None
+    vals = []
+    for r in (rows[0], rows[-1]):
+        f = ((frozen or {}).get("rows") or {}).get(r["strike"])
+        c = (f or {}).get("common") or r.get("common")
+        if not c:
+            return None
+        vals.append((r["strike"], float(c)))
+    (lo, a), (hi, b) = vals
+    return {"lo": lo, "hi": hi, "lo_price": a, "hi_price": b, "match": int(a) == int(b)}
+
+
 def short(leg):
     """'26000CE 189.50 vs 192.00 (-2.50)'."""
     return f"{leg['strike']}{leg['opt']} {leg['close']:.2f} vs {leg['common']:.2f} ({leg['diff']:+.2f})"
