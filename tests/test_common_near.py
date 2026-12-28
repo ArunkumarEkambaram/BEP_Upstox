@@ -204,15 +204,28 @@ class PanelTest(unittest.TestCase):
         self.assertIn("Checks at each 5-min close", common_float.table_html({}))
         self.assertIn("No common price", common_float.table_html({"slot": at(10, 5), "legs": []}))
         ends = {"lo": 24950, "hi": 25450, "lo_price": 98.93, "hi_price": 92.43, "match": False}
-        h = common_float.table_html({"slot": at(10, 5), "pts": 10, "legs": [{"strike": 26000}], "ends": ends})
-        self.assertIn("ATM-5", h)
-        self.assertIn("98.93", h)
-        self.assertIn("92.43", h)
+        atm = {"strike": 25200, "ce": 103.05, "pe": 79.95, "common": 91.22}
+        h = common_float.table_html({"slot": at(10, 5), "pts": 10, "legs": [{"strike": 26000}], "ends": ends,
+                                     "atm": atm})
+        self.assertIn("25200CE", h)
+        self.assertIn("25200PE", h)
+        self.assertIn("103.05", h)
+        self.assertIn("79.95", h)
+        self.assertIn("91.22", h)
         self.assertIn("No match", h)
+        self.assertIn("(98 vs 92)", h)
+        self.assertNotIn("<td>ATM-5", h)
         self.assertNotIn("Diff", h)
-        self.assertNotIn("Close", h)
         self.assertIn("cnear_pick", h)
-        self.assertIn("price: 92.45", h)                               # the Pair price on the 0.05 tick
+        self.assertIn("price: 91.20", h)                               # the Pair price on the 0.05 tick
+
+    def test_atm_row(self):
+        rows = [{"strike": 25150, "common": 90.0}, {"strike": 25200, "atm": True, "ce": 103.05, "pe": 79.95,
+                                                    "common": 91.22}]
+        self.assertEqual(cn.atm_row(rows)["common"], 91.22)
+        fr = {"rows": {25200: {"common": 92.0}}}
+        self.assertEqual(cn.atm_row(rows, fr)["common"], 92.0)
+        self.assertIsNone(cn.atm_row(rows[:1]))
 
 
 class SettingTest(unittest.TestCase):
