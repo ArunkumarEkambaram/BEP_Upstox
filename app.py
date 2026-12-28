@@ -3307,6 +3307,10 @@ def manual_form(name):
                 with ui.row().classes("items-baseline gap-1 no-wrap"):
                     bep_lbl = ui.label("--").classes("text-lg font-bold")
                     gap_lbl = ui.label("").classes("text-sm")
+            with ui.column().classes("gap-0 items-start"):     # total cost = price x lots x lot size (user, 28 Dec)
+                ui.label("Total").classes("text-xs opacity-70")
+                total_lbl = ui.label("--").classes("text-lg font-bold")
+                total_lbl.tooltip("Price x lots x lot size. Price = the Limit / Entry price you typed, else the LTP.")
         with ui.row().classes("items-end gap-6"):           # SL / Target on the form (user, 8 Dec)
             sl_type = ui.select(exit_rules.FORM_SL, value="DEFAULT", label="Stoploss").classes("w-36")
             sl_val = ui.number("SL value", value=None, min=0, step=0.05).classes("w-28")
@@ -3388,6 +3392,19 @@ def manual_form(name):
             if v is not None and v != live["ltp"]:
                 show_ltp(v, live["bep"])
         ui.timer(1.0, live_ltp)
+
+        lot_size = int(config.INDEXES[name].get("lot_size", 1) or 1)
+
+        def show_total(_e=None, total_lbl=total_lbl, lots=lots, price=price, mode=mode, live=live, lot_size=lot_size):
+            p = price.value if mode.value in ("price", "limit", "stoplimit") and price.value else live["ltp"]
+            try:
+                n = int(lots.value or 0)
+            except (TypeError, ValueError):
+                n = 0
+            total_lbl.set_text("--" if not p or n <= 0 else f"Rs.{p * n * lot_size:,.0f}")
+        for el in (lots, price, mode):
+            el.on_value_change(show_total)
+        ui.timer(1.0, show_total)
         mem = f"manual_form:{name}"                     # typed values remembered until a restart / Add
         for el, key in ((strike, "strike"), (opt, "opt"), (lots, "lots"), (mode, "mode"), (trigger, "trigger"),
                         (price, "price"), (sl_type, "sl_type"), (sl_val, "sl_val"), (tgt_type, "tgt_type"),
