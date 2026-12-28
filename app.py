@@ -1818,7 +1818,8 @@ def card_rule_box(name, r, kind, locked):
                     .classes("text-lg font-bold")
                 if editable:
                     v.classes("cursor-pointer")
-                    v.on("click", lambda: rule_dialog(f"{what} (app-watched)", kind, o_rule, on_order_set))
+                    v.on("click", lambda: rule_dialog(f"{what} (app-watched)", kind, o_rule, on_order_set,
+                                                      allow_none=True))
                     if o_rule:
                         ui.button(icon="close", on_click=lambda: on_order_set(None)) \
                             .props("flat dense round size=xs color=red") \
