@@ -1561,7 +1561,8 @@ class Engine:
                         closes[(r["strike"], o)] = c
             legs = common_near.near_legs(rows, frozen, closes)
             self.cnear = {"slot": slot, "legs": legs, "err": "", "expiry": expiry,
-                          "frozen": frozen["time"] if frozen else None, "pts": config.COMMON_NEAR_PTS}
+                          "frozen": frozen["time"] if frozen else None, "pts": config.COMMON_NEAR_PTS,
+                          "ends": common_near.ends_match(rows, frozen)}
             hm = slot.strftime("%H:%M")
             if legs:
                 text = "; ".join(common_near.short(x) for x in legs)

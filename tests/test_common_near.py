@@ -99,6 +99,27 @@ class FakeClient:
         return {config.NIFTY_INDEX_KEY: SPOT, "NSE_INDEX|India VIX": 14.5}, None
 
 
+class EndsMatchTest(unittest.TestCase):
+    def rows(self, lo, hi):
+        return [{"strike": 25300, "common": 150.0}, {"strike": 25050, "common": lo}, {"strike": 25550, "common": hi}]
+
+    def test_match_and_no_match(self):
+        e = cn.ends_match(self.rows(112.71, 114.96))
+        self.assertEqual((e["lo"], e["hi"], e["match"]), (25050, 25550, False))
+        self.assertTrue(cn.ends_match(self.rows(112.71, 112.95))["match"])
+
+    def test_frozen_wins_and_missing(self):
+        fr = {"rows": {25050: {"common": 113.2}}}
+        self.assertTrue(cn.ends_match(self.rows(112.71, 113.5), fr)["match"])
+        self.assertIsNone(cn.ends_match(self.rows(None, 113.5)))
+
+    def test_panel_shows_it(self):
+        st = {"slot": at(10, 5), "legs": [], "ends": cn.ends_match(self.rows(112.71, 114.96))}
+        html = common_float.table_html(st)
+        self.assertIn("No match", html)
+        self.assertIn("112 vs 114", html)
+
+
 class EngineTickTest(unittest.TestCase):
     def make(self):
         e = engine_mod.Engine.__new__(engine_mod.Engine)
