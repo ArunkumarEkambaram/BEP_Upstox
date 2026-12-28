@@ -43,6 +43,23 @@ def _instrument_key(client, row, expiry_by_index):
     return ik
 
 
+def ref_candles(client, row, rules, expiry_by_index) -> dict:
+    """1-minute candles of the OTHER strikes the order's SL rules watch (decision 95): {(strike, opt): candles}.
+    A strike with no instrument / no data is left out (the rule then simply cannot fire)."""
+    out = {}
+    for rule in rules or []:
+        ref = exit_rules.ref_of(rule)
+        if not ref or ref in out:
+            continue
+        tmp = {"index": row.get("index"), "strike": ref[0], "opt": ref[1], "expiry": row.get("expiry")}
+        ik = _instrument_key(client, tmp, expiry_by_index)
+        if ik:
+            cs, _err = client.fetch_intraday_candles(ik, 1)
+            if cs:
+                out[ref] = cs
+    return out
+
+
 def _bk(r):
     """The row's broker position state (BEP Upstox PR 3), or None."""
     v = r.get("_bk")
@@ -113,7 +130,8 @@ def compute(client, rows, expiry_by_index, now=None, known=None, live_ids=None):
                 and not b.get("exit_req"):
             candles, _cerr = client.fetch_intraday_candles(ik, 1)
             hit = exit_rules.evaluate(entry, (b.get("fill_time") or r.get("time", ""))[:8], candles or [],
-                                      rules, now or datetime.now(market_utils.IST), eod=False)
+                                      rules, now or datetime.now(market_utils.IST), eod=False,
+                                      ref_candles=ref_candles(client, r, rules, expiry_by_index))
             if hit:
                 fields["custom_hit"] = hit
         fields["filled_qty"] = int(b["fill_qty"]) if b.get("fill_qty") else ""

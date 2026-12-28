@@ -31,14 +31,30 @@ NONE = "NONE"           # PR #48: Target "None" = this order has no target (exit
 TIMEFRAMES = (1, 3, 5)
 
 
-def make_rule(kind: str, rtype: str, value: float, tf=None, set_at: str = "", custom: bool = True) -> dict:
+def make_rule(kind: str, rtype: str, value: float, tf=None, set_at: str = "", custom: bool = True, ref=None) -> dict:
+    """ref (decision 95, SL only): {"strike": 25500, "opt": "PE"} = a CANDLE SL that watches ANOTHER strike: exit when
+    that option's `tf` candle CLOSES ABOVE `value` (the trade's own price does not decide)."""
     rtype = rtype.upper()
     if kind == "tgt" and rtype == NONE:
         return {"kind": kind, "type": NONE, "value": 0.0, "tf": None, "set_at": set_at, "custom": custom}
     if kind not in ("sl", "tgt") or rtype not in TYPES:
         raise ValueError(f"bad rule {kind} {rtype}")
-    return {"kind": kind, "type": rtype, "value": float(value),
+    rule = {"kind": kind, "type": rtype, "value": float(value),
             "tf": int(tf) if rtype == "CANDLE" else None, "set_at": set_at, "custom": custom}
+    if ref:
+        if kind != "sl" or rtype != "CANDLE":
+            raise ValueError("Another strike can only be the SL's candle close.")
+        rule["ref"] = {"strike": int(ref["strike"]), "opt": str(ref["opt"]).upper()}
+    return rule
+
+
+def ref_of(rule):
+    """(strike, opt) of the other strike an SL rule watches, else None."""
+    r = (rule or {}).get("ref")
+    try:
+        return (int(r["strike"]), str(r["opt"]).upper()) if r else None
+    except (KeyError, TypeError, ValueError):
+        return None
 
 
 def parse(value):
@@ -61,18 +77,23 @@ def describe(rule) -> str:
         return "None (trail / SL only)"
     v = f"{rule['value']:g}"
     if rule["type"] == "CANDLE":
+        if ref_of(rule):
+            k, o = ref_of(rule)
+            return f"{k}{o} {rule['tf']}m candle close above {v}"
         side = "below" if rule["kind"] == "sl" else "above"
         return f"{v} on {rule['tf']}m candle close {side}"
     return f"{v} pts" if rule["type"] == "POINT" else f"{v} (LTP)"
 
 
 # Manual Entry form (user, 8 Dec): SL / Target picked on the form. Choice codes of its type select.
-FORM_SL = {"DEFAULT": "Default", "LTP": "LTP", "POINT": "POINT", "CANDLE1": "CANDLE 1m", "CANDLE3": "CANDLE 3m",
-           "CANDLE5": "CANDLE 5m"}
-FORM_TGT = {**FORM_SL, NONE: "None"}
+_FORM_BASE = {"DEFAULT": "Default", "LTP": "LTP", "POINT": "POINT", "CANDLE1": "CANDLE 1m", "CANDLE3": "CANDLE 3m",
+              "CANDLE5": "CANDLE 5m"}
+FORM_TGT = {**_FORM_BASE, NONE: "None"}
+# decision 95: SL = exit when ANOTHER strike's 3 / 5 min candle closes above the value (SL only)
+FORM_SL = {**_FORM_BASE, "OTHER3": "OTHER STRIKE 3m", "OTHER5": "OTHER STRIKE 5m"}
 
 
-def form_rule(kind: str, choice: str, value):
+def form_rule(kind: str, choice: str, value, ref=None):
     """Rule from the Manual Entry form's type + value: None = Default (Setup). Raises ValueError with the text
     to show when a type needs a value above 0."""
     choice = (choice or "DEFAULT").upper()
@@ -89,6 +110,17 @@ def form_rule(kind: str, choice: str, value):
         raise ValueError(f"Enter the {what} value (or choose Default).")
     if v <= 0:
         raise ValueError(f"{what} value must be above 0.")
+    if choice.startswith("OTHER"):
+        if kind != "sl":
+            raise ValueError("Other strike is for the SL only.")
+        try:
+            strike = int(ref["strike"])
+            opt = str(ref["opt"]).upper()
+        except (TypeError, KeyError, ValueError):
+            raise ValueError("Enter the other strike (and CE / PE).")
+        if strike <= 0 or opt not in ("CE", "PE"):
+            raise ValueError("Enter the other strike (and CE / PE).")
+        return make_rule(kind, "CANDLE", v, int(choice[5:] or 5), ref={"strike": strike, "opt": opt})
     if choice.startswith("CANDLE"):
         return make_rule(kind, "CANDLE", v, int(choice[6:] or 5))
     return make_rule(kind, choice, v)
@@ -114,7 +146,9 @@ def _level(rule, entry):
 
 
 def _reason(rule, trailed=False):
-    if rule["type"] == "CANDLE":
+    if rule["type"] == "CANDLE" and ref_of(rule):
+        base = f"SL on {ref_of(rule)[0]}{ref_of(rule)[1]} ({rule['tf']}m)"
+    elif rule["type"] == "CANDLE":
         base = f"{'Candle SL' if rule['kind'] == 'sl' else 'Candle target'} ({rule['tf']}m)"
     elif rule["kind"] == "sl":
         base = "Trailing SL" if trailed else "SL"
@@ -125,8 +159,25 @@ def _reason(rule, trailed=False):
     return "Custom " + (base if base.startswith("SL") else base[0].lower() + base[1:])
 
 
-def evaluate(entry: float, entry_time: str, candles: list, rules: list, now, eod: bool = True):
-    """First exit of `rules` on 1-minute `candles` after the entry minute. Returns (price, "HH:MM", reason) or None."""
+def _ref_closes(ref_candles) -> dict:
+    """{(strike, opt): {minute start: close}} from {(strike, opt): 1-minute candles}."""
+    out = {}
+    for key, cs in (ref_candles or {}).items():
+        d = out.setdefault((int(key[0]), str(key[1]).upper()), {})
+        for c in cs or []:
+            try:
+                t = datetime.fromisoformat(c[0])
+                t = t.astimezone(IST) if t.tzinfo else IST.localize(t)
+                d[t] = float(c[4])
+            except (TypeError, ValueError, IndexError):
+                continue
+    return out
+
+
+def evaluate(entry: float, entry_time: str, candles: list, rules: list, now, eod: bool = True, ref_candles=None):
+    """First exit of `rules` on 1-minute `candles` after the entry minute. Returns (price, "HH:MM", reason) or None.
+    ref_candles = {(strike, opt): 1-minute candles} of the OTHER strikes the rules watch (decision 95); an SL with
+    a ref exits (at the trade's own close) when that strike's candle of `tf` minutes closes ABOVE the value."""
     now = now.astimezone(IST) if now.tzinfo else IST.localize(now)
     entry_min = _minute(now, entry_time)
     if entry_min is None or entry is None:
@@ -139,6 +190,7 @@ def evaluate(entry: float, entry_time: str, candles: list, rules: list, now, eod
         active.append({**r, "start": max(start, entry_min), "level": _level(r, entry), "trailed": False})
     if not active and not eod:
         return None
+    refs = _ref_closes(ref_candles)
     high = entry
     session0 = now.replace(hour=SESSION_START.hour, minute=SESSION_START.minute, second=0, microsecond=0)
     seq = sorted(candles or [], key=lambda c: c[0])
@@ -159,7 +211,11 @@ def evaluate(entry: float, entry_time: str, candles: list, rules: list, now, eod
         if hits:
             r = max(hits, key=lambda x: x["level"])
             return round(r["level"], 2), label_now, _reason(r, r["trailed"])
-        hits = [r for r in bucket_live if r["kind"] == "sl" and cl < r["level"]]
+        hits = [r for r in bucket_live if r["kind"] == "sl" and not ref_of(r) and cl < r["level"]]
+        if hits:
+            return round(cl, 2), end.strftime("%H:%M"), _reason(hits[0])
+        hits = [r for r in bucket_live if r["kind"] == "sl" and ref_of(r)
+                and (refs.get(ref_of(r), {}).get(start) or 0) > r["level"]]
         if hits:
             return round(cl, 2), end.strftime("%H:%M"), _reason(hits[0])
         hits = [r for r in live if r["kind"] == "tgt" and r["type"] != "CANDLE" and h >= r["level"]]

@@ -172,7 +172,7 @@ def sl_reason(st) -> str:
         if plan.get("trail") and st.get("sl_first") is not None and (st.get("sl_trg") or 0) > st["sl_first"] + 1e-9:
             return "Trailing SL"
     plan = st.get("plan") or {}
-    if by != "trail" and plan.get("c_lvl") is not None and not plan.get("sl"):
+    if by != "trail" and (plan.get("c_lvl") is not None or plan.get("c_ref")) and not plan.get("sl"):
         return "Safety SL"
     return "SL"
 
