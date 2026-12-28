@@ -339,6 +339,8 @@ User, 28 Dec: his friend takes only the ATM+5 and ATM-5 common prices (Black-Sch
 
 **ATM rows (28 Dec, user: "Option B"):** the two ATM-5 / ATM+5 rows are replaced by the current ATM strike's two rows, `25200CE` and `25200PE` (LTP and the strike's common price; a click adds a Pair card at that price). The MATCH / No match line stays under them, with the whole numbers of ATM-5 and ATM+5 in brackets (`Engine.cnear["atm"]`, `["ends"]`).
 
+**ATM strike + the ends' common prices (28 Dec, user: "the common price should show for ATM +5 and ATM -5 instead of their own"):** rows `25200CE` / `25200PE` with columns LTP, ATM-5 and ATM+5: the common prices of the two end strikes, not the ATM strike's own. Header tooltips give the end strikes. MATCH / No match under the table. No row click any more (it added a Pair at the ATM strike's common price, which the panel no longer shows).
+
 **Compact (28 Dec):** the user asked for the popup to be compact / the same size as Near BEP: width 230 px (290 px with the green button, like Near BEP), no header row, a small label column (ATM-5 / ATM+5), the match line and a one-line footer ("live common · expiry ..." / "frozen 09:40").
 
 ## Part 2: feature decisions inherited from BEP-AlgoDelta (up to its PR #49)

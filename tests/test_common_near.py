@@ -114,12 +114,13 @@ class EndsMatchTest(unittest.TestCase):
         self.assertIsNone(cn.ends_match(self.rows(None, 113.5)))
 
     def test_panel_shows_it(self):
-        st = {"slot": at(10, 5), "legs": [], "ends": cn.ends_match(self.rows(112.71, 114.96))}
+        atm = {"strike": 25300, "ce": 100.0, "pe": 90.0, "common": 150.0}
+        st = {"slot": at(10, 5), "legs": [], "ends": cn.ends_match(self.rows(112.71, 114.96)), "atm": atm}
         html = common_float.table_html(st)
         self.assertIn("No match", html)
         self.assertIn("112 vs 114", html)
         self.assertIn("MATCH", common_float.table_html(
-            {"slot": at(10, 5), "ends": cn.ends_match(self.rows(112.71, 112.95))}))
+            {"slot": at(10, 5), "ends": cn.ends_match(self.rows(112.71, 112.95)), "atm": atm}))
 
 
 class EngineTickTest(unittest.TestCase):
@@ -211,13 +212,12 @@ class PanelTest(unittest.TestCase):
         self.assertIn("25200PE", h)
         self.assertIn("103.05", h)
         self.assertIn("79.95", h)
-        self.assertIn("91.22", h)
+        self.assertIn("98.93", h)                                       # ATM-5 and ATM+5 common prices ...
+        self.assertIn("92.43", h)
+        self.assertNotIn("91.22", h)                                    # ... not the ATM strike's own
         self.assertIn("No match", h)
         self.assertIn("(98 vs 92)", h)
-        self.assertNotIn("<td>ATM-5", h)
         self.assertNotIn("Diff", h)
-        self.assertIn("cnear_pick", h)
-        self.assertIn("price: 91.20", h)                               # the Pair price on the 0.05 tick
 
     def test_atm_row(self):
         rows = [{"strike": 25150, "common": 90.0}, {"strike": 25200, "atm": True, "ce": 103.05, "pe": 79.95,
