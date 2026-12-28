@@ -212,8 +212,8 @@ class PanelTest(unittest.TestCase):
         self.assertIn("25200PE", h)
         self.assertIn("103.05", h)
         self.assertIn("79.95", h)
-        self.assertIn("98.93", h)                                       # ATM-5 and ATM+5 common prices ...
-        self.assertIn("92.43", h)
+        self.assertIn("<td>25200CE</td><td class=\"n\">103.05</td><td class=\"n\">98.93</td>", h)   # CE: ATM-5's common
+        self.assertIn("<td>25200PE</td><td class=\"n\">79.95</td><td class=\"n\">92.43</td>", h)    # PE: ATM+5's
         self.assertNotIn("91.22", h)                                    # ... not the ATM strike's own
         self.assertIn("No match", h)
         self.assertIn("(98 vs 92)", h)

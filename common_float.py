@@ -2,8 +2,8 @@
 common_float.py - the floating "Near common price" panel (user, 9 Dec 2026, decision 73), built like the Near BEP
 mini panel (near_float.py: same look, drag, red / yellow / green buttons, kept per browser, above every page).
 
-Content (decision 93): the ATM strike's CE / PE rows (Engine.cnear["atm"]) with the LTP and the common prices of
-ATM-5 and ATM+5 (Engine.cnear["ends"]), and the MATCH / No match line. The check
+Content (decision 93): the ATM strike's CE / PE rows (Engine.cnear["atm"]) with the LTP and, as Common, the common
+price of ATM-5 (CE row) / ATM+5 (PE row) (Engine.cnear["ends"]), and the MATCH / No match line. The check
 itself (every CE / PE leg of ATM +/- 5 whose close is within +/- COMMON_NEAR_PTS of its strike's common price, frozen
 value when there is one) still runs at each 5-minute close (Engine.common_near_tick) for the Log and toast. It opens by itself when a check finds a leg only with the Common price page's Near alerts ON (decision 76); the header icon opens / closes it. Display only (no row click).
 """
@@ -24,21 +24,21 @@ CSS = """<style>
 
 
 def ends_html(e, atm=None) -> str:
-    """The ATM strike's CE and PE rows: LTP, then the common prices of ATM-5 and ATM+5 (not the ATM strike's own);
-    Display only. Below: whether the
-    ATM-5 / ATM+5 common prices match in whole numbers (friend's check, decision 93)."""
+    """The ATM strike's CE and PE rows: the LTP and a Common price that is not the ATM strike's own: the CE row shows
+    the common price of ATM-5, the PE row that of ATM+5 (user, 28 Dec). Below: whether the ATM-5 / ATM+5 common
+    prices match in whole numbers (friend's check, decision 93). Display only."""
     if not e or not atm:
         return ""
     k = int(atm["strike"])
 
-    def tr(opt, ltp):
+    def tr(opt, ltp, common, end):
         v = f"{ltp:.2f}" if isinstance(ltp, (int, float)) else "-"
-        return (f'<tr><td>{k}{opt}</td><td class="n">{v}</td><td class="n">{e["lo_price"]:.2f}</td>'
-                f'<td class="n">{e["hi_price"]:.2f}</td></tr>')
-    head = ('<tr class="hd"><td>ATM</td><td class="n">LTP</td><td class="n" title="Common price of ATM-5 '
-            f'({e["lo"]})">ATM-5</td><td class="n" title="Common price of ATM+5 ({e["hi"]})">ATM+5</td></tr>')
+        return (f'<tr title="Common price of {end}"><td>{k}{opt}</td><td class="n">{v}</td>'
+                f'<td class="n">{common:.2f}</td></tr>')
+    head = '<tr class="hd"><td>ATM</td><td class="n">LTP</td><td class="n">Common</td></tr>'
     ok = e["match"]
-    return ("<table>" + head + tr("CE", atm.get("ce")) + tr("PE", atm.get("pe")) + "</table>"
+    return ("<table>" + head + tr("CE", atm.get("ce"), e["lo_price"], f'ATM-5 ({e["lo"]})')
+            + tr("PE", atm.get("pe"), e["hi_price"], f'ATM+5 ({e["hi"]})') + "</table>"
             '<div class="mt" title="A match means the whole-number parts of the ATM-5 and ATM+5 common prices are '
             'the same. Display only.">'
             f'<b style="color:{"#4caf50" if ok else "inherit"}">{"MATCH" if ok else "No match"}</b> '
