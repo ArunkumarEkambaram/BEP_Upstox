@@ -32,7 +32,7 @@ TIMEFRAMES = (1, 3, 5)
 
 
 def make_rule(kind: str, rtype: str, value: float, tf=None, set_at: str = "", custom: bool = True, ref=None) -> dict:
-    """ref (decision 95, SL only): {"strike": 25500, "opt": "PE"} = a CANDLE SL that watches ANOTHER strike: exit when
+    """ref (decision 96, SL only): {"strike": 25500, "opt": "PE"} = a CANDLE SL that watches ANOTHER strike: exit when
     that option's `tf` candle CLOSES ABOVE `value` (the trade's own price does not decide)."""
     rtype = rtype.upper()
     if kind == "tgt" and rtype == NONE:
@@ -89,7 +89,7 @@ def describe(rule) -> str:
 _FORM_BASE = {"DEFAULT": "Default", "LTP": "LTP", "POINT": "POINT", "CANDLE1": "CANDLE 1m", "CANDLE3": "CANDLE 3m",
               "CANDLE5": "CANDLE 5m"}
 FORM_TGT = {**_FORM_BASE, NONE: "None"}
-# decision 95: SL = exit when ANOTHER strike's 3 / 5 min candle closes above the value (SL only)
+# decision 96: SL = exit when ANOTHER strike's 3 / 5 min candle closes above the value (SL only)
 FORM_SL = {**_FORM_BASE, "OTHER3": "OTHER STRIKE 3m", "OTHER5": "OTHER STRIKE 5m"}
 
 
@@ -176,7 +176,7 @@ def _ref_closes(ref_candles) -> dict:
 
 def evaluate(entry: float, entry_time: str, candles: list, rules: list, now, eod: bool = True, ref_candles=None):
     """First exit of `rules` on 1-minute `candles` after the entry minute. Returns (price, "HH:MM", reason) or None.
-    ref_candles = {(strike, opt): 1-minute candles} of the OTHER strikes the rules watch (decision 95); an SL with
+    ref_candles = {(strike, opt): 1-minute candles} of the OTHER strikes the rules watch (decision 96); an SL with
     a ref exits (at the trade's own close) when that strike's candle of `tf` minutes closes ABOVE the value."""
     now = now.astimezone(IST) if now.tzinfo else IST.localize(now)
     entry_min = _minute(now, entry_time)

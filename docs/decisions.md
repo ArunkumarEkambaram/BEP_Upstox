@@ -339,6 +339,8 @@ User, 28 Dec: his friend takes only the ATM+5 and ATM-5 common prices (Black-Sch
 
 **ATM rows (28 Dec, user: "Option B"):** the two ATM-5 / ATM+5 rows are replaced by the current ATM strike's two rows, `25200CE` and `25200PE` (LTP and the strike's common price; a click adds a Pair card at that price). The MATCH / No match line stays under them, with the whole numbers of ATM-5 and ATM+5 in brackets (`Engine.cnear["atm"]`, `["ends"]`).
 
+**ATM strike + the ends' common prices (28 Dec, user: "the common is ATM+5 for PE and ATM-5 for CE"):** rows `25200CE` / `25200PE` with columns ATM, LTP, Common. The Common of the CE row is the common price of ATM-5 (24950), that of the PE row the common price of ATM+5 (25450); the ATM strike's own common price is not shown (tooltip on a row names the end strike). MATCH / No match under the table. No row click any more.
+
 **Compact (28 Dec):** the user asked for the popup to be compact / the same size as Near BEP: width 230 px (290 px with the green button, like Near BEP), no header row, a small label column (ATM-5 / ATM+5), the match line and a one-line footer ("live common · expiry ..." / "frozen 09:40").
 
 ## Part 2: feature decisions inherited from BEP-AlgoDelta (up to its PR #49)
@@ -601,7 +603,11 @@ User, 17 Dec: in a confirmation dialog (Square off, Cancel order) pressing Enter
 ### 94. Manual Entry: Total price on the form (user, 28 Dec)
 User: a strike at 130 with 1 lot should show Rs.8450 (130 x 1 x 65) next to LTP and BEP. A "Total" label on the Manual Entry form (`app.py`, `show_total`) = price x lots x lot size (`config.INDEXES`, NIFTY 65, SENSEX 20). Price = the Limit / Entry price typed (Price, Limit, Stop-limit), else the live LTP (Market). Updates on typing and every second. Display only; no new switch, nothing sent.
 
-### 95. SL on another strike (user, 28 Dec)
+
+### 95. Target "None" also on the app-watched Target popup after the order is sent (user, 28 Dec)
+After a trade triggered, clicking the Target value opened "Target (app-watched)" with only LTP / POINT / CANDLE. `rule_dialog` now gets `allow_none=True` there (`app.py`), so "None" removes the target of the placed order (`engine.set_order_custom` already handled it). Target only; the SL popups are unchanged. No new switch.
+
+### 96. SL on another strike (user, 28 Dec)
 User: "I took 25500CE at 80, then SL should not fire until 25500PE candle close above 80 (3 or 5 min); not always the same strike and entry price." Answers (all "OK" to the suggestions): the rule replaces the normal SL of that order; Manual Entry form (and the Order Details / card SL popup after placing, "Other strike (candle close above)"); changeable after entry; no trailing; no candle data for the other strike = no exit, a Log line + toast, the safety SL-M still protects.
 - **Rule:** a CANDLE SL with `ref {strike, opt}` (`exit_rules.make_rule(..., ref=)`, `ref_of`). Form choices `OTHER STRIKE 3m / 5m` (SL only), the Other strike box (empty = this card's own strike) and CE / PE (opens on the opposite leg of the card's option), the Value = the level. Exit when that option's `tf` candle (aligned to 09:15) CLOSES ABOVE the level (equal is not above); the trade's own price never exits it. Exit price / reason: the own close, "SL on 25500PE (5m)".
 - **Data:** `trade_tracker.ref_candles` reads the other strike's 1-minute candles (REST, `_instrument_key`); `engine.check_candle_rules_fast` waits for its closing minute (like the own one, up to 90 s after the boundary) then calls `exit_rules.evaluate(..., ref_candles=)`; the 2 s tracking also passes them (a late exit if the data arrives later).

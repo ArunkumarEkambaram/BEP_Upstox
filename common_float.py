@@ -2,53 +2,47 @@
 common_float.py - the floating "Near common price" panel (user, 9 Dec 2026, decision 73), built like the Near BEP
 mini panel (near_float.py: same look, drag, red / yellow / green buttons, kept per browser, above every page).
 
-Content (decision 93): the ATM strike's CE / PE rows with its common price (Engine.cnear["atm"]) and the ATM-5 /
-ATM+5 MATCH / No match line (Engine.cnear["ends"]). The check
+Content (decision 93): the ATM strike's CE / PE rows (Engine.cnear["atm"]) with the LTP and, as Common, the common
+price of ATM-5 (CE row) / ATM+5 (PE row) (Engine.cnear["ends"]), and the MATCH / No match line. The check
 itself (every CE / PE leg of ATM +/- 5 whose close is within +/- COMMON_NEAR_PTS of its strike's common price, frozen
-value when there is one) still runs at each 5-minute close (Engine.common_near_tick) for the Log and toast. It opens by itself when a check finds a leg only with the Common price page's Near alerts ON (decision 76); the header icon opens / closes it. A row click adds a Pair card
-CE / PE of that strike at the common price (like '+ Pair' on the Common price page; nothing is sent).
+value when there is one) still runs at each 5-minute close (Engine.common_near_tick) for the Log and toast. It opens by itself when a check finds a leg only with the Common price page's Near alerts ON (decision 76); the header icon opens / closes it. Display only (no row click).
 """
 from html import escape
 
 from nicegui import app, ui
 
-import common_price as cp
 import config
 
-PAIR_PATH = "/order-management/pair-star"
 KEY = "common_float"                    # app.storage.user: {"open", "min", "big", "x", "y"}
 
 CSS = """<style>
 .bep-float.cn td.n { text-align: right; }
+.bep-float.cn td { padding: 4px 6px; }
 .bep-float.cn tr.hd td { font-size: 10px; opacity: .55; padding-top: 3px; padding-bottom: 1px; }
 .bep-float.cn .mt { padding: 0 9px 3px; font-size: 11px; }
 </style>"""
 
 
 def ends_html(e, atm=None) -> str:
-    """The ATM strike's CE and PE rows (LTP and the strike's common price; a click adds a Pair card at that price)
-    and, below, whether the ATM-5 / ATM+5 common prices match in whole numbers (friend's check, decision 93)."""
-    if not e and not atm:
+    """The ATM strike's CE and PE rows: the LTP and a Common price that is not the ATM strike's own: the CE row shows
+    the common price of ATM-5, the PE row that of ATM+5 (user, 28 Dec). Below: whether the ATM-5 / ATM+5 common
+    prices match in whole numbers (friend's check, decision 93). Display only."""
+    if not e or not atm:
         return ""
-    out = ""
-    if atm:
-        k, c = int(atm["strike"]), float(atm["common"])
-        price = f"{cp.tick(c):.2f}"
+    k = int(atm["strike"])
 
-        def tr(opt, ltp):
-            v = f"{ltp:.2f}" if isinstance(ltp, (int, float)) else "-"
-            return (f'<tr class="pick near" title="Add a Pair card {k}CE / {k}PE at {price} (not placed: ⚡ on the '
-                    f'card)." onclick="emitEvent(\'cnear_pick\', {{strike: {k}, price: {price}}})">'
-                    f'<td>{k}{opt}</td><td class="n">{v}</td><td class="n">{c:.2f}</td></tr>')
-        head = '<tr class="hd"><td>ATM</td><td class="n">LTP</td><td class="n">Common</td></tr>'
-        out = "<table>" + head + tr("CE", atm.get("ce")) + tr("PE", atm.get("pe")) + "</table>"
-    if e:
-        ok = e["match"]
-        out += ('<div class="mt" title="Common price of ATM-5 and ATM+5: a match means the whole-number parts are '
-                'the same. Display only.">'
-                f'<b style="color:{"#4caf50" if ok else "inherit"}">{"MATCH" if ok else "No match"}</b> '
-                f'({int(e["lo_price"])} vs {int(e["hi_price"])})</div>')
-    return out
+    def tr(opt, ltp, common, end):
+        v = f"{ltp:.2f}" if isinstance(ltp, (int, float)) else "-"
+        return (f'<tr title="Common price of {end}"><td>{k}{opt}</td><td class="n">{v}</td>'
+                f'<td class="n">{common:.2f}</td></tr>')
+    head = '<tr class="hd"><td>ATM</td><td class="n">LTP</td><td class="n">Common</td></tr>'
+    ok = e["match"]
+    return ("<table>" + head + tr("CE", atm.get("ce"), e["lo_price"], f'ATM-5 ({e["lo"]})')
+            + tr("PE", atm.get("pe"), e["hi_price"], f'ATM+5 ({e["hi"]})') + "</table>"
+            '<div class="mt" title="A match means the whole-number parts of the ATM-5 and ATM+5 common prices are '
+            'the same. Display only.">'
+            f'<b style="color:{"#4caf50" if ok else "inherit"}">{"MATCH" if ok else "No match"}</b> '
+            f'({int(e["lo_price"])} vs {int(e["hi_price"])})</div>')
 
 
 def table_html(st: dict) -> str:
@@ -131,19 +125,6 @@ def build(engine):
             _save(s)
             panel.style(f"left:{s['x']}px;top:{s['y']}px")
     ui.on("bep_float_pos", on_pos)
-
-    def on_pick(e):                              # a leg clicked: a Pair card at the common price
-        a = e.args if isinstance(e.args, dict) else {}
-        names = engine.active()
-        if not names or a.get("strike") is None or not a.get("price"):
-            return
-        k, price = int(a["strike"]), float(a["price"])
-        _r, added = engine.add_common_pair(names[0], k, price)
-        ui.notify(f"Pair card {k}CE / {k}PE at {price:.2f} added (not placed: ⚡ on the card)" if added else
-                  f"{k}CE / {k}PE at {price:.2f} is already on Pair & ⭐ (not placed yet)",
-                  type="positive" if added else "info")
-        ui.navigate.to(PAIR_PATH)
-    ui.on("cnear_pick", on_pick)
 
     seen = {"ver": engine.versions.get("cnear"), "slot": engine.cnear.get("slot")}
 

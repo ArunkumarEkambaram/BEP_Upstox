@@ -2011,7 +2011,7 @@ class Engine:
             else:                                     # LTP / POINT -> the exchange SL / the app target (positions.py)
                 params[k], params[k + "_type"] = rule["value"], rule["type"]
         sl_rule = exit_rules.parse(r.get("c_sl"))
-        if exit_rules.ref_of(sl_rule):                # decision 95: the other strike's close is the exit, no trailing
+        if exit_rules.ref_of(sl_rule):                # decision 96: the other strike's close is the exit, no trailing
             params["trail"] = False
         elif sl_rule and sl_rule["type"] == "CANDLE" and tr["on"]:   # trail kept as c_trail; positions.py moves the SL
             app_rules["c_trail"] = self._trail_json(tr)
@@ -2534,7 +2534,7 @@ class Engine:
                         continue                           # not published yet: look again on the next tick
                 refs = {}
                 ref_rules = [x for x in rules if exit_rules.ref_of(x) and int(x.get("tf") or 5) == tf]
-                if ref_rules:                              # decision 95: the other strike's closing minute is needed too
+                if ref_rules:                              # decision 96: the other strike's closing minute is needed too
                     refs = await run.io_bound(trade_tracker.ref_candles, self.client, o, ref_rules, expiries)
                     gone = [k for k in {exit_rules.ref_of(x) for x in ref_rules}
                             if not self._has_candle(refs.get(k), b - timedelta(minutes=1))]
@@ -2607,7 +2607,7 @@ class Engine:
             # level - max_sl (Setup switch OFF = none)
             max_sl = self.candle_safety_pts(cfg)
             c_lvl = float(c_sl["value"])
-            if exit_rules.ref_of(c_sl):               # decision 95: the level is on ANOTHER strike, so the exchange
+            if exit_rules.ref_of(c_sl):               # decision 96: the level is on ANOTHER strike, so the exchange
                 c_lvl = None                          # safety SL-M sits at fill - max_sl of this option instead
                 c_ref = True
         trail = None
@@ -3388,7 +3388,7 @@ class Engine:
                 if kind == "sl":
                     cfg = config.AUTO_ORDER[r["index"]]
                     # the app exits on the close; the exchange safety SL-M at level - max_sl (user, 3 Dec)
-                    ref = bool(exit_rules.ref_of(rule))   # decision 95: level is on another strike
+                    ref = bool(exit_rules.ref_of(rule))   # decision 96: level is on another strike
                     plan.update(max_sl=self.candle_safety_pts(cfg), c_lvl=None if ref else float(rule["value"]),
                                 c_safe=True, c_ref=ref)
             else:

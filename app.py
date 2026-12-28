@@ -1296,7 +1296,7 @@ def rule_dialog(title, kind, current, on_save, on_cancel=None, allow_none=False)
         types = {t: t for t in exit_rules.TYPES}
         if allow_none and kind == "tgt":
             types[exit_rules.NONE] = "None"
-        if kind == "sl":                              # decision 95: exit on ANOTHER strike's candle close
+        if kind == "sl":                              # decision 96: exit on ANOTHER strike's candle close
             types["OTHER"] = "Other strike (candle close above)"
         cur_type = (current or {}).get("type", "CANDLE")
         cur_ref = exit_rules.ref_of(current)
@@ -1837,7 +1837,8 @@ def card_rule_box(name, r, kind, locked):
                     .classes("text-lg font-bold")
                 if editable:
                     v.classes("cursor-pointer")
-                    v.on("click", lambda: rule_dialog(f"{what} (app-watched)", kind, o_rule, on_order_set))
+                    v.on("click", lambda: rule_dialog(f"{what} (app-watched)", kind, o_rule, on_order_set,
+                                                      allow_none=True))
                     if o_rule:
                         ui.button(icon="close", on_click=lambda: on_order_set(None)) \
                             .props("flat dense round size=xs color=red") \
@@ -3335,7 +3336,7 @@ def manual_form(name):
             sl_type = ui.select(exit_rules.FORM_SL, value="DEFAULT", label="Stoploss").classes("w-36")
             sl_val = ui.number("SL value", value=None, min=0, step=0.05).classes("w-28")
             sl_val.bind_visibility_from(sl_type, "value", lambda v: v not in ("DEFAULT", None))
-            other = lambda v: bool(v) and str(v).startswith("OTHER")        # decision 95: SL on another strike
+            other = lambda v: bool(v) and str(v).startswith("OTHER")        # decision 96: SL on another strike
             ref_strike = ui.number("Other strike", value=None, min=0, step=step, format="%.0f").classes("w-28")
             ref_strike.bind_visibility_from(sl_type, "value", other)
             ref_opt = ui.select(["CE", "PE"], value="PE", label="CE / PE").classes("w-24")
@@ -3364,7 +3365,7 @@ def manual_form(name):
             return " · ".join(out)
 
         def opp_leg(_e=None, opt=opt, ref_opt=ref_opt):
-            ref_opt.set_value("PE" if opt.value == "CE" else "CE")      # starts on the opposite leg (decision 95)
+            ref_opt.set_value("PE" if opt.value == "CE" else "CE")      # starts on the opposite leg (decision 96)
         opt.on_value_change(opp_leg)
         opp_leg()
 

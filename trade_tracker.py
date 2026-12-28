@@ -44,7 +44,7 @@ def _instrument_key(client, row, expiry_by_index):
 
 
 def ref_candles(client, row, rules, expiry_by_index) -> dict:
-    """1-minute candles of the OTHER strikes the order's SL rules watch (decision 95): {(strike, opt): candles}.
+    """1-minute candles of the OTHER strikes the order's SL rules watch (decision 96): {(strike, opt): candles}.
     A strike with no instrument / no data is left out (the rule then simply cannot fire)."""
     out = {}
     for rule in rules or []:
