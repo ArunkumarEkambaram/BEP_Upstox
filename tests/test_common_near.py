@@ -118,6 +118,8 @@ class EndsMatchTest(unittest.TestCase):
         html = common_float.table_html(st)
         self.assertIn("No match", html)
         self.assertIn("112 vs 114", html)
+        self.assertIn("MATCH", common_float.table_html(
+            {"slot": at(10, 5), "ends": cn.ends_match(self.rows(112.71, 112.95))}))
 
 
 class EngineTickTest(unittest.TestCase):
@@ -200,12 +202,17 @@ class EngineTickTest(unittest.TestCase):
 class PanelTest(unittest.TestCase):
     def test_html(self):
         self.assertIn("Checks at each 5-min close", common_float.table_html({}))
-        self.assertIn("Nothing within ±10", common_float.table_html({"slot": at(10, 5), "legs": [], "pts": 10}))
-        h = common_float.table_html({"slot": at(10, 5), "pts": 10, "legs": [
-            {"strike": 26000, "opt": "CE", "close": 189.5, "common": 192.02, "diff": -2.52, "src": "close"}]})
-        self.assertIn("26000CE", h)
+        self.assertIn("No common price", common_float.table_html({"slot": at(10, 5), "legs": []}))
+        ends = {"lo": 24950, "hi": 25450, "lo_price": 98.93, "hi_price": 92.43, "match": False}
+        h = common_float.table_html({"slot": at(10, 5), "pts": 10, "legs": [{"strike": 26000}], "ends": ends})
+        self.assertIn("ATM-5", h)
+        self.assertIn("98.93", h)
+        self.assertIn("92.43", h)
+        self.assertIn("No match", h)
+        self.assertNotIn("Diff", h)
+        self.assertNotIn("Close", h)
         self.assertIn("cnear_pick", h)
-        self.assertIn("price: 192.00", h)                              # the Pair price on the 0.05 tick
+        self.assertIn("price: 92.45", h)                               # the Pair price on the 0.05 tick
 
 
 class SettingTest(unittest.TestCase):
