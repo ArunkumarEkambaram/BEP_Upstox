@@ -2,9 +2,9 @@
 common_float.py - the floating "Near common price" panel (user, 9 Dec 2026, decision 73), built like the Near BEP
 mini panel (near_float.py: same look, drag, red / yellow / green buttons, kept per browser, above every page).
 
-Content: Engine.cnear, filled at each 5-minute close by Engine.common_near_tick: every CE / PE leg of ATM +/- 5
-whose close is within +/- COMMON_NEAR_PTS of its strike's common price (frozen value when there is one), closest
-first. It opens by itself when a check finds a leg only with the Common price page's Near alerts ON (decision 76); the header icon opens / closes it. A row click adds a Pair card
+Content (decision 93): the ATM-5 and ATM+5 common prices from Engine.cnear["ends"] and MATCH / No match. The check
+itself (every CE / PE leg of ATM +/- 5 whose close is within +/- COMMON_NEAR_PTS of its strike's common price, frozen
+value when there is one) still runs at each 5-minute close (Engine.common_near_tick) for the Log and toast. It opens by itself when a check finds a leg only with the Common price page's Near alerts ON (decision 76); the header icon opens / closes it. A row click adds a Pair card
 CE / PE of that strike at the common price (like '+ Pair' on the Common price page; nothing is sent).
 """
 from html import escape
@@ -19,57 +19,41 @@ KEY = "common_float"                    # app.storage.user: {"open", "min", "big
 
 CSS = """<style>
 .bep-float.cn { width: 270px; } .bep-float.cn.big { width: 340px; }
-.bep-float.cn td.n { text-align: right; opacity: .75; }
+.bep-float.cn td.n { text-align: right; }
 .bep-float.cn tr.hd td { font-size: 10px; opacity: .55; padding-top: 3px; padding-bottom: 1px; }
 @media (max-width: 600px) { .bep-float.cn { width: 240px; } .bep-float.cn.big { width: 290px; } }
 </style>"""
 
 
-def mini_rows(st: dict) -> list:
-    """Engine.cnear -> [{"opt", "close", "common", "diff", "up", "strike", "price"}] (display strings)."""
-    out = []
-    for x in (st or {}).get("legs") or []:
-        out.append({"opt": f"{x['strike']}{x['opt']}", "close": f"{x['close']:.2f}", "common": f"{x['common']:.2f}",
-                    "diff": f"{x['diff']:+.2f}", "up": x["diff"] >= 0, "strike": int(x["strike"]),
-                    "price": f"{cp.tick(x['common']):.2f}", "src": x.get("src", "")})
-    return out
-
-
 def ends_html(e) -> str:
-    """ATM-5 / ATM+5 common prices and whether their whole numbers match (friend's check, display only)."""
+    """The ATM-5 and ATM+5 rows (strike, common price; a click adds a Pair card at that price) and whether their
+    whole numbers match (friend's check, decision 93)."""
     if not e:
         return ""
     ok = e["match"]
-    return ('<div class="bep-float-foot" style="padding:6px 9px" title="Common price of the two end strikes (ATM-5 and '
-            'ATM+5): a match means the whole-number parts are the same. Display only.">'
-            f'ATM-5 {e["lo"]}: {e["lo_price"]:.2f} · ATM+5 {e["hi"]}: {e["hi_price"]:.2f}<br>'
+
+    def tr(label, k, v):
+        price = f"{cp.tick(v):.2f}"
+        return (f'<tr class="pick near" title="Add a Pair card {k}CE / {k}PE at {price} (not placed: ⚡ on the card)."'
+                f' onclick="emitEvent(\'cnear_pick\', {{strike: {k}, price: {price}}})">'
+                f'<td>{label}</td><td>{k}</td><td class="n">{v:.2f}</td></tr>')
+    head = '<tr class="hd"><td></td><td>Strike</td><td class="n">Common</td></tr>'
+    return ("<table>" + head + tr("ATM-5", e["lo"], e["lo_price"]) + tr("ATM+5", e["hi"], e["hi_price"]) + "</table>"
+            '<div class="bep-float-foot" style="padding:6px 9px" title="Common price of the two end strikes: a match '
+            'means the whole-number parts are the same. Display only.">'
             f'<b style="color:{"#4caf50" if ok else "inherit"}">{"MATCH" if ok else "No match"}</b> '
             f'({int(e["lo_price"])} vs {int(e["hi_price"])})</div>')
 
 
 def table_html(st: dict) -> str:
     st = st or {}
-    pts = f"{st.get('pts', config.COMMON_NEAR_PTS):g}"
     if not st.get("slot"):
         return ('<div class="bep-float-foot" style="padding:8px 9px">Checks at each 5-min close from 09:20 '
-                f'(needs the Upstox connection): legs within ±{pts} of their common price.</div>')
+                '(needs the Upstox connection): common prices of ATM-5 and ATM+5.</div>')
     if st.get("err"):
         return f'<div class="bep-float-foot" style="padding:8px 9px">Not checked: {escape(st["err"])}</div>'
-    rows = mini_rows(st)
-    ends = ends_html(st.get("ends"))
-    if not rows:
-        return (f'<div class="bep-float-foot" style="padding:8px 9px">Nothing within ±{pts} at '
-                f'{st["slot"]:%H:%M}.</div>' + ends)
-
-    def tr(r):
-        cls = "up" if r["up"] else "dn"
-        return (f'<tr class="pick near" title="Add a Pair card {r["strike"]}CE / {r["strike"]}PE at {r["price"]} '
-                f'(not placed: ⚡ on the card). Close from the {"live feed" if r["src"] == "close" else "chain LTP"}."'
-                f' onclick="emitEvent(\'cnear_pick\', {{strike: {r["strike"]}, price: {r["price"]}}})">'
-                f'<td>{r["opt"]}</td><td class="n">{r["close"]}</td><td class="n">{r["common"]}</td>'
-                f'<td class="d {cls}">{r["diff"]}</td></tr>')
-    head = '<tr class="hd"><td>Option</td><td class="n">Close</td><td class="n">Common</td><td class="d">Diff</td></tr>'
-    return "<table>" + head + "".join(tr(r) for r in rows) + "</table>" + ends
+    return ends_html(st.get("ends")) or ('<div class="bep-float-foot" style="padding:8px 9px">No common price for '
+                                         f'ATM-5 / ATM+5 at {st["slot"]:%H:%M}.</div>')
 
 
 def _state() -> dict:
