@@ -602,3 +602,7 @@ User, 17 Dec: in a confirmation dialog (Square off, Cancel order) pressing Enter
 
 ### 94. Manual Entry: Total price on the form (user, 28 Dec)
 User: a strike at 130 with 1 lot should show Rs.8450 (130 x 1 x 65) next to LTP and BEP. A "Total" label on the Manual Entry form (`app.py`, `show_total`) = price x lots x lot size (`config.INDEXES`, NIFTY 65, SENSEX 20). Price = the Limit / Entry price typed (Price, Limit, Stop-limit), else the live LTP (Market). Updates on typing and every second. Display only; no new switch, nothing sent.
+
+
+### 95. Target "None" also on the app-watched Target popup after the order is sent (user, 28 Dec)
+After a trade triggered, clicking the Target value opened "Target (app-watched)" with only LTP / POINT / CANDLE. `rule_dialog` now gets `allow_none=True` there (`app.py`), so "None" removes the target of the placed order (`engine.set_order_custom` already handled it). Target only; the SL popups are unchanged. No new switch.
