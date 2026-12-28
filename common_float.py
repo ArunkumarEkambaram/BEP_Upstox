@@ -18,10 +18,9 @@ PAIR_PATH = "/order-management/pair-star"
 KEY = "common_float"                    # app.storage.user: {"open", "min", "big", "x", "y"}
 
 CSS = """<style>
-.bep-float.cn { width: 270px; } .bep-float.cn.big { width: 340px; }
 .bep-float.cn td.n { text-align: right; }
-.bep-float.cn tr.hd td { font-size: 10px; opacity: .55; padding-top: 3px; padding-bottom: 1px; }
-@media (max-width: 600px) { .bep-float.cn { width: 240px; } .bep-float.cn.big { width: 290px; } }
+.bep-float.cn td.l { font-size: 11px; opacity: .6; }
+.bep-float.cn .mt { padding: 0 9px 3px; font-size: 11px; }
 </style>"""
 
 
@@ -36,10 +35,9 @@ def ends_html(e) -> str:
         price = f"{cp.tick(v):.2f}"
         return (f'<tr class="pick near" title="Add a Pair card {k}CE / {k}PE at {price} (not placed: ⚡ on the card)."'
                 f' onclick="emitEvent(\'cnear_pick\', {{strike: {k}, price: {price}}})">'
-                f'<td>{label}</td><td>{k}</td><td class="n">{v:.2f}</td></tr>')
-    head = '<tr class="hd"><td></td><td>Strike</td><td class="n">Common</td></tr>'
-    return ("<table>" + head + tr("ATM-5", e["lo"], e["lo_price"]) + tr("ATM+5", e["hi"], e["hi_price"]) + "</table>"
-            '<div class="bep-float-foot" style="padding:6px 9px" title="Common price of the two end strikes: a match '
+                f'<td class="l">{label}</td><td>{k}</td><td class="n">{v:.2f}</td></tr>')
+    return ("<table>" + tr("ATM-5", e["lo"], e["lo_price"]) + tr("ATM+5", e["hi"], e["hi_price"]) + "</table>"
+            '<div class="mt" title="Common price of the two end strikes: a match '
             'means the whole-number parts are the same. Display only.">'
             f'<b style="color:{"#4caf50" if ok else "inherit"}">{"MATCH" if ok else "No match"}</b> '
             f'({int(e["lo_price"])} vs {int(e["hi_price"])})</div>')
@@ -156,8 +154,7 @@ def build(engine):
             ui.run_javascript("setTimeout(() => window.bepFloatClamp && window.bepFloatClamp(), 50)")
         table.set_content(table_html(st))
         title.set_text(f"Near common · {st['slot']:%H:%M}" if st.get("slot") else "Near common price")
-        pts = f"{st.get('pts', config.COMMON_NEAR_PTS):g}"
-        foot.set_text((f"±{pts} pts · " + (f"frozen {st['frozen'][:5]}" if st.get("frozen") else "live common")
+        foot.set_text(((f"frozen {st['frozen'][:5]}" if st.get("frozen") else "live common")
                        + (f" · expiry {st['expiry']}" if st.get("expiry") else "")) if st.get("slot") else "")
     apply()
     render(force=True)
