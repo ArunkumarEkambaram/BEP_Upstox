@@ -1296,12 +1296,22 @@ def rule_dialog(title, kind, current, on_save, on_cancel=None, allow_none=False)
         types = {t: t for t in exit_rules.TYPES}
         if allow_none and kind == "tgt":
             types[exit_rules.NONE] = "None"
+        if kind == "sl":                              # decision 96: exit on ANOTHER strike's candle close
+            types["OTHER"] = "Other strike (candle close above)"
         cur_type = (current or {}).get("type", "CANDLE")
+        cur_ref = exit_rules.ref_of(current)
+        if cur_ref:
+            cur_type = "OTHER"
         typ = ui.select(types, value=cur_type if cur_type in types else "CANDLE",
                         label="Type").classes("w-full")
+        ref_strike = ui.number("Other strike", value=cur_ref[0] if cur_ref else None, min=0, step=1,
+                               format="%.0f").classes("w-full")
+        ref_opt = ui.select(["CE", "PE"], value=cur_ref[1] if cur_ref else "PE", label="CE / PE").classes("w-full")
+        for el in (ref_strike, ref_opt):
+            el.bind_visibility_from(typ, "value", lambda v: v == "OTHER")
         tf = ui.select({1: "1 Min", 3: "3 Min", 5: "5 Min"}, value=(current or {}).get("tf") or 5,
                        label="Time frame").classes("w-full")
-        tf.bind_visibility_from(typ, "value", lambda v: v == "CANDLE")
+        tf.bind_visibility_from(typ, "value", lambda v: v in ("CANDLE", "OTHER"))
         val = ui.number("Value", value=(current or {}).get("value") if cur_type != exit_rules.NONE else None,
                         min=0, step=0.05).classes("w-full")
         val.bind_visibility_from(typ, "value", lambda v: v != exit_rules.NONE)
@@ -1310,7 +1320,9 @@ def rule_dialog(title, kind, current, on_save, on_cancel=None, allow_none=False)
         def explain(_=None):
             side = "below" if kind == "sl" else "above"
             sign = "entry \u2212 value" if kind == "sl" else "entry + value"
-            hint.set_text({"CANDLE": f"Exit when a {tf.value}-min candle CLOSES {side} the value (a wick does not exit).",
+            hint.set_text({"OTHER": f"Exit when a {tf.value}-min candle of the OTHER strike CLOSES ABOVE the value (this "
+                                    "option's own price does not decide; the exchange safety SL-M stays).",
+                           "CANDLE": f"Exit when a {tf.value}-min candle CLOSES {side} the value (a wick does not exit).",
                            "LTP": "The value is a price; exit when the price touches it.",
                            "POINT": f"The value is points from entry ({sign}).",
                            exit_rules.NONE: "No target for this order: it exits by the SL, the trailing SL, a manual "
@@ -1328,7 +1340,14 @@ def rule_dialog(title, kind, current, on_save, on_cancel=None, allow_none=False)
             if val.value is None or float(val.value) <= 0:
                 ui.notify("Value must be above 0.", type="negative")
                 return
-            on_save(exit_rules.make_rule(kind, typ.value, float(val.value), tf.value))
+            if typ.value == "OTHER":
+                if not ref_strike.value or float(ref_strike.value) <= 0:
+                    ui.notify("Enter the other strike.", type="negative")
+                    return
+                on_save(exit_rules.make_rule(kind, "CANDLE", float(val.value), tf.value,
+                                             ref={"strike": int(ref_strike.value), "opt": ref_opt.value}))
+            else:
+                on_save(exit_rules.make_rule(kind, typ.value, float(val.value), tf.value))
             dlg.close()
 
         def cancel():
@@ -1744,7 +1763,7 @@ def exchange_sl_text(st):
     if not st:
         return None
     plan = st.get("plan") or {}
-    candle = plan.get("c_lvl") is not None and not plan.get("sl")
+    candle = (plan.get("c_lvl") is not None or plan.get("c_ref")) and not plan.get("sl")
     if st.get("sl_trg") is None:
         if candle and not plan.get("max_sl") and st.get("fill") is not None and not st.get("closed"):
             return ("No exchange SL (safety SL-M OFF on Setup): only the candle close exits", "text-amber-5")
@@ -2734,7 +2753,8 @@ def om_header(title, help_text):
 def sl_warning(rule, ref, ref_name) -> str:
     """Warning text when an SL rule (LTP / CANDLE) is at or above the reference price (entry / LTP / limit),
     i.e. it would exit at once or at the next candle close. "" when fine (POINT is always below the entry)."""
-    if not rule or ref is None or rule.get("type") not in ("LTP", "CANDLE") or rule.get("value") is None:
+    if not rule or ref is None or rule.get("type") not in ("LTP", "CANDLE") or rule.get("value") is None \
+            or exit_rules.ref_of(rule):
         return ""
     v = float(rule["value"])
     if v < ref:
@@ -3316,23 +3336,38 @@ def manual_form(name):
             sl_type = ui.select(exit_rules.FORM_SL, value="DEFAULT", label="Stoploss").classes("w-36")
             sl_val = ui.number("SL value", value=None, min=0, step=0.05).classes("w-28")
             sl_val.bind_visibility_from(sl_type, "value", lambda v: v not in ("DEFAULT", None))
+            other = lambda v: bool(v) and str(v).startswith("OTHER")        # decision 96: SL on another strike
+            ref_strike = ui.number("Other strike", value=None, min=0, step=step, format="%.0f").classes("w-28")
+            ref_strike.bind_visibility_from(sl_type, "value", other)
+            ref_opt = ui.select(["CE", "PE"], value="PE", label="CE / PE").classes("w-24")
+            ref_opt.bind_visibility_from(sl_type, "value", other)
             tgt_type = ui.select(exit_rules.FORM_TGT, value="DEFAULT", label="Target").classes("w-36")
             tgt_val = ui.number("Target value", value=None, min=0, step=0.05).classes("w-28")
             tgt_val.bind_visibility_from(tgt_type, "value", lambda v: v not in ("DEFAULT", exit_rules.NONE, None))
             rule_hint = ui.label("").classes("text-xs opacity-70 self-center")
 
-        def form_rules_text(name=name, sl_type=sl_type, sl_val=sl_val, tgt_type=tgt_type, tgt_val=tgt_val):
+        def form_ref(strike=strike, opt=opt, ref_strike=ref_strike, ref_opt=ref_opt):
+            """The other strike of an OTHER STRIKE SL: the typed one, else this card's own strike (opposite leg)."""
+            return {"strike": ref_strike.value or strike.value, "opt": ref_opt.value}
+
+        def form_rules_text(name=name, sl_type=sl_type, sl_val=sl_val, tgt_type=tgt_type, tgt_val=tgt_val,
+                            form_ref=form_ref):
             cfg = config.AUTO_ORDER[name]
             t_type, t_val = engine.default_target(name, "manual")
             out = []
             for what, kind, typ, val, dflt in (("SL", "sl", sl_type, sl_val, f"Setup {cfg['sl']:g} {cfg['sl_type']}"),
                                                 ("Target", "tgt", tgt_type, tgt_val, f"Setup {t_val:g} {t_type}")):
                 try:
-                    rule = exit_rules.form_rule(kind, typ.value, val.value)
+                    rule = exit_rules.form_rule(kind, typ.value, val.value, form_ref())
                     out.append(f"{what}: " + (exit_rules.describe(rule) if rule else dflt))
                 except ValueError:
                     out.append(f"{what}: enter the value")
             return " · ".join(out)
+
+        def opp_leg(_e=None, opt=opt, ref_opt=ref_opt):
+            ref_opt.set_value("PE" if opt.value == "CE" else "CE")      # starts on the opposite leg (decision 96)
+        opt.on_value_change(opp_leg)
+        opp_leg()
 
         def rule_labels(_e=None, sl_type=sl_type, sl_val=sl_val, tgt_type=tgt_type, tgt_val=tgt_val,
                         rule_hint=rule_hint, form_rules_text=form_rules_text):
@@ -3340,10 +3375,11 @@ def manual_form(name):
                 v = typ.value or ""
                 side = "below" if what == "SL" else "above"
                 lbl = (f"{what} points" if v == "POINT" else f"{what} price (LTP)" if v == "LTP" else
+                       "Other strike closes above" if v.startswith("OTHER") else
                        f"Close {side}" if v.startswith("CANDLE") else f"{what} value")
                 val.props(f'label="{lbl}"')
             rule_hint.set_text(form_rules_text())
-        for el in (sl_type, sl_val, tgt_type, tgt_val):
+        for el in (sl_type, sl_val, tgt_type, tgt_val, ref_strike, ref_opt, strike):
             el.on_value_change(rule_labels)
 
         live = {"key": None, "bep": None, "ltp": None, "busy": False}   # what the LTP / BEP labels show
@@ -3409,14 +3445,14 @@ def manual_form(name):
         mem = f"manual_form:{name}"                     # typed values remembered until a restart / Add
         for el, key in ((strike, "strike"), (opt, "opt"), (lots, "lots"), (mode, "mode"), (trigger, "trigger"),
                         (price, "price"), (sl_type, "sl_type"), (sl_val, "sl_val"), (tgt_type, "tgt_type"),
-                        (tgt_val, "tgt_val")):
+                        (tgt_val, "tgt_val"), (ref_strike, "ref_strike"), (ref_opt, "ref_opt")):
             page_memory.keep(el, mem, key)
         rule_labels()
         opt.on_value_change(get_ltp)
 
         def validated(name=name, step=step, strike=strike, opt=opt, lots=lots, mode=mode, price=price,
                       trigger=trigger, sl_type=sl_type, sl_val=sl_val, tgt_type=tgt_type, tgt_val=tgt_val,
-                      product=product):
+                      product=product, form_ref=form_ref):
             try:
                 k, q = int(strike.value), int(lots.value)
             except (TypeError, ValueError):
@@ -3445,7 +3481,7 @@ def manual_form(name):
                 ui.notify("Stop-limit: the limit price must be at or above the trigger.", type="negative")
                 return None
             try:                                      # SL / Target on the form; Default = Setup (None)
-                sl = exit_rules.form_rule("sl", sl_type.value, sl_val.value)
+                sl = exit_rules.form_rule("sl", sl_type.value, sl_val.value, form_ref())
                 tgt = exit_rules.form_rule("tgt", tgt_type.value, tgt_val.value)
             except ValueError as ex:
                 ui.notify(str(ex), type="negative")

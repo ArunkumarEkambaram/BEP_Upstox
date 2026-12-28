@@ -938,7 +938,7 @@ class Engine:
         warns = []
         sl = exit_rules.parse(r.get("c_sl")) or {"type": cfg.get("sl_type"), "value": cfg.get("sl")}
         if sl.get("type") in ("LTP", "CANDLE") and ltp is not None and sl.get("value") is not None \
-                and float(sl["value"]) >= ltp:
+                and not exit_rules.ref_of(sl) and float(sl["value"]) >= ltp:
             warns.append(f"SL {float(sl['value']):g} is at or above the LTP {ltp:.2f}")
         if exit_rules.is_none(exit_rules.parse(r.get("c_tgt"))) and not self.row_trail(name, r)["on"]:
             warns.append("Target None and trailing SL OFF")
@@ -2011,7 +2011,9 @@ class Engine:
             else:                                     # LTP / POINT -> the exchange SL / the app target (positions.py)
                 params[k], params[k + "_type"] = rule["value"], rule["type"]
         sl_rule = exit_rules.parse(r.get("c_sl"))
-        if sl_rule and sl_rule["type"] == "CANDLE" and tr["on"]:   # trail kept as c_trail; positions.py moves the SL
+        if exit_rules.ref_of(sl_rule):                # decision 96: the other strike's close is the exit, no trailing
+            params["trail"] = False
+        elif sl_rule and sl_rule["type"] == "CANDLE" and tr["on"]:   # trail kept as c_trail; positions.py moves the SL
             app_rules["c_trail"] = self._trail_json(tr)
         bep_val = r["price"]
         if kind == "manual":                          # the strike's BEP (CSV, else calculated), not the entry price
@@ -2530,9 +2532,24 @@ class Engine:
                     candles, _err = await run.io_bound(self.client.fetch_intraday_candles, ik, 1)
                     if not self._has_candle(candles, b - timedelta(minutes=1)):   # the minute closing this bucket
                         continue                           # not published yet: look again on the next tick
+                refs = {}
+                ref_rules = [x for x in rules if exit_rules.ref_of(x) and int(x.get("tf") or 5) == tf]
+                if ref_rules:                              # decision 96: the other strike's closing minute is needed too
+                    refs = await run.io_bound(trade_tracker.ref_candles, self.client, o, ref_rules, expiries)
+                    gone = [k for k in {exit_rules.ref_of(x) for x in ref_rules}
+                            if not self._has_candle(refs.get(k), b - timedelta(minutes=1))]
+                    if gone:
+                        if age >= self.FAST_CANDLE_UNTIL - 30 and o.setdefault("_refwarn", {}).get(tf) != b.isoformat():
+                            o["_refwarn"][tf] = b.isoformat()
+                            txt = ", ".join(f"{k}{p}" for k, p in gone)
+                            self.log(f"{o['index']} {o['strike']}{o['opt']}: no {tf}m candle yet for {txt} "
+                                     "(the other-strike SL cannot decide); the safety SL-M still protects.")
+                            self.notify(f"{o['index']} {o['strike']}{o['opt']}: no candle data for {txt}: "
+                                        "other-strike SL waiting", "warning", f"{o['index']} refwarn {o['id']}")
+                        continue                           # not published yet: look again on the next tick
                 o["_fast"][tf] = b.isoformat()
                 hit = exit_rules.evaluate(st.get("fill"), (st.get("fill_time") or o.get("time", ""))[:8],
-                                          candles, rules, _now(), eod=False)
+                                          candles, rules, _now(), eod=False, ref_candles=refs)
                 if hit and not o.get("c_done") and not st.get("exit_req"):
                     lag = (_now() - b).total_seconds()
                     self._apply_custom_exit(o, hit, how=f" [{lag:.0f} s after the close{src}]")
@@ -2583,12 +2600,16 @@ class Engine:
         tgt = None if p.get("is_tgt") is False else {"type": p.get("tgt_type", cfg.get("tgt_type", "POINT")),
                                                      "value": float(p.get("tgt", cfg.get("tgt")))}
         max_sl = c_lvl = None
+        c_ref = False
         c_sl = exit_rules.parse(app.get("c_sl"))
         if sl is None and c_sl and c_sl.get("type") == "CANDLE" and sig.get("kind") != "opening":
             # CANDLE SL (user, 3 Dec): the app exits on the close; the exchange holds a far safety SL-M at
             # level - max_sl (Setup switch OFF = none)
             max_sl = self.candle_safety_pts(cfg)
             c_lvl = float(c_sl["value"])
+            if exit_rules.ref_of(c_sl):               # decision 96: the level is on ANOTHER strike, so the exchange
+                c_lvl = None                          # safety SL-M sits at fill - max_sl of this option instead
+                c_ref = True
         trail = None
         t = self.app_trail({"c_trail": app.get("c_trail", "")})
         if t:
@@ -2597,7 +2618,7 @@ class Engine:
             trail = {"trigger": float(p.get("trail_trigger", cfg.get("trail_trigger", 20))),
                      "gap": float(p.get("trail_gap", cfg.get("trail_gap", 20))),
                      "step": float(p.get("trail_point", cfg.get("trail_point", 1)) or 1)}
-        return {"sl": sl, "max_sl": max_sl, "c_lvl": c_lvl, "c_safe": True, "tgt": tgt, "trail": trail}
+        return {"sl": sl, "max_sl": max_sl, "c_lvl": c_lvl, "c_safe": True, "c_ref": c_ref, "tgt": tgt, "trail": trail}
 
     @staticmethod
     def candle_safety_pts(cfg):
@@ -3246,9 +3267,10 @@ class Engine:
                     # the trail takes over: the SL rule set before it stops (kept to come back when the trail is
                     # turned off); the exchange SL stays where it is and the trail only raises it
                     plan["sl_prev"] = {"sl": plan.get("sl"), "max_sl": plan.get("max_sl"), "c_sl": o.get("c_sl") or "",
-                                       "c_lvl": plan.get("c_lvl"), "c_safe": plan.get("c_safe")}
+                                       "c_lvl": plan.get("c_lvl"), "c_safe": plan.get("c_safe"),
+                                       "c_ref": plan.get("c_ref")}
                     floor = st.get("sl_trg") or positions.sl_trigger(plan, st.get("fill"))
-                    plan.update(sl=None, max_sl=None, c_lvl=None, floor=floor)
+                    plan.update(sl=None, max_sl=None, c_lvl=None, c_ref=False, floor=floor)
                     o["c_sl"] = ""
                     prev = self.sl_rule_text(plan["sl_prev"])
                     note = f"; it replaces the SL ({prev})" if prev else ""
@@ -3262,7 +3284,7 @@ class Engine:
                 prev = plan.pop("sl_prev", None)
                 if prev is not None:                     # back to the SL set before the trail
                     plan.update(sl=prev.get("sl"), max_sl=prev.get("max_sl"), c_lvl=prev.get("c_lvl"),
-                                c_safe=prev.get("c_safe"))
+                                c_safe=prev.get("c_safe"), c_ref=bool(prev.get("c_ref")))
                     o["c_sl"] = prev.get("c_sl") or ""
                 plan["floor"] = None
                 if was_on and st.get("fill") is not None and (plan.get("sl") or plan.get("max_sl")):
@@ -3366,12 +3388,15 @@ class Engine:
                 if kind == "sl":
                     cfg = config.AUTO_ORDER[r["index"]]
                     # the app exits on the close; the exchange safety SL-M at level - max_sl (user, 3 Dec)
-                    plan.update(max_sl=self.candle_safety_pts(cfg), c_lvl=float(rule["value"]), c_safe=True)
+                    ref = bool(exit_rules.ref_of(rule))   # decision 96: level is on another strike
+                    plan.update(max_sl=self.candle_safety_pts(cfg), c_lvl=None if ref else float(rule["value"]),
+                                c_safe=True, c_ref=ref)
             else:
                 r["c_" + kind] = ""
                 plan[kind] = {"type": rule["type"], "value": float(rule["value"])} if rule else None
                 if kind == "sl":
                     plan["c_lvl"] = None                     # no candle level in charge any more
+                    plan["c_ref"] = False
             if kind == "sl":
                 positions.PositionManager.reset_sl(st)      # move / place the exchange SL on the next tick
             what = "SL" if kind == "sl" else "Target"
