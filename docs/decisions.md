@@ -337,6 +337,8 @@ User, 28 Dec: his friend takes only the ATM+5 and ATM-5 common prices (Black-Sch
 
 **Update, 28 Dec (same day):** the user asked to show the current ATM-5 and ATM+5 values in the popup table "instead of some unknown common value" and to remove the Close and Diff columns. The panel now shows only two rows (ATM-5, ATM+5: strike and common price; a row click still adds a Pair card at that price) and the MATCH / No match line. The per-leg Close / Common / Diff table is gone from the panel; the engine check, Log line, toast and auto-open (decision 73 / 76) still use the legs within the points.
 
+**ATM rows (28 Dec, user: "Option B"):** the two ATM-5 / ATM+5 rows are replaced by the current ATM strike's two rows, `25200CE` and `25200PE` (LTP and the strike's common price; a click adds a Pair card at that price). The MATCH / No match line stays under them, with the whole numbers of ATM-5 and ATM+5 in brackets (`Engine.cnear["atm"]`, `["ends"]`).
+
 **Compact (28 Dec):** the user asked for the popup to be compact / the same size as Near BEP: width 230 px (290 px with the green button, like Near BEP), no header row, a small label column (ATM-5 / ATM+5), the match line and a one-line footer ("live common · expiry ..." / "frozen 09:40").
 
 ## Part 2: feature decisions inherited from BEP-AlgoDelta (up to its PR #49)

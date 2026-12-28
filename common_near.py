@@ -101,6 +101,19 @@ def ends_match(rows, frozen=None):
     return {"lo": lo, "hi": hi, "lo_price": a, "hi_price": b, "match": int(a) == int(b)}
 
 
+def atm_row(rows, frozen=None):
+    """The ATM strike of the table with its CE / PE LTP and its common price (frozen value first, as for the legs):
+    {"strike", "ce", "pe", "common"} or None without an ATM row / common price (decision 93)."""
+    for r in rows or []:
+        if r.get("atm"):
+            f = ((frozen or {}).get("rows") or {}).get(r["strike"])
+            c = (f or {}).get("common") or r.get("common")
+            if not c:
+                return None
+            return {"strike": r["strike"], "ce": r.get("ce"), "pe": r.get("pe"), "common": float(c)}
+    return None
+
+
 def short(leg):
     """'26000CE 189.50 vs 192.00 (-2.50)'."""
     return f"{leg['strike']}{leg['opt']} {leg['close']:.2f} vs {leg['common']:.2f} ({leg['diff']:+.2f})"
