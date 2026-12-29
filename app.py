@@ -3295,11 +3295,14 @@ def manual_form(name):
     with ui.card().classes("w-full"):
         card_title(f"{name} — new manual entry", "add_circle")
         with ui.row().classes("items-end gap-6"):
-            strike = ui.number("Strike", value=None, step=step, precision=0).classes("w-32")   # no pre-fill (user, 1 Dec)
+            strike = ui.number("Strike", value=None, step=step, precision=0).classes("w-32") \
+                .tooltip(f"Strike price to buy: a multiple of {step}. The LTP, BEP and Total below follow it.")   # no pre-fill (user, 1 Dec)
             with ui.column().classes("gap-0"):
                 ui.label("Option").classes("text-xs opacity-70")
-                opt = ui.toggle(["CE", "PE"], value="CE").props("dense no-caps")   # like Order (user, 2 Dec)
-            lots = ui.number("Lots", value=config.AUTO_ORDER[name]["qty"], min=1, step=1, precision=0).classes("w-24")
+                opt = ui.toggle(["CE", "PE"], value="CE").props("dense no-caps") \
+                    .tooltip("CE = Call option, PE = Put option (you BUY this leg).")   # like Order (user, 2 Dec)
+            lots = ui.number("Lots", value=config.AUTO_ORDER[name]["qty"], min=1, step=1, precision=0).classes("w-24") \
+                .tooltip("Number of lots (1 lot = the index lot size).")
             product = ui.select({"I": "Intraday", "D": "Delivery"}, value="I", label="Product").classes("w-28") \
                 .tooltip(f"Intraday (default): exits at the exit time ({config.EOD_EXIT_TIME}, Setup). Delivery "
                          "(decision 77): held overnight; the exchange SL is placed again each morning at its last "
@@ -3308,10 +3311,17 @@ def manual_form(name):
             with ui.column().classes("gap-0"):
                 ui.label("Order").classes("text-xs opacity-70")
                 mode = ui.toggle({"price": "Price", "market": "Market", "limit": "Limit",
-                                  "stoplimit": "Stop-limit"}, value="stoplimit").props("dense no-caps")   # default (PR #40)
-            trigger = ui.number("Trigger (LTP rises to)", value=None, min=0, step=0.05).classes("w-40")
+                                  "stoplimit": "Stop-limit"}, value="stoplimit").props("dense no-caps") \
+                    .tooltip("Price: wait for your price, then buy at market. Market: buy now. Limit: limit order "
+                             "at your price. Stop-limit (default): when the LTP rises to the Trigger, a limit order "
+                             "goes in at the Limit price.")   # default (PR #40)
+            trigger = ui.number("Trigger (LTP rises to)", value=None, min=0, step=0.05).classes("w-40") \
+                .tooltip("Stop-limit: the order is sent when the LTP rises to this price (must be above the LTP). "
+                         "Leaving the box fills the Limit price = trigger + the Setup gap.")
             trigger.bind_visibility_from(mode, "value", lambda v: v == "stoplimit")
-            price = ui.number("Limit price", value=None, min=0, step=0.05).classes("w-32")
+            price = ui.number("Limit price", value=None, min=0, step=0.05).classes("w-32") \
+                .tooltip("Price (and Limit): the entry price; the Entry price is filled with the LTP. "
+                         "Stop-limit: the limit price, at or above the Trigger.")
             price.bind_visibility_from(mode, "value", lambda v: v in ("price", "limit", "stoplimit"))
             mode.on_value_change(lambda e, price=price: price.props(
                 f'label="{"Limit price" if e.value in ("limit", "stoplimit") else "Entry price"}"'))
@@ -3323,28 +3333,41 @@ def manual_form(name):
             with ui.column().classes("gap-0 items-start"):
                 ui.label("LTP").classes("text-xs opacity-70")
                 ltp_lbl = ui.label("--").classes("text-lg font-bold")
+                ltp_lbl.tooltip("Last traded price of this strike, live.")
             with ui.column().classes("gap-0 items-start"):     # PR #48: the strike's BEP, shown only (no check)
                 ui.label("BEP").classes("text-xs opacity-70")
                 with ui.row().classes("items-baseline gap-1 no-wrap"):
                     bep_lbl = ui.label("--").classes("text-lg font-bold")
                     gap_lbl = ui.label("").classes("text-sm")
+                    bep_lbl.tooltip("The strike's BEP (from the CSV, else calculated). Shown only, no check.")
+                    gap_lbl.tooltip("LTP minus BEP: green = LTP above the BEP, red = below.")
             with ui.column().classes("gap-0 items-start"):     # total cost = price x lots x lot size (user, 28 Dec)
                 ui.label("Total").classes("text-xs opacity-70")
                 total_lbl = ui.label("--").classes("text-lg font-bold")
                 total_lbl.tooltip("Price x lots x lot size. Price = the Limit / Entry price you typed, else the LTP.")
         with ui.row().classes("items-end gap-6"):           # SL / Target on the form (user, 8 Dec)
-            sl_type = ui.select(exit_rules.FORM_SL, value="DEFAULT", label="Stoploss").classes("w-36")
-            sl_val = ui.number("SL value", value=None, min=0, step=0.05).classes("w-28")
+            sl_type = ui.select(exit_rules.FORM_SL, value="DEFAULT", label="Stoploss").classes("w-36") \
+                .tooltip("Default = the Setup value. LTP: exit at a price. POINT: points below the entry. "
+                         "CANDLE 1m / 3m / 5m: exit when a candle closes below the value. OTHER STRIKE 3m / 5m: "
+                         "exit when another strike's candle closes above the value.")
+            sl_val = ui.number("SL value", value=None, min=0, step=0.05).classes("w-28") \
+                .tooltip("The SL level or points for the chosen Stoploss type. The value you set is the SL.")
             sl_val.bind_visibility_from(sl_type, "value", lambda v: v not in ("DEFAULT", None))
             other = lambda v: bool(v) and str(v).startswith("OTHER")        # decision 96: SL on another strike
-            ref_strike = ui.number("Other strike", value=None, min=0, step=step, format="%.0f").classes("w-28")
+            ref_strike = ui.number("Other strike", value=None, min=0, step=step, format="%.0f").classes("w-28") \
+                .tooltip("OTHER STRIKE SL: the strike to watch. Empty = this card's own strike (opposite leg).")
             ref_strike.bind_visibility_from(sl_type, "value", other)
-            ref_opt = ui.select(["CE", "PE"], value="PE", label="CE / PE").classes("w-24")
+            ref_opt = ui.select(["CE", "PE"], value="PE", label="CE / PE").classes("w-24") \
+                .tooltip("OTHER STRIKE SL: which leg of that strike to watch (starts on the opposite leg).")
             ref_opt.bind_visibility_from(sl_type, "value", other)
-            tgt_type = ui.select(exit_rules.FORM_TGT, value="DEFAULT", label="Target").classes("w-36")
-            tgt_val = ui.number("Target value", value=None, min=0, step=0.05).classes("w-28")
+            tgt_type = ui.select(exit_rules.FORM_TGT, value="DEFAULT", label="Target").classes("w-36") \
+                .tooltip("Default = the Setup value. LTP: exit at a price. POINT: points above the entry. "
+                         "CANDLE: exit when a candle closes above the value. None: no target.")
+            tgt_val = ui.number("Target value", value=None, min=0, step=0.05).classes("w-28") \
+                .tooltip("The target level or points for the chosen Target type.")
             tgt_val.bind_visibility_from(tgt_type, "value", lambda v: v not in ("DEFAULT", exit_rules.NONE, None))
             rule_hint = ui.label("").classes("text-xs opacity-70 self-center")
+            rule_hint.tooltip("The SL and Target rules that will be used for this order.")
 
         def form_ref(strike=strike, opt=opt, ref_strike=ref_strike, ref_opt=ref_opt):
             """The other strike of an OTHER STRIKE SL: the typed one, else this card's own strike (opposite leg)."""
@@ -3522,9 +3545,12 @@ def manual_form(name):
             product.set_value("I")
             await make_place(name)(r["id"])
         with ui.row().classes("items-center gap-3"):
-            ui.button("LTP", icon="refresh", on_click=get_ltp).props("flat dense")
-            ui.button("Add card", icon="add", on_click=add)
-            ui.button("Add & place", icon="bolt", on_click=add_and_place).props("color=green")
+            ui.button("LTP", icon="refresh", on_click=get_ltp).props("flat dense") \
+                .tooltip("Read the LTP and BEP of this strike now.")
+            ui.button("Add card", icon="add", on_click=add) \
+                .tooltip("Add the card only; nothing is sent. Check Target / SL / Trailing on the card, then press ⚡.")
+            ui.button("Add & place", icon="bolt", on_click=add_and_place).props("color=green") \
+                .tooltip("Add the card and send the order now, in the current order mode (Dry run / Sandbox / Live).")
             ui.button("Clear form", icon="restart_alt",
                       on_click=lambda name=name: page_memory.clear_and_reload(f"manual_form:{name}")) \
                 .props("flat dense no-caps").tooltip("Typed values stay until the app restarts or you Add.")
