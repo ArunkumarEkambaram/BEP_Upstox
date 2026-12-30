@@ -31,6 +31,7 @@ import gift_pages
 import near_bep
 import near_float
 import sniper_float
+import meeting_chart
 import support_chart
 import ticker
 import page_memory
@@ -1280,8 +1281,9 @@ def meeting_page():
             "- **Not the same as Common price:** Common price is the Black-Scholes forecast of this price; "
             "this table is what actually happened. Updates once a minute (3 s after the close). Display only: "
             "no alerts, no orders.\n"
-            "- **Chart:** click a strike or a row to open that strike's 1-minute chart (CE | PE switch) with blue "
-            "diamonds at each meeting and a dashed line at the latest meeting price.").classes("text-sm")
+            "- **Chart:** click a strike or a row to open that strike's chart: the CE candles above the PE "
+            "candles, a candle-size box (1 / 3 / 5 min, opens on 5), a Met dot on both at each meeting, a line at the "
+            "meeting price, the O / H / L / C of both under the mouse, wheel to zoom, Reset chart.").classes("text-sm")
     for name in engine.active():
         with ui.card().classes("w-full"):
             head = ui.label("").classes("text-md font-bold")
@@ -1305,7 +1307,7 @@ def meeting_page():
 
         def open_meeting_chart(e, name=name):
             k = e.args.get("strike")
-            support_chart.open_chart(name, k, "CE", tf=1, meets=lambda: [
+            meeting_chart.open_chart(name, k, meets=lambda: [
                 m for m in (engine.meeting.get(name) or {}).get("log", []) if m["strike"] == int(k)])
         ts.on("chart", open_meeting_chart)
         tl.on("chart", open_meeting_chart)
