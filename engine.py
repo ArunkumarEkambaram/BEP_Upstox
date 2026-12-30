@@ -28,6 +28,7 @@ import gift_nifty
 import market_feed
 import market_utils
 import near_bep
+import meeting
 import sniper
 import notifier
 import page_memory
@@ -84,6 +85,9 @@ class Engine:
         self.option_ltp = {}                                 # (index, strike, opt) -> live LTP for Order Management cards
         self._opt_ltp_busy = False
         self.form_ltp = {}                                   # Manual Entry form's option -> keep-until (monotonic s)
+        self.meeting = {}                                    # name -> CE / PE meeting points (refresh_meeting)
+        self._meeting_slot = {}
+        self._meeting_strikes = {}
         self.sniper = {}                                     # name -> Sniper Levels state (refresh_sniper)
         self.near = {}                                       # name -> BEP Support > Near BEP state (refresh_near_bep)
         self._near_candles = {}                              # instrument key -> (fetched epoch s, 5-min candles)
@@ -103,7 +107,7 @@ class Engine:
         self.events = []                                     # (seq, {"msg", "type", "title"})
         self.event_seq = 0
         self.versions = {k: 0 for k in ("board", "cards", "watch", "orders", "plan", "log", "settings", "bep",
-                                                 "cross", "replay", "broker", "cnear", "levels")}
+                                                 "cross", "replay", "broker", "cnear", "levels", "meeting")}
         self.bep_upload_text = {n: "" for n in config.INDEXES}
         self.scan_timer = None
         self.cnear = {"slot": None, "legs": [], "err": "", "expiry": None, "frozen": None}   # decision 73
@@ -1886,6 +1890,12 @@ class Engine:
             if str(ex) != getattr(self, "_sniper_err", None):
                 self._sniper_err = str(ex)
                 self.log(f"Sniper Levels refresh failed: {ex}")
+        try:
+            await self.refresh_meeting()
+        except Exception as ex:
+            if str(ex) != getattr(self, "_meeting_err", None):
+                self._meeting_err = str(ex)
+                self.log(f"Meeting point refresh failed: {ex}")
         finally:
             self._near_busy = False
 
@@ -1971,6 +1981,54 @@ class Engine:
                 g = picked[slot]
                 rows.append({"opt": slot[0], "side": slot[1]} if g is None else {**g, "side": slot[1]})
             self.sniper[name] = {"rows": rows, "atm": atm, "nifty": nifty, "strikes": ks, "at": now}
+
+    MEETING_DELAY_SEC = 3         # the 1-minute candles are read this long after each minute close
+
+    async def refresh_meeting(self, now=None):
+        """CE / PE meeting points (meeting.py): the CE and PE of ATM -1, ATM, ATM +1 (ATM = the strike nearest NIFTY's
+        09:15 open, fixed for the day, so a late start gives the same strikes) from their 1-minute closes, read once a
+        minute after the close. Rebuilt from today's candles each time, so a late start loses nothing."""
+        if not self.connected:
+            return
+        now = now or _now()
+        day = now.strftime("%Y-%m-%d")
+        if not market_utils.is_trading_day(now) or now.strftime("%H:%M") < config.MARKET_OPEN:
+            return
+        if not market_utils.is_market_open(now) and self.meeting.get("NIFTY"):
+            return
+        for name in self.active():
+            mon = self.monitors.get(name)
+            if not mon or not mon.expiry:
+                continue
+            slot = (day, now.strftime("%H:%M"))
+            if self._meeting_slot.get(name) == slot or now.second < self.MEETING_DELAY_SEC:
+                continue
+            self._meeting_slot[name] = slot
+            cfg = config.INDEXES[name]
+            step = cfg["strike_interval"]
+            fixed = self._meeting_strikes.get(name)
+            if not fixed or fixed[0] != day:
+                nc, _err = await run.io_bound(self.client.fetch_intraday_candles, cfg["index_key"], 1)
+                if not nc:
+                    self._meeting_slot.pop(name, None)
+                    continue
+                atm = int(round(float(nc[0][1]) / step) * step)
+                fixed = self._meeting_strikes[name] = (day, atm, [atm - step, atm, atm + step])
+            mapping, _ = market_utils.option_instrument_keys(self.client, mon.expiry, cfg.get("underlying_key"))
+            data, ltps = {}, {}
+            for k in fixed[2]:
+                legs = {}
+                for o in ("CE", "PE"):
+                    ik = ((mapping or {}).get(k) or {}).get(o)
+                    cand = None
+                    if ik:
+                        cand, _err = await run.io_bound(self.client.fetch_intraday_candles, ik, 1)
+                    legs[o] = meeting.closes(cand, now)
+                    ltps[(k, o)] = self.option_ltp.get((name, k, o))
+                data[k] = (legs["CE"], legs["PE"])
+            summary, log = meeting.build(data, ltps, config.MEETING_SIDEWAYS_N, config.MEETING_SIDEWAYS_MIN)
+            self.meeting[name] = {"summary": summary, "log": log, "atm": fixed[1], "strikes": fixed[2], "at": now}
+            self.bump("meeting")
 
     ROUND_SLOW_SEC = 3.0          # a 2 s round longer than this is counted as slow
     ROUND_GAP_SEC = 4.0           # a gap between two LTP reads longer than this is reported

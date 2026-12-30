@@ -87,6 +87,10 @@ GIFT_EXPIRY_WEEKDAY = 1
 GIFT_GAP_SAVE_SECONDS = 300
 # BEP Support > Near BEP: strikes compared around ATM (5 / 7 / 9 / 11 = ATM +- 2 .. 5); saved ("near_strikes")
 NEAR_BEP_STRIKES = 5
+# BEP Support > CE / PE meeting (meeting.py, decision 99): "sideways?" tag = this many crossings within this many
+# minutes; saved ("meeting_sideways_n" / "meeting_sideways_min")
+MEETING_SIDEWAYS_N = 3
+MEETING_SIDEWAYS_MIN = 15
 
 # BEP Support strike chart popup (support_chart.py): click a strike on the Support board, BEP Pair cross or
 # Near BEP. Today's candles are fetched again at most every CHART_REFRESH_SECONDS while the popup is open; the

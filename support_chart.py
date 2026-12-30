@@ -22,6 +22,7 @@ from engine import engine
 IST = market_utils.IST
 UP, DOWN = "#089981", "#f23645"                 # TradingView-like candle colours
 BEP_COLOUR, FAIL_COLOUR, FOCUS_COLOUR = "#9c27b0", "#ef5350", "#f59e0b"
+MEET_COLOUR = "#2196f3"                         # CE / PE meeting points (blue diamonds, dashed line at the latest)
 TEXT, GRID = "#8a8f98", "rgba(138,143,152,0.18)"
 TF_CHOICES = {1: "1m", 3: "3m", 5: "5m"}
 SUPPORT_TF = 5                                  # the Support board's candles
@@ -65,7 +66,7 @@ def with_ltp(candles: list, ltp, tf: int, now: datetime) -> list:
     return candles[:-1] + [[last[0], last[1], max(last[2], ltp), min(last[3], ltp), ltp, last[5]]]
 
 
-def chart_options(candles: list, bep, rows: list, focus: str = None) -> dict:
+def chart_options(candles: list, bep, rows: list, focus: str = None, meets: list = None) -> dict:
     """ECharts option for one option's candles. candles = [[ts, o, h, l, c, vol], ...] oldest first; rows = its
     support rows ({time, state, rule, active_flush_low, fail_time}); focus = the clicked row's time."""
     cats = [hhmm(c[0]) for c in candles]
@@ -105,6 +106,19 @@ def chart_options(candles: list, bep, rows: list, focus: str = None) -> dict:
                  "lineStyle": {"color": FAIL_COLOUR, "type": "dashed", "width": 1.5},
                  "label": {"formatter": f"fail {float(fl):.2f}", "color": FAIL_COLOUR, "position": "end"}},
                 {"coord": [end, round(float(fl), 2)]}])
+    for m in meets or []:                       # CE / PE meeting points (meeting.py, decision 99)
+        at = bucket(m["time"], cats)
+        levels.append(float(m["price"]))
+        if at is not None:
+            points.append({"name": f"CE = PE meeting {m['price']:.2f} at {m['time']}", "coord": [at, round(m["price"], 2)],
+                           "value": "M", "symbol": "diamond", "symbolSize": 16 if m.get("latest") else 12,
+                           "itemStyle": {"color": MEET_COLOUR if m.get("latest") else MEET_COLOUR + "99"},
+                           "label": {"show": True, "color": "#fff", "fontSize": 9}})
+        if m.get("latest"):
+            mark_lines.append({"yAxis": round(m["price"], 2), "name": "Meeting",
+                               "lineStyle": {"color": MEET_COLOUR, "width": 1.5, "type": "dashed"},
+                               "label": {"formatter": f"Meeting {m['price']:.2f}", "color": "#fff",
+                                         "backgroundColor": MEET_COLOUR, "padding": [2, 4], "position": "insideEndTop"}})
     if candles:
         last = candles[-1]
         mark_lines.append({"yAxis": round(last[4], 2), "name": "LTP",
@@ -157,7 +171,7 @@ def summary(candles: list, bep, opt: str, strike) -> str:
     return s
 
 
-def open_chart(name: str, strike, opt: str, focus: str = None, tf=None):
+def open_chart(name: str, strike, opt: str, focus: str = None, tf=None, meets=None):
     """The popup. Built on the page layout (not inside a table row), so a table redraw can't close it."""
     try:
         strike = int(float(strike))
@@ -198,7 +212,8 @@ def open_chart(name: str, strike, opt: str, focus: str = None, tf=None):
                                datetime.now(IST))
         rows = d["rows"]                                    # that option's support rows (Engine.chart_data)
         chart.options.clear()
-        chart.options.update(chart_options(candles, d["bep"], rows, state["focus"] if state["opt"] == opt else None))
+        chart.options.update(chart_options(candles, d["bep"], rows, state["focus"] if state["opt"] == opt else None,
+                                           meets() if meets else None))
         chart.update()
         day = "replay " + d["day"] if d["replay"] else "today"
         title.set_text(f"{name} {strike} {state['opt']} · {TF_CHOICES[state['tf']]} · {day}")
@@ -209,6 +224,7 @@ def open_chart(name: str, strike, opt: str, focus: str = None, tf=None):
                       + f"{n} support row(s) on this option (▲ under the candle: green held, red failed"
                       + (", amber = the row you clicked" if state["focus"] and state["opt"] == opt else "")
                       + "; dashed = its fail level). "
+                      + ("Blue diamonds = CE / PE meeting points of this strike (dashed line = the latest). " if meets else "")
                       + ("Live: the last candle follows the LTP; candles re-read every "
                          f"{config.CHART_REFRESH_SECONDS} s. " if live() else
                          "Replayed day. " if d["replay"] else "Market closed: last candles. ")

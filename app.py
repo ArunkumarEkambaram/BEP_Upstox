@@ -113,6 +113,7 @@ SUPPORT_SUB = [
     (SUPPORT_ROOT + "/board", "stacked_line_chart", "Support board", "board"),
     (SUPPORT_ROOT + "/pair-cross", "call_split", "BEP Pair cross", "cross"),
     (SUPPORT_ROOT + "/near-bep", "my_location", "Near BEP", "near"),
+    (SUPPORT_ROOT + "/meeting", "swap_calls", "CE / PE meeting", None),    # meeting.py (decision 99)
 ]
 BS_ROOT = "/black-scholes"
 # Black-Scholes sub-pages (read-only calculator, bs_pages.py): (path, icon, label, badge key; None = no badge).
@@ -123,7 +124,7 @@ BS_SUB = [
 ]
 NAV = [
     ("/", "space_dashboard", "Dashboard"),
-    (SUPPORT_ROOT, "stacked_line_chart", "BEP Support"),    # expandable group of SUPPORT_SUB
+    (SUPPORT_ROOT, "stacked_line_chart", "Strike Signals"),    # expandable group of SUPPORT_SUB
     (BS_ROOT, "functions", "Black-Scholes"),                # expandable group of BS_SUB
     (gift_pages.PATH, "public", "GIFT → NIFTY"),            # GIFT level <-> NIFTY level (gift_pages.py)
     (OM_ROOT, "tune", "Order Management"),             # expandable group of OM_SUB
@@ -634,7 +635,7 @@ def root():
 
     routes = {path: page(path, b) for path, b in (
         ("/", dashboard_page), (SUPPORT_SUB[0][0], support_page), (SUPPORT_SUB[1][0], pair_cross_page),
-        (SUPPORT_SUB[2][0], near_bep_page),
+        (SUPPORT_SUB[2][0], near_bep_page), (SUPPORT_SUB[3][0], meeting_page),
         (BS_SUB[0][0], bs_pages.strike_page), (BS_SUB[1][0], common_pages.common_page),
         (BS_SUB[2][0], level_pages.levels_page),
         (OM_SUB[0][0], pair_star_page), (OM_SUB[1][0], manual_page),
@@ -1039,7 +1040,7 @@ def alerts_switch(kind: str):
 
 
 def support_page():
-    support_toolbar("BEP Support — Support board")
+    support_toolbar("Strike Signals — Support board")
     support_tf_bar()
     with ui.row().classes("w-full items-center gap-6"):
         add_cards_switch("star")
@@ -1156,7 +1157,7 @@ def near_bep_page():
             settings_store.save()
             engine.log(f"Near BEP: comparing {e.value} strikes (ATM ± {near_bep.each_side()}).")
     with ui.row().classes("w-full items-center justify-between"):
-        ui.label("BEP Support — Near BEP").classes("text-2xl font-bold page-title")
+        ui.label("Strike Signals — Near BEP").classes("text-2xl font-bold page-title")
         ui.button("Mini panel", icon="picture_in_picture_alt", on_click=lambda: float_toggle()) \
             .props("dense flat no-caps").tooltip("Open / close the floating Near BEP panel (stays on every page; "
                                                  "also the 📍 icon in the header)")
@@ -1205,8 +1206,134 @@ def near_bep_page():
         ui.timer(2.0, render)
 
 
+MEETING_COLUMNS = [
+    {"name": "time", "label": "Met at", "field": "time", "align": "left"},
+    {"name": "strike", "label": "Strike", "field": "strike", "align": "left"},
+    {"name": "price", "label": "Meeting price", "field": "price", "align": "right"},
+    {"name": "move", "label": "Crossing", "field": "move", "align": "left"},
+    {"name": "nth", "label": "# today", "field": "nth", "align": "right"},
+    {"name": "note", "label": "", "field": "note", "align": "left"},
+]
+MEETING_SUM_COLUMNS = [
+    {"name": "strike", "label": "Strike", "field": "strike", "align": "left"},
+    {"name": "last", "label": "Latest meeting", "field": "last", "align": "left"},
+    {"name": "count", "label": "Meetings today", "field": "count", "align": "right"},
+    {"name": "now", "label": "CE / PE now", "field": "now", "align": "left"},
+    {"name": "trend", "label": "After the meeting", "field": "trend", "align": "left"},
+    {"name": "side", "label": "Market", "field": "side", "align": "left"},
+]
+
+
+def meeting_rows(st):
+    """Engine.meeting[name] -> (summary rows, meeting log rows) for the CE / PE meeting page."""
+    summ = []
+    for r in st.get("summary", []):
+        last = r["last"]
+        tr = {"up": "NIFTY moving UP (CE above)", "down": "NIFTY moving DOWN (PE above)"}.get(r["trend"], "--")
+        summ.append({"id": r["strike"], "strike": r["strike"],
+                     "last": f"{last['price']:.2f} at {last['time']}" if last else "no meeting yet",
+                     "count": r["count"],
+                     "now": f"{r['ce']:.2f} / {r['pe']:.2f}" if r["ce"] is not None and r["pe"] is not None else "--",
+                     "trend": tr if last else "--", "tcls": r["trend"] or "",
+                     "side": "Sideways?" if r["sideways"] else "", })
+    log = []
+    for i, r in enumerate(st.get("log", [])):
+        mv = f"{r['from']} above \u2192 {r['to']} above" if r["from"] and r["to"] else "CE = PE exactly"
+        log.append({"id": i, "time": r["time"], "strike": r["strike"], "price": f"{r['price']:.2f}", "move": mv,
+                    "nth": r["nth"], "note": "latest" if r["latest"] else "", "latest": r["latest"]})
+    return summ, log
+
+
+def meeting_page():
+    def set_cfg(attr, key, lo, hi):
+        def f(e):
+            try:
+                v = int(e.value)
+            except (TypeError, ValueError):
+                return
+            if lo <= v <= hi and v != getattr(config, attr):
+                setattr(config, attr, v)
+                settings_store.save()
+                engine.log(f"CE / PE meeting: sideways tag = {config.MEETING_SIDEWAYS_N} meetings within "
+                           f"{config.MEETING_SIDEWAYS_MIN} min.")
+                engine._meeting_slot.clear()          # rebuild at the next second
+        return f
+    ui.label("Strike Signals — CE / PE meeting").classes("text-2xl font-bold page-title")
+    with ui.row().classes("w-full items-center gap-4"):
+        ui.number("Sideways: meetings", value=config.MEETING_SIDEWAYS_N, min=2, max=20, step=1, format="%d",
+                  on_change=set_cfg("MEETING_SIDEWAYS_N", "n", 2, 20)).classes("w-40") \
+            .tooltip("Default 3. The Market column shows 'Sideways?' when a strike met this many times ... (saved)")
+        ui.number("... within minutes", value=config.MEETING_SIDEWAYS_MIN, min=2, max=120, step=1, format="%d",
+                  on_change=set_cfg("MEETING_SIDEWAYS_MIN", "min", 2, 120)).classes("w-40") \
+            .tooltip("Default 15. ... within this many minutes of each other (saved)")
+    with ui.expansion("How to use \u00b7 the rule", icon="help_outline").classes("w-full"):
+        ui.markdown(
+            "- **Meeting point** = the price at which the CE and PE of one strike become equal (NIFTY is near that strike).\n"
+            "- **Strikes:** ATM, one above and one below. ATM = the strike nearest NIFTY's 09:15 open, fixed for the day "
+            "(the same strikes whenever the app starts; today's candles are read again, so a late start loses nothing).\n"
+            "- **Detection:** on every 1-minute close, Gap = CE \u2212 PE. A change of sign = they met. "
+            "Meeting price = CE0 + (CE1 \u2212 CE0) \u00d7 Gap0 / (Gap0 \u2212 Gap1), 0 = the minute before, 1 = after. "
+            "Gap exactly 0 = they met at that price. A minute where a leg has no candle is skipped.\n"
+            "- **Reading it:** after the meeting, CE above the meeting price = NIFTY moving up; PE above = moving down. "
+            "Use the latest meeting of a strike. It is not known in the morning; some days a strike never meets.\n"
+            "- **Sideways?** = several meetings close together (boxes above, defaults 3 within 15 min).\n"
+            "- **Not the same as Common price:** Common price is the Black-Scholes forecast of this price; "
+            "this table is what actually happened. Updates once a minute (3 s after the close). Display only: "
+            "no alerts, no orders.\n"
+            "- **Chart:** click a strike or a row to open that strike's 1-minute chart (CE | PE switch) with blue "
+            "diamonds at each meeting and a dashed line at the latest meeting price.").classes("text-sm")
+    for name in engine.active():
+        with ui.card().classes("w-full"):
+            head = ui.label("").classes("text-md font-bold")
+            ts = ui.table(columns=MEETING_SUM_COLUMNS, rows=[], row_key="id").classes("w-full").props("dense flat")
+            ts.add_slot("body", """
+                <q-tr :props="props" :style="props.row.side ? {backgroundColor: 'rgba(245,158,11,0.16)'} : {}">
+                  <q-td key="strike" :props="props"><span class="text-weight-bold cursor-pointer" @click="$parent.$emit('chart', props.row)">{{ props.row.strike }}<q-icon name="candlestick_chart" size="15px" class="q-ml-xs opacity-60"/><q-tooltip>Open the chart with this strike's meeting points</q-tooltip></span></q-td>
+                  <q-td key="last" :props="props">{{ props.row.last }}</q-td>
+                  <q-td key="count" :props="props">{{ props.row.count }}</q-td>
+                  <q-td key="now" :props="props">{{ props.row.now }}</q-td>
+                  <q-td key="trend" :props="props" :class="props.row.tcls === 'up' ? 'text-green-5 text-weight-bold' : (props.row.tcls === 'down' ? 'text-red-5 text-weight-bold' : '')">{{ props.row.trend }}</q-td>
+                  <q-td key="side" :props="props" class="text-amber-5 text-weight-bold">{{ props.row.side }}</q-td>
+                </q-tr>""")
+            ui.label("Every meeting today, newest first").classes("text-sm font-bold q-mt-md")
+            tl = ui.table(columns=MEETING_COLUMNS, rows=[], row_key="id").classes("w-full").props("dense flat")
+            tl.add_slot("body", """
+                <q-tr :props="props" :class="props.row.latest ? 'text-weight-bold cursor-pointer' : 'cursor-pointer'" @click="$parent.$emit('chart', props.row)">
+                  <q-td v-for="c in props.cols" :key="c.name" :props="props">{{ c.value }}</q-td>
+                </q-tr>""")
+            note = ui.label("").classes("text-xs opacity-60")
+
+        def open_meeting_chart(e, name=name):
+            k = e.args.get("strike")
+            support_chart.open_chart(name, k, "CE", tf=1, meets=lambda: [
+                m for m in (engine.meeting.get(name) or {}).get("log", []) if m["strike"] == int(k)])
+        ts.on("chart", open_meeting_chart)
+        tl.on("chart", open_meeting_chart)
+
+        def render(name=name, head=head, ts=ts, tl=tl, note=note):
+            st = engine.meeting.get(name) or {}
+            if not st:
+                head.set_text(f"{name} — waiting for the 09:15 candle and the minute candles"
+                              + ("" if engine.connected else " (connect on Setup)"))
+                ts.rows, tl.rows = [], []
+                ts.update()
+                tl.update()
+                return
+            ks = st["strikes"]
+            head.set_text(f"{name} · strikes {ks[0]}, {ks[1]}, {ks[2]} (ATM {st['atm']} at the 09:15 open) · "
+                          f"updated {st['at']:%H:%M:%S}")
+            summ, log = meeting_rows(st)
+            ts.rows, tl.rows = summ, log
+            ts.update()
+            tl.update()
+            note.set_text("" if log else "No CE / PE meeting yet today at these strikes."
+                          if market_utils.is_market_open() else "Market closed: the last values are shown.")
+        render()
+        when_changed(["meeting"], render, 2.0)
+
+
 def pair_cross_page():
-    support_toolbar("BEP Support — BEP Pair cross")
+    support_toolbar("Strike Signals — BEP Pair cross")
     tol, n_touch = getattr(config, "BEP_CROSS_TOUCH_TOL", 1.0), getattr(config, "BEP_CROSS_TOUCH_CANDLES", 3)
     itm = getattr(config, "BEP_CROSS_ITM_STRIKES", 2)
     ui.label(f"5-min candles, ATM = strike nearest NIFTY's close. A row = on this candle one leg closed ABOVE its BEP (the "
