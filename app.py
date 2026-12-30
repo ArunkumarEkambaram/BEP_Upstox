@@ -30,6 +30,7 @@ import level_pages
 import gift_pages
 import near_bep
 import near_float
+import sniper_float
 import support_chart
 import ticker
 import page_memory
@@ -475,6 +476,10 @@ def root():
         ui.button(icon="join_inner", on_click=lambda: common_float_toggle(), color=None) \
             .props("flat round dense").tooltip("Near common price panel (open / close): legs near their common "
                                                "price at each 5-min close; opens by itself only with Near alerts ON")
+        ui.button(icon="gps_fixed", on_click=lambda: sniper_float_toggle(), color=None) \
+            .props("flat round dense").tooltip("Sniper Levels panel (open / close): CE / PE nearest their strike's "
+                                               "Sniper Level = (PDC of the CE 2 strikes above + PDC of the PE 2 "
+                                               "strikes below) / 2")
         ui.button(icon="contrast", on_click=lambda: apply_theme(
             themes.toggled(theme_name(), app.storage.user.get("light_theme"))), color=None).props("flat round dense") \
             .tooltip("Light / dark (the light theme is chosen on Setup › Appearance)")
@@ -643,6 +648,7 @@ def root():
     ui.sub_pages(routes).classes("w-full")
     FLOAT_TOGGLE[ui.context.client] = near_float.build(engine)   # the floating Near BEP panel (all pages)
     COMMON_TOGGLE[ui.context.client] = common_float.build(engine)  # Near common price panel (decision 73)
+    SNIPER_TOGGLE[ui.context.client] = sniper_float.build(engine)  # Sniper Levels panel (decision 98)
 
 
 # ====================================================================== Dashboard
@@ -1093,6 +1099,14 @@ FLOAT_TOGGLE = weakref.WeakKeyDictionary()               # browser tab (client) 
 
 
 COMMON_TOGGLE = weakref.WeakKeyDictionary()              # browser tab -> open / close its Near common price panel
+
+
+SNIPER_TOGGLE = weakref.WeakKeyDictionary()              # browser tab -> open / close its Sniper Levels panel
+
+
+def sniper_float_toggle():
+    """Header gps_fixed icon: opens / closes this tab's Sniper Levels panel (sniper_float.py, decision 98)."""
+    SNIPER_TOGGLE.get(ui.context.client, lambda: None)()
 
 
 def common_float_toggle():

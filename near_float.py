@@ -170,7 +170,7 @@ def build(engine):
 
     def on_pos(e):
         a = e.args if isinstance(e.args, dict) else {}
-        if a.get("id", "near") != "near":            # another floating panel moved (common_float.py)
+        if a.get("id", "near") != "near":            # another floating panel moved (common_float.py / sniper_float.py)
             return
         if "x" in a and "y" in a:
             s["x"], s["y"] = int(a["x"]), int(a["y"])

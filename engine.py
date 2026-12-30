@@ -28,6 +28,7 @@ import gift_nifty
 import market_feed
 import market_utils
 import near_bep
+import sniper
 import notifier
 import page_memory
 import positions
@@ -83,6 +84,7 @@ class Engine:
         self.option_ltp = {}                                 # (index, strike, opt) -> live LTP for Order Management cards
         self._opt_ltp_busy = False
         self.form_ltp = {}                                   # Manual Entry form's option -> keep-until (monotonic s)
+        self.sniper = {}                                     # name -> Sniper Levels state (refresh_sniper)
         self.near = {}                                       # name -> BEP Support > Near BEP state (refresh_near_bep)
         self._near_candles = {}                              # instrument key -> (fetched epoch s, 5-min candles)
         self._chart_candles = {}                             # (key, tf, day) -> (fetched epoch s, candles): strike charts
@@ -1878,6 +1880,12 @@ class Engine:
             if str(ex) != getattr(self, "_near_err", None):
                 self._near_err = str(ex)
                 self.log(f"Near BEP refresh failed: {ex}")
+        try:
+            await self.refresh_sniper()
+        except Exception as ex:
+            if str(ex) != getattr(self, "_sniper_err", None):
+                self._sniper_err = str(ex)
+                self.log(f"Sniper Levels refresh failed: {ex}")
         finally:
             self._near_busy = False
 
@@ -1932,6 +1940,37 @@ class Engine:
                         last = {**last, "c": fc, "feed": True}
                 rows.append({**g, "side": slot[1], "last": last, "forming": near_bep.with_ltp(forming, g["ltp"])})
             self.near[name] = {"rows": rows, "atm": atm, "nifty": nifty, "strikes": ks, "at": now}
+
+    async def refresh_sniper(self, now=None):
+        """Sniper Levels (sniper.py): for the ATM +- Near BEP strikes, level(K) from the PDCs of the CE / PE `OFFSET`
+        strikes away; the strike's own CE / PE LTPs (the 2 s option LTPs) are compared with it and picked like Near
+        BEP (closest above / below). PDCs are cached for the day, so no extra calls once they are known."""
+        if not self.connected:
+            return
+        now = now or _now()
+        if not market_utils.is_market_open(now) and self.sniper:
+            return
+        for name in self.active():
+            nifty, mon = self.ltp.get(name), self.monitors.get(name)
+            if not nifty or not mon or not mon.expiry:
+                continue
+            step = config.INDEXES[name]["strike_interval"]
+            under = config.INDEXES[name].get("underlying_key")
+            atm, ks = near_bep.atm_strikes(nifty, step)
+            legs = []
+            for k in ks:
+                try:
+                    lv = await run.io_bound(sniper.get_level, self.client, mon.expiry, k, step, name, under)
+                except Exception:
+                    lv = None
+                for o in ("CE", "PE"):
+                    legs.append({"strike": k, "opt": o, "ltp": self.option_ltp.get((name, k, o)), "bep": lv})
+            picked = near_bep.pick(legs)
+            rows = []
+            for slot in near_bep.SLOTS:
+                g = picked[slot]
+                rows.append({"opt": slot[0], "side": slot[1]} if g is None else {**g, "side": slot[1]})
+            self.sniper[name] = {"rows": rows, "atm": atm, "nifty": nifty, "strikes": ks, "at": now}
 
     ROUND_SLOW_SEC = 3.0          # a 2 s round longer than this is counted as slow
     ROUND_GAP_SEC = 4.0           # a gap between two LTP reads longer than this is reported
