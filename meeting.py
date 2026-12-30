@@ -1,0 +1,114 @@
+"""
+meeting.py - CE / PE meeting point (user, 30 Dec 2026): the price at which the CE and PE of one strike become equal,
+measured from the real 1-minute closes (Common price is the Black-Scholes forecast of it; this is what happened).
+
+On every 1-minute close, Gap = CE - PE. When the gap changes sign, the two prices have met:
+    meeting price = CE0 + (CE1 - CE0) x Gap0 / (Gap0 - Gap1)      (0 = minute before, 1 = minute after)
+A gap of exactly zero is a meeting at that price. A missing minute (one leg has no candle) is skipped: the nearest
+minutes that both legs have are used. After a meeting, CE above the meeting price = NIFTY moving up, PE above = down.
+Several crossings close together = sideways. Pure helpers; the engine fetches the candles (Engine.refresh_meeting).
+Display only: no alerts, no orders.
+"""
+from datetime import datetime, timedelta
+
+SIDEWAYS_N = 3            # defaults: this many crossings ...
+SIDEWAYS_MIN = 15         # ... within this many minutes = "sideways?"
+
+
+def _sign(g):
+    return (g > 0) - (g < 0)
+
+
+def closes(candles, now=None):
+    """{"HH:MM": close} of the CLOSED 1-minute candles (the forming one is left out). Candle = [ts, o, h, l, c, ...]."""
+    out = {}
+    for c in candles or []:
+        try:
+            ts = str(c[0])
+            start = datetime.fromisoformat(ts[:19])
+            if now is not None and start + timedelta(minutes=1) > now.replace(tzinfo=None):
+                continue
+            out[ts[11:16]] = float(c[4])
+        except (TypeError, ValueError, IndexError):
+            continue
+    return out
+
+
+def meeting_price(ce0, ce1, gap0, gap1):
+    """CE0 + (CE1 - CE0) x Gap0 / (Gap0 - Gap1); None when the gaps do not change sign."""
+    if gap0 == gap1 or _sign(gap0) == _sign(gap1) and gap0 != 0:
+        return None
+    return round(ce0 + (ce1 - ce0) * gap0 / (gap0 - gap1), 2)
+
+
+def crossings(ce, pe):
+    """ce, pe: {"HH:MM": close}. Meetings in time order: {"time", "price", "from", "to", "exact"} where from / to is
+    the leg that was above before / after ("CE" or "PE"; to = None at an exact zero that has not moved on yet)."""
+    out = []
+    last_sign = 0           # sign of the last non-zero gap
+    last = None             # (minute, ce, gap) of the previous common minute
+    zero_open = False       # an exact-zero meeting was recorded and the gap has not left zero yet
+    for m in sorted(set(ce) & set(pe)):
+        g = round(ce[m] - pe[m], 4)
+        s = _sign(g)
+        if s == 0:
+            if not zero_open:
+                out.append({"time": m, "price": round(ce[m], 2), "from": _name(last_sign), "to": None, "exact": True})
+            zero_open = True
+        else:
+            if zero_open:
+                out[-1]["to"] = _name(s)                      # the zero met: the side it went on to
+                if last_sign and s == last_sign:
+                    out[-1]["to"] = _name(s)                  # touched and went back: still one meeting
+            elif last_sign and s != last_sign and last:
+                p = meeting_price(last[1], ce[m], last[2], g)
+                if p is not None:
+                    out.append({"time": m, "price": p, "from": _name(last_sign), "to": _name(s), "exact": False})
+            last_sign = s
+            zero_open = False
+        last = (m, ce[m], g)
+    return out
+
+
+def _name(s):
+    return "CE" if s > 0 else "PE" if s < 0 else None
+
+
+def sideways(times, n=SIDEWAYS_N, minutes=SIDEWAYS_MIN):
+    """True when n crossings fall within `minutes` of each other (times = "HH:MM" strings)."""
+    mins = sorted(int(t[:2]) * 60 + int(t[3:5]) for t in times)
+    n = max(2, int(n))
+    return any(mins[i + n - 1] - mins[i] <= minutes for i in range(len(mins) - n + 1))
+
+
+def trend(meet_price, ce_ltp, pe_ltp):
+    """"up" when the CE is above the meeting price (and the PE is not), "down" for the PE; with both or neither
+    above, the bigger of the two decides; None when it cannot be told."""
+    if meet_price is None or ce_ltp is None or pe_ltp is None:
+        return None
+    c, p = ce_ltp > meet_price, pe_ltp > meet_price
+    if c and not p:
+        return "up"
+    if p and not c:
+        return "down"
+    if ce_ltp == pe_ltp:
+        return None
+    return "up" if ce_ltp > pe_ltp else "down"
+
+
+def build(strikes_data, ltps, n=SIDEWAYS_N, minutes=SIDEWAYS_MIN):
+    """strikes_data: {strike: (ce_closes, pe_closes)}; ltps: {(strike, opt): ltp}.
+    -> (summary rows per strike, every meeting newest first)."""
+    summary, log = [], []
+    for k in sorted(strikes_data):
+        ce, pe = strikes_data[k]
+        cr = crossings(ce, pe)
+        for i, c in enumerate(cr, 1):
+            log.append({**c, "strike": k, "nth": i, "latest": i == len(cr)})
+        last = cr[-1] if cr else None
+        summary.append({"strike": k, "count": len(cr), "last": last,
+                        "trend": trend(last["price"], ltps.get((k, "CE")), ltps.get((k, "PE"))) if last else None,
+                        "sideways": sideways([c["time"] for c in cr], n, minutes) if cr else False,
+                        "ce": ltps.get((k, "CE")), "pe": ltps.get((k, "PE"))})
+    log.sort(key=lambda r: (r["time"], r["strike"]), reverse=True)
+    return summary, log

@@ -1,0 +1,126 @@
+"""CE / PE meeting point (meeting.py, decision 99)."""
+import unittest
+from datetime import datetime
+
+import meeting
+
+
+class MeetingTests(unittest.TestCase):
+    def test_spec_example(self):
+        # CE 152 -> 149, PE 147 -> 151: Gap0 = 5, Gap1 = -2 -> 149.86
+        self.assertEqual(meeting.meeting_price(152, 149, 5, -2), 149.86)
+        c = meeting.crossings({"09:15": 152, "09:16": 149}, {"09:15": 147, "09:16": 151})
+        self.assertEqual(len(c), 1)
+        self.assertEqual((c[0]["time"], c[0]["price"], c[0]["from"], c[0]["to"]), ("09:16", 149.86, "CE", "PE"))
+
+    def test_no_sign_change(self):
+        self.assertIsNone(meeting.meeting_price(150, 149, 5, 3))
+        self.assertEqual(meeting.crossings({"a": 10, "b": 9}, {"a": 5, "b": 4}), [])
+
+    def test_exact_zero_counts_once(self):
+        ce = {"09:15": 150, "09:16": 148, "09:17": 146}
+        pe = {"09:15": 147, "09:16": 148, "09:17": 150}
+        c = meeting.crossings(ce, pe)
+        self.assertEqual([(x["time"], x["price"], x["exact"]) for x in c], [("09:16", 148.0, True)])
+        self.assertEqual((c[0]["from"], c[0]["to"]), ("CE", "PE"))
+
+    def test_zero_touch_and_back(self):
+        ce = {"1": 150, "2": 148, "3": 151}
+        pe = {"1": 147, "2": 148, "3": 148}
+        self.assertEqual(len(meeting.crossings(ce, pe)), 1)
+
+    def test_missing_minute_uses_neighbours(self):
+        ce = {"09:15": 152, "09:16": 150, "09:17": 149}
+        pe = {"09:15": 147, "09:17": 151}              # no PE candle at 09:16
+        c = meeting.crossings(ce, pe)
+        self.assertEqual(len(c), 1)
+        self.assertEqual(c[0]["time"], "09:17")
+        self.assertEqual(c[0]["price"], meeting.meeting_price(152, 149, 5, -2))
+
+    def test_several_crossings_and_latest(self):
+        ce = {"1": 10, "2": 8, "3": 12, "4": 9}
+        pe = {"1": 8, "2": 10, "3": 9, "4": 11}
+        c = meeting.crossings(ce, pe)
+        self.assertEqual([x["to"] for x in c], ["PE", "CE", "PE"])
+
+    def test_sideways(self):
+        self.assertTrue(meeting.sideways(["09:20", "09:25", "09:33"], 3, 15))
+        self.assertFalse(meeting.sideways(["09:20", "09:25", "09:41"], 3, 15))
+        self.assertFalse(meeting.sideways(["09:20"], 3, 15))
+
+    def test_trend(self):
+        self.assertEqual(meeting.trend(150, 155, 140), "up")
+        self.assertEqual(meeting.trend(150, 140, 155), "down")
+        self.assertEqual(meeting.trend(150, 160, 155), "up")
+        self.assertIsNone(meeting.trend(150, None, 155))
+
+    def test_closes_drop_forming_candle(self):
+        cand = [["2026-12-30T09:15:00+05:30", 1, 1, 1, 100, 0], ["2026-12-30T09:16:00+05:30", 1, 1, 1, 101, 0]]
+        now = datetime(2026, 12, 30, 9, 16, 30)
+        self.assertEqual(meeting.closes(cand, now), {"09:15": 100.0})
+        self.assertEqual(meeting.closes(cand), {"09:15": 100.0, "09:16": 101.0})
+
+    def test_build(self):
+        data = {25000: ({"09:15": 152, "09:16": 149}, {"09:15": 147, "09:16": 151}), 25050: ({"09:15": 1}, {"09:15": 2})}
+        summ, log = meeting.build(data, {(25000, "CE"): 160, (25000, "PE"): 140})
+        self.assertEqual(summ[0]["count"], 1)
+        self.assertEqual(summ[0]["trend"], "up")
+        self.assertEqual(summ[1]["count"], 0)
+        self.assertTrue(log[0]["latest"])
+
+    def test_chart_marks_meeting(self):
+        import support_chart
+        cands = [["2026-12-30T09:15:00+05:30", 150, 151, 148, 149, 10], ["2026-12-30T09:16:00+05:30", 149, 150, 148, 149.5, 10]]
+        o = support_chart.chart_options(cands, None, [], meets=[{"time": "09:16", "price": 149.86, "latest": True}])
+        pts = o["series"][0]["markPoint"]["data"]
+        self.assertTrue(any(p["symbol"] == "diamond" and p["coord"][0] == "09:16" for p in pts))
+        self.assertTrue(any(l.get("name") == "Meeting" for l in o["series"][0]["markLine"]["data"] if isinstance(l, dict)))
+
+
+if __name__ == "__main__":
+    unittest.main()
+
+
+class EngineMeetingTest(unittest.TestCase):
+    """Engine.refresh_meeting with a fake client: strikes fixed from the 09:15 open, one meeting found."""
+
+    def test_refresh(self):
+        import asyncio
+        from unittest import mock
+
+        import config
+        import engine as engine_mod
+
+        def cand(vals):
+            return [[f"2026-12-30T09:{15 + i}:00+05:30", v, v, v, v, 0, 0] for i, v in enumerate(vals)]
+
+        class Client:
+            def fetch_intraday_candles(self, ik, minutes):
+                return {"NIFTY": cand([25012, 25020, 25030]), "CE": cand([152, 149, 148]),
+                        "PE": cand([147, 151, 152])}[ik.split("|")[1]], None
+
+        class Mon:
+            expiry = "2026-12-31"
+
+        e = engine_mod.Engine.__new__(engine_mod.Engine)
+        e.connected, e.client, e.monitors = True, Client(), {"NIFTY": Mon()}
+        e.meeting, e._meeting_slot, e._meeting_strikes = {}, {}, {}
+        e.option_ltp = {("NIFTY", 25000, "CE"): 148.0, ("NIFTY", 25000, "PE"): 152.0}
+        e.active = lambda: ["NIFTY"]
+        e.bump = lambda *k: None
+        step = config.INDEXES["NIFTY"]["strike_interval"]
+        mapping = {k: {"CE": "x|CE", "PE": "x|PE"} for k in (25000 - step, 25000, 25000 + step)}
+        config.INDEXES["NIFTY"]["index_key"] = "x|NIFTY"
+
+        async def io_bound(fn, *a):
+            return fn(*a)
+        now = datetime(2026, 12, 30, 9, 20, 10, tzinfo=engine_mod.market_utils.IST)
+        with mock.patch.object(engine_mod.run, "io_bound", io_bound), \
+                mock.patch.object(engine_mod.market_utils, "option_instrument_keys", lambda *a: (mapping, None)), \
+                mock.patch.object(engine_mod.market_utils, "is_trading_day", lambda *a: True), \
+                mock.patch.object(engine_mod.market_utils, "is_market_open", lambda *a: True):
+            asyncio.run(e.refresh_meeting(now))
+        st = e.meeting["NIFTY"]
+        self.assertEqual(st["strikes"], [25000 - step, 25000, 25000 + step])
+        self.assertEqual(len([r for r in st["log"] if r["strike"] == 25000]), 1)
+        self.assertEqual(st["summary"][1]["trend"], "down")
