@@ -616,3 +616,10 @@ User: "I took 25500CE at 80, then SL should not fire until 25500PE candle close 
 - No ⚡ "SL at / above the LTP" warning for it. Tests: `tests/test_other_strike_sl.py`.
 
 97. **Manual Entry form tooltips (29 Dec).** The user: the labels are not showing clearly (e.g. Stoploss "OTHER ST..."), add a tooltip for all the controls. Every control on the Manual Entry form (`app.py` `manual_form`) now has a tooltip: Strike, CE / PE, Lots, Order (Price / Market / Limit / Stop-limit), Trigger, Limit / Entry price, LTP, BEP and its gap, Stoploss and Target types (full names of each type), SL / Target values, Other strike, CE / PE of the other strike, the SL / Target line, and the LTP / Add card / Add & place buttons (Product, Total and Clear form already had one). Dropdown widths unchanged. Display only, no behaviour change.
+
+### 98. Sniper Levels floating panel (30 Dec 2026)
+- User: "Similar to Near BEP I need Sniper Levels. If ATM is 25300 then (PDC of 25400CE + PDC of 25200PE) / 2." Answers: levels for every Near BEP strike (ATM +- 2, the "Near BEP strikes" setting), "near Sniper 2 CE and 2 PE", near = within 10 points, NIFTY only, no alerts.
+- Sniper(K) = (previous day close of the CE `sniper.OFFSET_STRIKES` (2) strikes above K + previous day close of the PE 2 strikes below K) / 2; 100 points on NIFTY. PDC from `upstox_client.fetch_previous_day_close`, cached for the day (`sniper.py`); an option price, not a NIFTY level, and not the strike's BEP.
+- Rows picked exactly as Near BEP (`near_bep.pick`): CE and PE closest above and below their own strike's level = 2 CE + 2 PE. `Engine.refresh_sniper` runs after the Near BEP refresh (2 s option LTPs, no extra live calls); state `Engine.sniper`.
+- `sniper_float.py`: floating panel like Near BEP (drag, close / minimise / larger text, position per browser, own header icon gps_fixed); columns Strike, Sniper Level, LTP - Sniper; amber within 10 points; a row click does nothing; no switch, no alert; "How to use" in the title tooltip. Tests: `tests/test_sniper.py`.
+
