@@ -419,7 +419,7 @@ def common_controls(st: Inputs, redraw, with_spot=True, with_vol=True):
                 st.sigma_source = e.value
                 st.sync_manual()
                 redraw()
-            st.source_sel = ui.select(SIGMA_SOURCES, value=st.sigma_source, label="Volatility for fair price",
+            st.source_sel = ui.select(SIGMA_SOURCES, value=st.sigma_source, label="Volatility",
                                       on_change=lambda e: None if st._syncing else set_source(e)).classes("w-48") \
                 .tooltip("India VIX = the market's 30-day NIFTY volatility. Option IV = each option's own implied "
                          "volatility (fair price = LTP). Manual = your own σ in the box on the right (also used when "

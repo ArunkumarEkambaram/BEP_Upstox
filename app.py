@@ -1348,7 +1348,7 @@ def meeting_page():
         ui.number("Sideways: meetings", value=config.MEETING_SIDEWAYS_N, min=2, max=20, step=1, format="%d",
                   on_change=set_cfg("MEETING_SIDEWAYS_N", "n", 2, 20)).classes("w-40") \
             .tooltip("Default 3. The Market column shows 'Sideways?' when a strike met this many times ... (saved)")
-        ui.number("... within minutes", value=config.MEETING_SIDEWAYS_MIN, min=2, max=120, step=1, format="%d",
+        ui.number("Sideways: within minutes", value=config.MEETING_SIDEWAYS_MIN, min=2, max=120, step=1, format="%d",
                   on_change=set_cfg("MEETING_SIDEWAYS_MIN", "min", 2, 120)).classes("w-40") \
             .tooltip("Default 15. ... within this many minutes of each other (saved)")
     def set_sr(attr, lo, hi, cast):
@@ -1369,14 +1369,14 @@ def meeting_page():
                   on_change=set_sr("SR_TOL", 0.5, 20.0, float)).classes("w-44") \
             .tooltip("Default 3. How close a candle's high (resistance) or low (support) must come to the level to count "
                      "as a touch; a close more than this beyond the level breaks it (saved)")
-        ui.number("... or % of price", value=config.SR_TOL_PCT, min=0, max=10, step=0.5, format="%.1f",
+        ui.number("Level: or % of price", value=config.SR_TOL_PCT, min=0, max=10, step=0.5, format="%.1f",
                   on_change=set_sr("SR_TOL_PCT", 0.0, 10.0, float)).classes("w-40") \
             .tooltip("Default 2.5. The 'within points' distance grows to this % of the level for dearer options "
                      "(3 points is tight at 240; 2.5 % = 6). Prices inside it count as one level (saved)")
-        ui.number("... touches", value=config.SR_MIN_TOUCHES, min=1, max=10, step=1, format="%d",
+        ui.number("Level: touches", value=config.SR_MIN_TOUCHES, min=1, max=10, step=1, format="%d",
                   on_change=set_sr("SR_MIN_TOUCHES", 1, 10, int)).classes("w-32") \
             .tooltip("Default 2. Touches a price needs to be listed as a level (saved)")
-        ui.number("... minutes apart", value=config.SR_GAP_MIN, min=1, max=120, step=1, format="%d",
+        ui.number("Level: minutes apart", value=config.SR_GAP_MIN, min=1, max=120, step=1, format="%d",
                   on_change=set_sr("SR_GAP_MIN", 1, 120, int)).classes("w-40") \
             .tooltip("Default 10. Two touches count only when they are at least this many minutes apart (saved)")
     with ui.expansion("How to use \u00b7 the rule", icon="help_outline").classes("w-full"):
@@ -4487,12 +4487,12 @@ def broker_card():
             with setup_section("Test order", "send", "flex-1 min-w-[320px]"):
                 ui.label("Place, modify, cancel and check one order through the current mode. Use 1 lot. "
                          "Needs the Upstox connection (option key and LTP).").classes("text-xs opacity-70")
-                with ui.row().classes("w-full gap-2 no-wrap"):
+                with ui.row().classes("w-full gap-2 no-wrap items-end"):
                     strike = ui.number("Strike", step=config.INDEXES[name]["strike_interval"], precision=0) \
                         .classes("flex-1")
                     opt = ui.toggle(["CE", "PE"], value="CE")
                     lots = ui.number("Lots", value=1, min=1, step=1, precision=0).classes("w-20")
-                with ui.row().classes("w-full gap-2 items-center no-wrap"):
+                with ui.row().classes("w-full gap-2 items-end no-wrap"):
                     side = ui.toggle(["BUY", "SELL"], value="BUY")
                     otype = ui.select(["LIMIT", "SL", "SL-M", "MARKET"], value="LIMIT", label="Type").classes("w-28")
                     ltp_lbl = ui.label("LTP -").classes("text-sm opacity-80")

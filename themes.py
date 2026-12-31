@@ -213,6 +213,25 @@ BASE_CSS = """
   .nav-group-active { color: var(--bep-nav-fg); font-weight: 600; }
   .bep-pos { color: var(--bep-pos); }
   .bep-neg { color: var(--bep-neg); }
+  /* one field style everywhere (decision 109, like Manual Entry): the label always sits above the box (never a
+     placeholder inside it), boxes / dropdowns are 42 px high, plain boxes 120 px wide unless the page sets a
+     width (w-full, flex, ...) and every toggle pill is 42 px high */
+  .q-field--labeled { margin-top: 32px; }
+  .q-field--labeled .q-field__label { position: absolute; top: auto !important; bottom: calc(100% + 4px);
+      left: 0 !important; transform: none !important; font-size: 12px !important; line-height: 14px !important;
+      max-width: 100%; white-space: normal; opacity: .75; }
+  body.bep-soft .q-field--labeled .q-field__label { left: -10px !important; }
+  .q-field:not(.q-textarea) .q-field__control { height: 42px; min-height: 42px; }
+  .q-field--labeled:not(.q-textarea) .q-field__control-container { padding-top: 0 !important; }
+  .q-field--labeled:not(.q-textarea) .q-field__native, .q-field--labeled:not(.q-textarea) .q-field__prefix,
+  .q-field--labeled:not(.q-textarea) .q-field__suffix { padding-top: 0 !important; padding-bottom: 0 !important;
+      min-height: 0; align-items: center; }
+  .q-field:not(.q-textarea) .q-field__append, .q-field:not(.q-textarea) .q-field__prepend { height: 42px; }
+  .q-field.w-20, .q-field.w-24, .q-field.w-28, .q-field.w-32, .q-field.w-36, .q-field.w-40, .q-field.w-44,
+  .q-field.w-48 { width: 120px; }
+  .q-select.w-20, .q-select.w-24, .q-select.w-28, .q-select.w-32, .q-select.w-36, .q-select.w-40, .q-select.w-44,
+  .q-select.w-48 { width: 210px; }
+  .q-btn-toggle .q-btn { min-height: 42px; }
 """
 
 
