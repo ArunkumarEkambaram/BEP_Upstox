@@ -125,6 +125,19 @@ class EngineMeetingTest(unittest.TestCase):
         self.assertEqual(len([r for r in st["log"] if r["strike"] == 25000]), 1)
         self.assertEqual(st["summary"][1]["trend"], "down")
 
+        config.MEETING_STRIKES = 2                       # decision 103: more strikes each side, same day's ATM
+        mapping.update({k: {"CE": "x|CE", "PE": "x|PE"} for k in (25000 - 2 * step, 25000 + 2 * step)})
+        e._meeting_slot.clear()
+        try:
+            with mock.patch.object(engine_mod.run, "io_bound", io_bound), \
+                    mock.patch.object(engine_mod.market_utils, "option_instrument_keys", lambda *a: (mapping, None)), \
+                    mock.patch.object(engine_mod.market_utils, "is_trading_day", lambda *a: True), \
+                    mock.patch.object(engine_mod.market_utils, "is_market_open", lambda *a: True):
+                asyncio.run(e.refresh_meeting(now))
+        finally:
+            config.MEETING_STRIKES = 1
+        self.assertEqual(e.meeting["NIFTY"]["strikes"], [25000 + i * step for i in range(-2, 3)])
+
 
 class RecentMeetingsTest(unittest.TestCase):
     """Decision 101: the Recent meetings panel lists only meetings that closed within the last N minutes."""
