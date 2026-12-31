@@ -39,30 +39,36 @@ def table_html(rows: list) -> str:
     return "<table>" + "".join(tr(r) for r in rows) + "</table>"
 
 
-def _state() -> dict:
+def _state(inline=False) -> dict:
+    key = KEY + "_box" if inline else KEY
     try:
-        return app.storage.user.setdefault(KEY, {"open": False, "min": False, "big": False, "x": None, "y": None})
+        return app.storage.user.setdefault(key, {"open": False, "min": False, "big": False, "x": None, "y": None})
     except Exception:
         return {"open": False, "min": False, "big": False, "x": None, "y": None}
 
 
-def _save(s: dict):
+def _save(s: dict, inline=False):
     try:
-        app.storage.user[KEY] = dict(s)
+        app.storage.user[KEY + "_box" if inline else KEY] = dict(s)
     except Exception:
         pass
 
 
-def build(engine):
-    """Creates the panel once per browser tab (call in the page root). Returns toggle() for the header icon."""
-    s = _state()
+def build(engine, inline=False):
+    """Creates the panel once per browser tab (call in the page root). Returns toggle() for the header icon.
+    inline=True (decision 105): the same panel as a box on the Manual Entry page: always shown, no close / drag / pop out,
+    its own saved minimise / text size; the header popup is hidden there while the box shows."""
+    s = _state(inline)
     pos = (f"left:{s['x']}px;top:{s['y']}px" if s.get("x") is not None
            else "left:calc(100vw - 500px);top:64px")
-    panel = ui.element("div").classes("bep-float").style(pos).props(f'data-fid="{FID}"')
+    panel = ui.element("div").classes("bep-float bep-inline" if inline else "bep-float bep-twin").style("" if inline else pos)
+    if not inline:
+        panel.props(f'data-fid="{FID}"')
     with panel:
         with ui.element("div").classes("bep-float-bar"):
-            ui.html('<button class="bep-mac close" title="Close">×</button>', sanitize=False) \
-                .on("click", lambda: set_open(False))
+            if not inline:
+                ui.html('<button class="bep-mac close" title="Close">×</button>', sanitize=False) \
+                    .on("click", lambda: set_open(False))
             ui.html('<button class="bep-mac min" title="Minimise">−</button>', sanitize=False) \
                 .on("click", lambda: set_min(not s.get("min")))
             ui.html('<button class="bep-mac zoom" title="Larger / smaller text">+</button>', sanitize=False) \
@@ -77,7 +83,7 @@ def build(engine):
             foot = ui.label("").classes("bep-float-foot")
 
     def apply():
-        panel.set_visibility(bool(s.get("open")))
+        panel.set_visibility(inline or bool(s.get("open")))
         body.set_visibility(not s.get("min"))
         if s.get("big"):
             panel.classes(add="big")
@@ -86,7 +92,7 @@ def build(engine):
 
     def set_open(v):
         s["open"] = bool(v)
-        _save(s)
+        _save(s, inline)
         apply()
         if v:
             render()
@@ -94,12 +100,12 @@ def build(engine):
 
     def set_min(v):
         s["min"] = bool(v)
-        _save(s)
+        _save(s, inline)
         apply()
 
     def set_big(v):
         s["big"] = bool(v)
-        _save(s)
+        _save(s, inline)
         apply()
 
     def on_pos(e):
@@ -108,14 +114,15 @@ def build(engine):
             return
         if "x" in a and "y" in a:
             s["x"], s["y"] = int(a["x"]), int(a["y"])
-            _save(s)
+            _save(s, inline)
             panel.style(f"left:{s['x']}px;top:{s['y']}px")
-    ui.on("bep_float_pos", on_pos)
+    if not inline:
+        ui.on("bep_float_pos", on_pos)
 
     seen = {"sig": None}
 
     def render():
-        if not s.get("open"):
+        if not (inline or s.get("open")):
             return
         names = engine.active()
         st = (engine.sniper.get(names[0]) if names else None) or {}

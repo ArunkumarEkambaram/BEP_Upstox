@@ -2927,17 +2927,26 @@ def card_list(name, rows, place, live, empty_text, ranked=False, notes=None):
         order_card(name, r, place, live, (notes or {}).get(r["id"]))
 
 
-def om_header(title, help_text):
+def om_header(title, help_text, icon=False):
+    """Page title + Compact view switch + the help text. icon=True (Manual Entry, decision 105): the text sits behind a ? icon, opens on click."""
+    text = help_text + (" Only Pair rows with Auto order place by themselves; everything else waits for ⚡ Place order."
+                        if "Auto order" in help_text else " Nothing is placed automatically: use ⚡ Place order.")
     with ui.row().classes("w-full items-center justify-between"):
-        ui.label(f"Order Management — {title}").classes("text-2xl font-bold page-title")
+        with ui.row().classes("items-center gap-1 no-wrap"):
+            ui.label(f"Order Management — {title}").classes("text-2xl font-bold page-title")
+            if icon:
+                with ui.button(icon="help_outline", color=None).props("flat round dense size=md") \
+                        .classes("opacity-70").tooltip("How this page works (click)"):
+                    with ui.menu().props("anchor=\"bottom left\" self=\"top left\""):
+                        ui.label(text).classes("text-xs p-3").style("max-width:560px;white-space:normal")
         sw = ui.switch("Compact view", value=OM_VIEW["compact"]).props("dense")
 
         def flip(ev):
             OM_VIEW["compact"] = bool(ev.value)
             engine.bump("watch")                          # redraw the lists in the new view
         sw.on_value_change(flip)
-    ui.label(help_text + (" Only Pair rows with Auto order place by themselves; everything else waits for ⚡ Place order."
-                          if "Auto order" in help_text else " Nothing is placed automatically: use ⚡ Place order.")).classes("text-xs opacity-70")
+    if not icon:
+        ui.label(text).classes("text-xs opacity-70")
 
 
 def sl_warning(rule, ref, ref_name) -> str:
@@ -3453,7 +3462,11 @@ def manual_page():
               "that waits at the exchange until the LTP RISES to the trigger, then a limit at the limit price. "
               "After the fill they get the same exchange SL / trailing / target. A card can't be deleted while its "
               "order is open (square off or cancel it first; Order Details › Show card brings back a card that is "
-              "missing); unfilled orders are cancelled at the exit time.")
+              "missing); unfilled orders are cancelled at the exit time.", icon=True)
+    with ui.row().classes("w-full items-start gap-3").style("flex-wrap:wrap"):   # level boxes (decision 105)
+        near_float.build(engine, inline=True)
+        sniper_float.build(engine, inline=True)
+        meeting_float.build(engine, inline=True)
     names = engine.card_indexes()
     pick = {"name": names[0]}                         # NIFTY every time the page opens (user, 10 Dec)
     if len(names) > 1:
