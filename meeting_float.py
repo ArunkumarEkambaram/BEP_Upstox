@@ -70,6 +70,8 @@ def build(engine):
                 .on("click", lambda: set_min(not s.get("min")))
             ui.html('<button class="bep-mac zoom" title="Larger / smaller text">+</button>', sanitize=False) \
                 .on("click", lambda: set_big(not s.get("big")))
+            ui.html('<button class="bep-mac pop" style="background:#5b9cf5" title="Pop out: separate window that stays on top '
+                    '(Chrome / Edge, localhost or https)" onclick="window.bepPopOut(\'meeting\')">↗</button>', sanitize=False)
             ui.label("Recent meetings").classes("bep-float-title").tooltip(
                 "How to use: the CE / PE meetings (the price at which the CE and PE of a strike became equal) of ATM -1, "
                 "ATM and ATM +1 in the last few minutes, newest first. 'Then' = which leg went above the meeting price: "
