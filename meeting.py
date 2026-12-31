@@ -129,3 +129,22 @@ def build(strikes_data, ltps, n=SIDEWAYS_N, minutes=SIDEWAYS_MIN):
                         "ce": ltps.get((k, "CE")), "pe": ltps.get((k, "PE"))})
     log.sort(key=lambda r: (r["time"], r["strike"]), reverse=True)
     return summary, log
+
+
+def group(log, tol=3.0, pct=2.5):
+    """Meetings of one strike at nearly the same price = one row (display only, user 31 Dec: "increment the count and
+    update the latest time"). A meeting joins a strike's group when its price is within max(tol points, pct % of the
+    price) of the group's latest price. log = rows of build() (any order).
+    -> rows {"strike", "price" (latest), "lo", "hi", "count", "first", "last", "from", "to"}, newest last-time first."""
+    groups = []
+    for r in sorted(log or [], key=lambda r: (r["time"], r["strike"])):
+        for g in reversed(groups):
+            if g["strike"] == r["strike"] and abs(r["price"] - g["price"]) <= max(tol, abs(g["price"]) * pct / 100.0):
+                g.update(price=r["price"], lo=min(g["lo"], r["price"]), hi=max(g["hi"], r["price"]),
+                         count=g["count"] + 1, last=r["time"], to=r["to"], **{"from": r["from"]})
+                break
+        else:
+            groups.append({"strike": r["strike"], "price": r["price"], "lo": r["price"], "hi": r["price"], "count": 1,
+                           "first": r["time"], "last": r["time"], "from": r["from"], "to": r["to"]})
+    groups.sort(key=lambda g: (g["last"], g["strike"]), reverse=True)
+    return groups
