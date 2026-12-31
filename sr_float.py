@@ -1,8 +1,8 @@
 """
 sr_float.py - the floating "Support / resistance" panel (user, 31 Dec 2026, decision 108). Same look and behaviour as
 the Recent meetings panel (CSS / drag script from near_float.CSS; header popup + fixed card on Manual Entry), but it lists the
-option-price levels of sr_levels.py (ATM -N .. ATM +N, CE and PE, 5-minute candles) that still matter: Holding or Flipped,
-nearest to the option's price first, at most config.SR_SHORT_ROWS. Strike / option, Level, S (support) or R (resistance)
+option-price levels of sr_levels.py (ATM -N .. ATM +N, CE and PE, 5-minute candles) that still matter: the main level of each option (one support, one
+resistance: most touches), nearest to the option's price first, at most config.SR_SHORT_ROWS. Strike / option, Level, S (support) or R (resistance)
 with the number of touches, and a "=" mark where the CE and PE agree (CE support = PE resistance at the same price).
 Data from Engine.srlevels (no Upstox calls of its own). Display only: no alerts, no auto-open, a row click does nothing.
 """
