@@ -1257,19 +1257,31 @@ SR_COLUMNS = [
     {"name": "level", "label": "Level", "field": "level", "align": "right"},
     {"name": "type", "label": "Support / resistance", "field": "type", "align": "left"},
     {"name": "touches", "label": "Touches", "field": "touches", "align": "right"},
-    {"name": "times", "label": "First \u2192 last touch", "field": "times", "align": "left"},
+    {"name": "times", "label": "Last touch", "field": "times", "align": "left"},
     {"name": "status", "label": "Status", "field": "status", "align": "left"},
     {"name": "now", "label": "Price now", "field": "now", "align": "right"},
     {"name": "tag", "label": "", "field": "tag", "align": "left"},
 ]
 
 
-def sr_rows(st):
-    """Engine.srlevels[name] -> table rows for the CE / PE meeting page: every level of the day, nearest to the price first
-    (broken ones last)."""
+SR_BODY = """
+                <q-tr :props="props" :class="props.row.broken ? 'opacity-60' : ''">
+                  <q-td key="who" :props="props" class="text-weight-bold">{{ props.row.who }}</q-td>
+                  <q-td key="level" :props="props">{{ props.row.level }}</q-td>
+                  <q-td key="type" :props="props" :class="props.row.role === 'S' ? 'text-green-5 text-weight-bold' : (props.row.role === 'R' ? 'text-red-5 text-weight-bold' : '')">{{ props.row.type }}</q-td>
+                  <q-td key="touches" :props="props">{{ props.row.touches }}</q-td>
+                  <q-td key="times" :props="props">{{ props.row.times }}</q-td>
+                  <q-td key="status" :props="props">{{ props.row.status }}</q-td>
+                  <q-td key="now" :props="props">{{ props.row.now }}</q-td>
+                  <q-td key="tag" :props="props" class="text-amber-5 text-weight-bold">{{ props.row.tag }}</q-td>
+                </q-tr>"""
+
+
+def sr_rows(st, main=True):
+    """Engine.srlevels[name] -> table rows for the CE / PE meeting page: main=True = the one support and one resistance of
+    each option (most touches); main=False = the Earlier levels (weaker, older or broken). Sorted strike, CE first."""
     rows = []
-    for i, r in enumerate(sorted(st.get("rows", []), key=lambda r: (r["status"] == "Broken",
-                                                                    abs(r["dist"]) if r["dist"] is not None else 1e9))):
+    for i, r in enumerate([r for r in st.get("rows", []) if bool(r["main"]) == main]):
         kind = sr_levels.label(r)
         status = r["status"] + (f" at {r['at']}" if r["at"] else "")
         if r["status"] == "Flipped":
@@ -1277,7 +1289,7 @@ def sr_rows(st):
         if r["status"] == "Broken":
             kind += " (broken)"
         rows.append({"id": i, "who": f"{r['strike']} {r['opt']}", "level": f"{r['price']:.2f}", "type": kind,
-                     "role": r["role"] or "", "touches": r["touches"], "times": f"{r['first']} \u2192 {r['last']}",
+                     "role": r["role"] or "", "touches": r["touches"], "times": r["last"],
                      "status": status, "now": "--" if r["ltp"] is None else f"{r['ltp']:.2f}",
                      "tag": "CE / PE agree" if r["agree"] else "", "broken": r["status"] == "Broken"})
     return rows
@@ -1348,7 +1360,7 @@ def meeting_page():
             if lo <= v <= hi and v != getattr(config, attr):
                 setattr(config, attr, v)
                 settings_store.save()
-                engine.log(f"Support / resistance levels: within {config.SR_TOL:g} points, {config.SR_MIN_TOUCHES} touches, "
+                engine.log(f"Support / resistance levels: within {config.SR_TOL:g} points or {config.SR_TOL_PCT:g} %, {config.SR_MIN_TOUCHES} touches, "
                            f"{config.SR_GAP_MIN} min apart.")
                 engine._meeting_slot.clear()          # rebuild at the next second
         return f
@@ -1357,6 +1369,10 @@ def meeting_page():
                   on_change=set_sr("SR_TOL", 0.5, 20.0, float)).classes("w-44") \
             .tooltip("Default 3. How close a candle's high (resistance) or low (support) must come to the level to count "
                      "as a touch; a close more than this beyond the level breaks it (saved)")
+        ui.number("Level: or % of price", value=config.SR_TOL_PCT, min=0, max=10, step=0.5, format="%.1f",
+                  on_change=set_sr("SR_TOL_PCT", 0.0, 10.0, float)).classes("w-40") \
+            .tooltip("Default 2.5. The 'within points' distance grows to this % of the level for dearer options "
+                     "(3 points is tight at 240; 2.5 % = 6). Prices inside it count as one level (saved)")
         ui.number("Level: touches", value=config.SR_MIN_TOUCHES, min=1, max=10, step=1, format="%d",
                   on_change=set_sr("SR_MIN_TOUCHES", 1, 10, int)).classes("w-32") \
             .tooltip("Default 2. Touches a price needs to be listed as a level (saved)")
@@ -1372,7 +1388,10 @@ def meeting_page():
             "number of touches, at least 'minutes apart', is listed. A close more than the 'Level' points beyond it = **Broken**; "
             "a later retest from the other side that holds = **Flipped** (old resistance acting as support, or the reverse). "
             "**CE / PE agree** = the CE and PE of one strike have opposite levels at the same price (CE support + PE resistance). "
-            "The small tables show only levels that still stand, nearest to the price first (6 rows). Display only, no alerts.\n"
+            "One support and one resistance per option: the one with the most touches (a CE / PE agree level first); a new touch "
+            "near it adds to its count and updates its last touch time. The other levels (weaker, older or broken) are in the folded "
+            "'Earlier levels'. The small Manual Entry table shows only those main levels, nearest to the price first (6 rows). "
+            "Display only, no alerts.\n"
             "- **Meeting point** = the price at which the CE and PE of one strike become equal (NIFTY is near that strike).\n"
             "- **Strikes:** ATM and N strikes above and below (box above, default 1, 0\u20135, saved). ATM = the strike nearest NIFTY's 09:15 open, fixed for the day "
             "(the same strikes whenever the app starts; today's candles are read again, so a late start loses nothing).\n"
@@ -1412,18 +1431,12 @@ def meeting_page():
             note = ui.label("").classes("text-xs opacity-60")
             ui.label("Support / resistance levels of the option prices today (5-minute candles)").classes("text-sm font-bold q-mt-md")
             sr_t = ui.table(columns=SR_COLUMNS, rows=[], row_key="id").classes("w-full").props("dense flat")
-            sr_t.add_slot("body", """
-                <q-tr :props="props" :class="props.row.broken ? 'opacity-60' : ''">
-                  <q-td key="who" :props="props" class="text-weight-bold">{{ props.row.who }}</q-td>
-                  <q-td key="level" :props="props">{{ props.row.level }}</q-td>
-                  <q-td key="type" :props="props" :class="props.row.role === 'S' ? 'text-green-5 text-weight-bold' : (props.row.role === 'R' ? 'text-red-5 text-weight-bold' : '')">{{ props.row.type }}</q-td>
-                  <q-td key="touches" :props="props">{{ props.row.touches }}</q-td>
-                  <q-td key="times" :props="props">{{ props.row.times }}</q-td>
-                  <q-td key="status" :props="props">{{ props.row.status }}</q-td>
-                  <q-td key="now" :props="props">{{ props.row.now }}</q-td>
-                  <q-td key="tag" :props="props" class="text-amber-5 text-weight-bold">{{ props.row.tag }}</q-td>
-                </q-tr>""")
+            sr_t.add_slot("body", SR_BODY)
             sr_note = ui.label("").classes("text-xs opacity-60")
+            sr_exp = ui.expansion("Earlier levels", icon="history").classes("w-full").props("dense")
+            with sr_exp:
+                sr_t2 = ui.table(columns=SR_COLUMNS, rows=[], row_key="id").classes("w-full").props("dense flat")
+                sr_t2.add_slot("body", SR_BODY)
 
         def open_meeting_chart(e, name=name):
             k = e.args.get("strike")
@@ -1432,10 +1445,16 @@ def meeting_page():
         ts.on("chart", open_meeting_chart)
         tl.on("chart", open_meeting_chart)
 
-        def render_sr(name=name, sr_t=sr_t, sr_note=sr_note):
-            sr = sr_rows(engine.srlevels.get(name) or {})
+        def render_sr(name=name, sr_t=sr_t, sr_t2=sr_t2, sr_exp=sr_exp, sr_note=sr_note):
+            st = engine.srlevels.get(name) or {}
+            sr = sr_rows(st)
             sr_t.rows = sr
             sr_t.update()
+            old = sr_rows(st, main=False)
+            sr_t2.rows = old
+            sr_t2.update()
+            sr_exp._props["label"] = f"Earlier levels ({len(old)}): weaker, older or broken"
+            sr_exp.update()
             sr_note.set_text("" if sr else "No price has turned back often enough yet today at these strikes.")
         render_sr()
         when_changed(["srlevels"], render_sr, 2.0)

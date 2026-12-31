@@ -77,6 +77,29 @@ class Levels(unittest.TestCase):
         self.assertEqual(len(lv), 1)                                   # 139 / 140.5 / 138 are one level, 3 touches
         self.assertEqual(lv[0]["touches"], 3)
 
+    def test_percent_zone_merges_close_levels_on_expensive_options(self):
+        # 25100 CE style: highs at 244.3 and 240.0 (4.3 apart) are one zone at 2.5 % of 244 (6.1 points), not at 3 points
+        rows = [(244.3, 230, 235), (226, 220, 223), (240.0, 229, 233), (226, 220, 223), (244.0, 229, 234),
+                (226, 220, 223), (240.5, 229, 233)]
+        lv = [x for x in sr_levels.find(mk("13:25", rows), gap=5) if x["kind"] == "R" and x["price"] > 238]
+        self.assertEqual(len(lv), 1)
+        self.assertEqual(lv[0]["touches"], 4)
+        self.assertEqual(lv[0]["last"], "13:55")
+        few = [x for x in sr_levels.find(mk("13:25", rows), gap=5, pct=0) if x["kind"] == "R" and x["price"] > 238]
+        self.assertGreater(len(few), 1)                                # without the percent rule they stay apart
+
+    def test_one_main_row_per_role_rest_earlier(self):
+        def cand(bars_):
+            return [[b["t"].strftime("%Y-%m-%dT%H:%M:00+05:30"), b["c"], b["h"], b["l"], b["c"], 0, 0] for b in bars_]
+        rows = sr_levels.build({(25100, "PE"): cand(PE), (25100, "CE"): cand(CE)}, {}, datetime(2026, 12, 31, 14, 0))
+        for k_o in (("CE",), ("PE",)):
+            for role in ("R", "S"):
+                self.assertLessEqual(len([r for r in rows if r["opt"] == k_o[0] and r["role"] == role and r["main"]]), 1)
+        self.assertTrue(any(not r["main"] for r in rows))
+        near137 = [r for r in rows if 136 <= r["price"] <= 139 and r["opt"] in ("CE", "PE")]
+        self.assertTrue(near137)                                       # the 137 levels are in the table, main or earlier
+        self.assertTrue(any(r["main"] and r["agree"] for r in near137))  # and the CE / PE agreement wins the main row
+
     def test_far_wick_is_not_a_touch(self):
         rows = [(139, 130, 133), (150, 130, 132), (139, 129, 133), (150, 129, 133)]
         lv = [x for x in sr_levels.find(mk("10:00", rows), gap=5) if x["kind"] == "R"]
