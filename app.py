@@ -1336,7 +1336,7 @@ def meeting_page():
         ui.number("Sideways: meetings", value=config.MEETING_SIDEWAYS_N, min=2, max=20, step=1, format="%d",
                   on_change=set_cfg("MEETING_SIDEWAYS_N", "n", 2, 20)).classes("w-40") \
             .tooltip("Default 3. The Market column shows 'Sideways?' when a strike met this many times ... (saved)")
-        ui.number("... within minutes", value=config.MEETING_SIDEWAYS_MIN, min=2, max=120, step=1, format="%d",
+        ui.number("Sideways: within minutes", value=config.MEETING_SIDEWAYS_MIN, min=2, max=120, step=1, format="%d",
                   on_change=set_cfg("MEETING_SIDEWAYS_MIN", "min", 2, 120)).classes("w-40") \
             .tooltip("Default 15. ... within this many minutes of each other (saved)")
     def set_sr(attr, lo, hi, cast):
@@ -1357,10 +1357,10 @@ def meeting_page():
                   on_change=set_sr("SR_TOL", 0.5, 20.0, float)).classes("w-44") \
             .tooltip("Default 3. How close a candle's high (resistance) or low (support) must come to the level to count "
                      "as a touch; a close more than this beyond the level breaks it (saved)")
-        ui.number("... touches", value=config.SR_MIN_TOUCHES, min=1, max=10, step=1, format="%d",
+        ui.number("Level: touches", value=config.SR_MIN_TOUCHES, min=1, max=10, step=1, format="%d",
                   on_change=set_sr("SR_MIN_TOUCHES", 1, 10, int)).classes("w-32") \
             .tooltip("Default 2. Touches a price needs to be listed as a level (saved)")
-        ui.number("... minutes apart", value=config.SR_GAP_MIN, min=1, max=120, step=1, format="%d",
+        ui.number("Level: minutes apart", value=config.SR_GAP_MIN, min=1, max=120, step=1, format="%d",
                   on_change=set_sr("SR_GAP_MIN", 1, 120, int)).classes("w-40") \
             .tooltip("Default 10. Two touches count only when they are at least this many minutes apart (saved)")
     with ui.expansion("How to use \u00b7 the rule", icon="help_outline").classes("w-full"):
