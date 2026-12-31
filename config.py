@@ -96,6 +96,11 @@ MEETING_STRIKES = 1
 MEETING_STRIKES_MAX = 5
 # Recent meetings panel (meeting_float.py, decision 101): meetings of the last N minutes; saved ("meeting_recent_min")
 MEETING_RECENT_MIN = 5
+# Support / resistance levels of the option prices (sr_levels.py, decision 108); saved ("sr_tol" / "sr_touches" / "sr_gap")
+SR_TOL = 3.0            # points a wick may be from the level
+SR_MIN_TOUCHES = 2
+SR_GAP_MIN = 10         # minutes between two counted touches
+SR_SHORT_ROWS = 6       # rows of the small Manual Entry table
 
 # BEP Support strike chart popup (support_chart.py): click a strike on the Support board, BEP Pair cross or
 # Near BEP. Today's candles are fetched again at most every CHART_REFRESH_SECONDS while the popup is open; the

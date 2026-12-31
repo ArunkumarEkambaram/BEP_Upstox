@@ -29,6 +29,7 @@ import market_feed
 import market_utils
 import near_bep
 import meeting
+import sr_levels
 import sniper
 import notifier
 import page_memory
@@ -88,6 +89,7 @@ class Engine:
         self.meeting = {}                                    # name -> CE / PE meeting points (refresh_meeting)
         self._meeting_slot = {}
         self._meeting_strikes = {}
+        self.srlevels = {}                                   # name -> option support / resistance levels (sr_levels.py)
         self.sniper = {}                                     # name -> Sniper Levels state (refresh_sniper)
         self.near = {}                                       # name -> BEP Support > Near BEP state (refresh_near_bep)
         self._near_candles = {}                              # instrument key -> (fetched epoch s, 5-min candles)
@@ -107,7 +109,7 @@ class Engine:
         self.events = []                                     # (seq, {"msg", "type", "title"})
         self.event_seq = 0
         self.versions = {k: 0 for k in ("board", "cards", "watch", "orders", "plan", "log", "settings", "bep",
-                                                 "cross", "replay", "broker", "cnear", "levels", "meeting")}
+                                                 "cross", "replay", "broker", "cnear", "levels", "meeting", "srlevels")}
         self.bep_upload_text = {n: "" for n in config.INDEXES}
         self.scan_timer = None
         self.cnear = {"slot": None, "legs": [], "err": "", "expiry": None, "frozen": None}   # decision 73
@@ -2083,7 +2085,7 @@ class Engine:
             n_side = max(0, int(config.MEETING_STRIKES))
             strikes = [fixed[1] + i * step for i in range(-n_side, n_side + 1)]
             mapping, _ = market_utils.option_instrument_keys(self.client, mon.expiry, cfg.get("underlying_key"))
-            data, ltps = {}, {}
+            data, ltps, raw = {}, {}, {}
             for k in strikes:
                 legs = {}
                 for o in ("CE", "PE"):
@@ -2092,11 +2094,19 @@ class Engine:
                     if ik:
                         cand, _err = await run.io_bound(self.client.fetch_intraday_candles, ik, 1)
                     legs[o] = meeting.closes(cand, now)
+                    raw[(k, o)] = cand
                     ltps[(k, o)] = self.option_ltp.get((name, k, o))
                 data[k] = (legs["CE"], legs["PE"])
             summary, log = meeting.build(data, ltps, config.MEETING_SIDEWAYS_N, config.MEETING_SIDEWAYS_MIN)
             self.meeting[name] = {"summary": summary, "log": log, "atm": fixed[1], "strikes": strikes, "at": now}
             self.bump("meeting")
+            try:
+                rows = sr_levels.build(raw, ltps, now.replace(tzinfo=None), config.SR_TOL, config.SR_MIN_TOUCHES,
+                                       config.SR_GAP_MIN)
+                self.srlevels[name] = {"rows": rows, "atm": fixed[1], "strikes": strikes, "at": now}
+                self.bump("srlevels")
+            except Exception as ex:                      # display only: never stops the meeting table
+                self.log(f"Support / resistance levels: {ex}")
 
     ROUND_SLOW_SEC = 3.0          # a 2 s round longer than this is counted as slow
     ROUND_GAP_SEC = 4.0           # a gap between two LTP reads longer than this is reported

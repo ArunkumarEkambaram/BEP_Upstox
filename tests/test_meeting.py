@@ -104,7 +104,7 @@ class EngineMeetingTest(unittest.TestCase):
 
         e = engine_mod.Engine.__new__(engine_mod.Engine)
         e.connected, e.client, e.monitors = True, Client(), {"NIFTY": Mon()}
-        e.meeting, e._meeting_slot, e._meeting_strikes = {}, {}, {}
+        e.meeting, e._meeting_slot, e._meeting_strikes, e.srlevels = {}, {}, {}, {}
         e.option_ltp = {("NIFTY", 25000, "CE"): 148.0, ("NIFTY", 25000, "PE"): 152.0}
         e.active = lambda: ["NIFTY"]
         e.bump = lambda *k: None
