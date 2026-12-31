@@ -61,6 +61,9 @@ def load() -> str:
         v = data.get(key)
         if isinstance(v, int) and not isinstance(v, bool) and 2 <= v <= hi:
             setattr(config, attr, v)
+    v = data.get("meeting_strikes")
+    if isinstance(v, int) and not isinstance(v, bool) and 0 <= v <= config.MEETING_STRIKES_MAX:
+        config.MEETING_STRIKES = v
     if data.get("support_tf") in config.SUPPORT_TF_CHOICES:
         config.SUPPORT_TF = data["support_tf"]
     tl = data.get("support_tf_log")
@@ -128,6 +131,7 @@ def save() -> str:
         "meeting_sideways_n": config.MEETING_SIDEWAYS_N,
         "meeting_sideways_min": config.MEETING_SIDEWAYS_MIN,
         "meeting_recent_min": config.MEETING_RECENT_MIN,
+        "meeting_strikes": config.MEETING_STRIKES,
         "ticker": config.TICKER_ITEMS,
         "support_tf": config.SUPPORT_TF,
         "support_tf_log": config.SUPPORT_TF_LOG,

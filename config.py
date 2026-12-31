@@ -91,6 +91,9 @@ NEAR_BEP_STRIKES = 5
 # minutes; saved ("meeting_sideways_n" / "meeting_sideways_min")
 MEETING_SIDEWAYS_N = 3
 MEETING_SIDEWAYS_MIN = 15
+# CE / PE meeting: strikes each side of the 09:15 ATM (decision 103; 1 = ATM -1 / ATM / ATM +1); saved ("meeting_strikes")
+MEETING_STRIKES = 1
+MEETING_STRIKES_MAX = 5
 # Recent meetings panel (meeting_float.py, decision 101): meetings of the last N minutes; saved ("meeting_recent_min")
 MEETING_RECENT_MIN = 5
 

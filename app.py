@@ -1272,8 +1272,22 @@ def meeting_page():
                            f"{config.MEETING_SIDEWAYS_MIN} min.")
                 engine._meeting_slot.clear()          # rebuild at the next second
         return f
+    def set_strikes(e):
+        try:
+            v = int(e.value)
+        except (TypeError, ValueError):
+            return
+        if 0 <= v <= config.MEETING_STRIKES_MAX and v != config.MEETING_STRIKES:
+            config.MEETING_STRIKES = v
+            settings_store.save()
+            engine.log(f"CE / PE meeting: checking ATM \u00b1{v} strike(s).")
+            engine._meeting_slot.clear()              # rebuild at the next second
     ui.label("Strike Signals — CE / PE meeting").classes("text-2xl font-bold page-title")
     with ui.row().classes("w-full items-center gap-4"):
+        ui.number("Strikes each side of ATM", value=config.MEETING_STRIKES, min=0, max=config.MEETING_STRIKES_MAX,
+                  step=1, format="%d", on_change=set_strikes).classes("w-48") \
+            .tooltip("Default 1 = ATM -1, ATM, ATM +1. 2 = five strikes, up to 5 (saved). Each strike reads two "
+                     "candle sets a minute, so more strikes = more Upstox calls. Also used by the Recent meetings panel.")
         ui.number("Sideways: meetings", value=config.MEETING_SIDEWAYS_N, min=2, max=20, step=1, format="%d",
                   on_change=set_cfg("MEETING_SIDEWAYS_N", "n", 2, 20)).classes("w-40") \
             .tooltip("Default 3. The Market column shows 'Sideways?' when a strike met this many times ... (saved)")
@@ -1283,7 +1297,7 @@ def meeting_page():
     with ui.expansion("How to use \u00b7 the rule", icon="help_outline").classes("w-full"):
         ui.markdown(
             "- **Meeting point** = the price at which the CE and PE of one strike become equal (NIFTY is near that strike).\n"
-            "- **Strikes:** ATM, one above and one below. ATM = the strike nearest NIFTY's 09:15 open, fixed for the day "
+            "- **Strikes:** ATM and N strikes above and below (box above, default 1, 0\u20135, saved). ATM = the strike nearest NIFTY's 09:15 open, fixed for the day "
             "(the same strikes whenever the app starts; today's candles are read again, so a late start loses nothing).\n"
             "- **Detection:** on every 1-minute close, Gap = CE \u2212 PE. A change of sign = they met. "
             "Meeting price = CE0 + (CE1 \u2212 CE0) \u00d7 Gap0 / (Gap0 \u2212 Gap1), 0 = the minute before, 1 = after. "
@@ -1337,7 +1351,7 @@ def meeting_page():
                 tl.update()
                 return
             ks = st["strikes"]
-            head.set_text(f"{name} · strikes {ks[0]}, {ks[1]}, {ks[2]} (ATM {st['atm']} at the 09:15 open) · "
+            head.set_text(f"{name} · strikes {', '.join(str(k) for k in ks)} (ATM {st['atm']} at the 09:15 open) · "
                           f"updated {st['at']:%H:%M:%S}")
             summ, log = meeting_rows(st)
             ts.rows, tl.rows = summ, log

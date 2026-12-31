@@ -643,3 +643,7 @@ User, 30 Dec: the price at which the CE and PE of one strike become equal, measu
 - Limits: Chrome / Edge 116+ only; **one** pop-out window per browser at a time; the app tab must stay open (a minimised tab keeps running); needs a secure context: `http://localhost:8084` on the PC and the Tailscale `https://...ts.net` address on the server both qualify, plain `http://<ip>:8084` does not (a toast says so). The window cannot be dragged in the page, only as a window. Size is set at opening.
 - No setting, switch or alert. Not yet seen on a real Windows PC (the API call itself was loaded in headless Chromium only).
 
+
+### 103. Number of strikes for the CE / PE meeting (31 Dec 2026)
+- User, 31 Dec: "In meeting point add number of strike to check, currently ATM +1 / -1. Make editable text box." One saved box **Strikes each side of ATM** on Strike Signals › CE / PE meeting (`config.MEETING_STRIKES`, saved as `meeting_strikes`, default 1 = ATM -1 / ATM / ATM +1, range 0-5). The Recent meetings panel reads the same data, so it follows the box. Changing it rebuilds at the next second; ATM stays the 09:15-open strike of the day (`_meeting_strikes` now holds only (day, ATM)).
+- Cost: two 1-minute candle reads per strike per minute (N = 5 means 22 reads a minute). Display only, no alerts.

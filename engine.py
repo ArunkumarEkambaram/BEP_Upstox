@@ -1985,7 +1985,7 @@ class Engine:
     MEETING_DELAY_SEC = 3         # the 1-minute candles are read this long after each minute close
 
     async def refresh_meeting(self, now=None):
-        """CE / PE meeting points (meeting.py): the CE and PE of ATM -1, ATM, ATM +1 (ATM = the strike nearest NIFTY's
+        """CE / PE meeting points (meeting.py): the CE and PE of ATM -N .. ATM +N (N = config.MEETING_STRIKES, default 1; ATM = the strike nearest NIFTY's
         09:15 open, fixed for the day, so a late start gives the same strikes) from their 1-minute closes, read once a
         minute after the close. Rebuilt from today's candles each time, so a late start loses nothing."""
         if not self.connected:
@@ -2013,10 +2013,12 @@ class Engine:
                     self._meeting_slot.pop(name, None)
                     continue
                 atm = int(round(float(nc[0][1]) / step) * step)
-                fixed = self._meeting_strikes[name] = (day, atm, [atm - step, atm, atm + step])
+                fixed = self._meeting_strikes[name] = (day, atm)
+            n_side = max(0, int(config.MEETING_STRIKES))
+            strikes = [fixed[1] + i * step for i in range(-n_side, n_side + 1)]
             mapping, _ = market_utils.option_instrument_keys(self.client, mon.expiry, cfg.get("underlying_key"))
             data, ltps = {}, {}
-            for k in fixed[2]:
+            for k in strikes:
                 legs = {}
                 for o in ("CE", "PE"):
                     ik = ((mapping or {}).get(k) or {}).get(o)
@@ -2027,7 +2029,7 @@ class Engine:
                     ltps[(k, o)] = self.option_ltp.get((name, k, o))
                 data[k] = (legs["CE"], legs["PE"])
             summary, log = meeting.build(data, ltps, config.MEETING_SIDEWAYS_N, config.MEETING_SIDEWAYS_MIN)
-            self.meeting[name] = {"summary": summary, "log": log, "atm": fixed[1], "strikes": fixed[2], "at": now}
+            self.meeting[name] = {"summary": summary, "log": log, "atm": fixed[1], "strikes": strikes, "at": now}
             self.bump("meeting")
 
     ROUND_SLOW_SEC = 3.0          # a 2 s round longer than this is counted as slow
