@@ -31,6 +31,7 @@ import gift_pages
 import near_bep
 import near_float
 import sniper_float
+import meeting
 import meeting_float
 import sr_float
 import sr_levels
@@ -1242,6 +1243,13 @@ MEETING_COLUMNS = [
     {"name": "nth", "label": "# today", "field": "nth", "align": "right"},
     {"name": "note", "label": "", "field": "note", "align": "left"},
 ]
+MEETING_GROUP_COLUMNS = [
+    {"name": "strike", "label": "Strike", "field": "strike", "align": "left"},
+    {"name": "price", "label": "Meeting price", "field": "price", "align": "right"},
+    {"name": "count", "label": "Meetings", "field": "count", "align": "right"},
+    {"name": "span", "label": "First \u2192 latest", "field": "span", "align": "left"},
+    {"name": "move", "label": "Last crossing", "field": "move", "align": "left"},
+]
 MEETING_SUM_COLUMNS = [
     {"name": "strike", "label": "Strike", "field": "strike", "align": "left"},
     {"name": "last", "label": "Latest meeting", "field": "last", "align": "left"},
@@ -1313,6 +1321,18 @@ def meeting_rows(st):
         log.append({"id": i, "time": r["time"], "strike": r["strike"], "price": f"{r['price']:.2f}", "move": mv,
                     "nth": r["nth"], "note": "latest" if r["latest"] else "", "latest": r["latest"]})
     return summ, log
+
+
+def meeting_group_rows(st):
+    """Engine.meeting[name]["log"] -> one row per strike and meeting price (meeting.group): count, first -> latest time."""
+    rows = []
+    for i, g in enumerate(meeting.group(st.get("log", []), config.SR_TOL, config.SR_TOL_PCT)):
+        price = f"{g['price']:.2f}" + (f"  ({g['lo']:.2f}\u2013{g['hi']:.2f})" if g["hi"] > g["lo"] else "")
+        mv = f"{g['from']} above \u2192 {g['to']} above" if g["from"] and g["to"] else "CE = PE exactly"
+        rows.append({"id": i, "strike": g["strike"], "price": price, "count": g["count"],
+                     "span": g["last"] if g["first"] == g["last"] else f"{g['first']} \u2192 {g['last']}", "move": mv,
+                     "tcls": {"CE": "up", "PE": "down"}.get(g["to"], "")})
+    return rows
 
 
 def meeting_page():
@@ -1422,12 +1442,22 @@ def meeting_page():
                   <q-td key="trend" :props="props" :class="props.row.tcls === 'up' ? 'text-green-5 text-weight-bold' : (props.row.tcls === 'down' ? 'text-red-5 text-weight-bold' : '')">{{ props.row.trend }}</q-td>
                   <q-td key="side" :props="props" class="text-amber-5 text-weight-bold">{{ props.row.side }}</q-td>
                 </q-tr>""")
-            ui.label("Every meeting today, newest first").classes("text-sm font-bold q-mt-md")
-            tl = ui.table(columns=MEETING_COLUMNS, rows=[], row_key="id").classes("w-full").props("dense flat")
-            tl.add_slot("body", """
-                <q-tr :props="props" :class="props.row.latest ? 'text-weight-bold cursor-pointer' : 'cursor-pointer'" @click="$parent.$emit('chart', props.row)">
-                  <q-td v-for="c in props.cols" :key="c.name" :props="props">{{ c.value }}</q-td>
+            ui.label("Meetings today: one row per strike and meeting price, newest first").classes("text-sm font-bold q-mt-md")
+            tg = ui.table(columns=MEETING_GROUP_COLUMNS, rows=[], row_key="id").classes("w-full").props("dense flat")
+            tg.add_slot("body", """
+                <q-tr :props="props" class="cursor-pointer" @click="$parent.$emit('chart', props.row)">
+                  <q-td key="strike" :props="props" class="text-weight-bold">{{ props.row.strike }}</q-td>
+                  <q-td key="price" :props="props">{{ props.row.price }}</q-td>
+                  <q-td key="count" :props="props">{{ props.row.count }}</q-td>
+                  <q-td key="span" :props="props">{{ props.row.span }}</q-td>
+                  <q-td key="move" :props="props" :class="props.row.tcls === 'up' ? 'text-green-5' : (props.row.tcls === 'down' ? 'text-red-5' : '')">{{ props.row.move }}</q-td>
                 </q-tr>""")
+            with ui.expansion("Show every meeting", icon="list").classes("w-full").props("dense"):
+                tl = ui.table(columns=MEETING_COLUMNS, rows=[], row_key="id").classes("w-full").props("dense flat")
+                tl.add_slot("body", """
+                    <q-tr :props="props" :class="props.row.latest ? 'text-weight-bold cursor-pointer' : 'cursor-pointer'" @click="$parent.$emit('chart', props.row)">
+                      <q-td v-for="c in props.cols" :key="c.name" :props="props">{{ c.value }}</q-td>
+                    </q-tr>""")
             note = ui.label("").classes("text-xs opacity-60")
             ui.label("Support / resistance levels of the option prices today (5-minute candles)").classes("text-sm font-bold q-mt-md")
             sr_t = ui.table(columns=SR_COLUMNS, rows=[], row_key="id").classes("w-full").props("dense flat")
@@ -1444,6 +1474,7 @@ def meeting_page():
                 m for m in (engine.meeting.get(name) or {}).get("log", []) if m["strike"] == int(k)])
         ts.on("chart", open_meeting_chart)
         tl.on("chart", open_meeting_chart)
+        tg.on("chart", open_meeting_chart)
 
         def render_sr(name=name, sr_t=sr_t, sr_t2=sr_t2, sr_exp=sr_exp, sr_note=sr_note):
             st = engine.srlevels.get(name) or {}
@@ -1459,22 +1490,24 @@ def meeting_page():
         render_sr()
         when_changed(["srlevels"], render_sr, 2.0)
 
-        def render(name=name, head=head, ts=ts, tl=tl, note=note):
+        def render(name=name, head=head, ts=ts, tl=tl, tg=tg, note=note):
             st = engine.meeting.get(name) or {}
             if not st:
                 head.set_text(f"{name} — waiting for the 09:15 candle and the minute candles"
                               + ("" if engine.connected else " (connect on Setup)"))
-                ts.rows, tl.rows = [], []
+                ts.rows, tl.rows, tg.rows = [], [], []
                 ts.update()
                 tl.update()
+                tg.update()
                 return
             ks = st["strikes"]
             head.set_text(f"{name} · strikes {', '.join(str(k) for k in ks)} (ATM {st['atm']} at the 09:15 open) · "
                           f"updated {st['at']:%H:%M:%S}")
             summ, log = meeting_rows(st)
-            ts.rows, tl.rows = summ, log
+            ts.rows, tl.rows, tg.rows = summ, log, meeting_group_rows(st)
             ts.update()
             tl.update()
+            tg.update()
             note.set_text("" if log else "No CE / PE meeting yet today at these strikes."
                           if market_utils.is_market_open() else "Market closed: the last values are shown.")
         render()

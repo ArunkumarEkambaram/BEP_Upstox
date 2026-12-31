@@ -171,3 +171,20 @@ class RecentMeetingsTest(unittest.TestCase):
         self.assertIn("25300 \u25b2", html)       # CE above: green up arrow
         self.assertNotIn("Ago", html)
         self.assertNotIn("Then", html)
+
+
+class GroupTests(unittest.TestCase):
+    def _r(self, t, k, p, fr="PE", to="CE"):
+        return {"time": t, "strike": k, "price": p, "from": fr, "to": to}
+
+    def test_same_strike_nearby_prices_make_one_row(self):
+        log = [self._r("13:48", 25100, 141.2), self._r("14:40", 25100, 142.9, "CE", "PE"),
+               self._r("15:12", 25100, 141.8), self._r("14:33", 25050, 167.45)]
+        g = meeting.group(log)
+        self.assertEqual([(x["strike"], x["count"], x["first"], x["last"], x["price"]) for x in g],
+                         [(25100, 3, "13:48", "15:12", 141.8), (25050, 1, "14:33", "14:33", 167.45)])
+        self.assertEqual((g[0]["lo"], g[0]["hi"], g[0]["to"]), (141.2, 142.9, "CE"))
+
+    def test_far_prices_stay_apart(self):
+        g = meeting.group([self._r("10:00", 25100, 100.0), self._r("10:30", 25100, 140.0)])
+        self.assertEqual(len(g), 2)
