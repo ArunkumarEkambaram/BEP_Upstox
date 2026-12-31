@@ -72,6 +72,45 @@ CSS = """<style>
     emitEvent('bep_float_pos', {x: p[0], y: p[1], id: el.dataset.fid || 'near'});
   });
   window.addEventListener('resize', window.bepFloatClamp);
+  // Pop out (decision 102): moves a panel into an always-on-top Document Picture-in-Picture window (Chrome / Edge,
+  // localhost or https only, one window at a time); closing that window puts the panel back. Called from a click
+  // (needs the user gesture), so it runs in the browser without a server round trip.
+  function say(m) {
+    try { Quasar.Notify.create({message: m, type: 'warning', position: 'top'}); } catch (_) { console.warn(m); }
+  }
+  window.bepPopOut = async function (fid) {
+    const api = window.documentPictureInPicture;
+    if (!api) {
+      say(window.isSecureContext ? 'Pop out needs Chrome or Edge 116 or newer.'
+        : 'Pop out needs the app opened on localhost or an https:// address.');
+      return;
+    }
+    if (api.window) { api.window.close(); return; }
+    const el = document.querySelector('.bep-float[data-fid="' + fid + '"]');
+    if (!el) return;
+    const w = Math.ceil(el.getBoundingClientRect().width) + 4, h = Math.ceil(el.getBoundingClientRect().height) + 4;
+    let pip;
+    try { pip = await api.requestWindow({width: Math.max(w, 300), height: Math.max(h, 160)}); }
+    catch (e) { say('Could not open the pop-out window: ' + e.message); return; }
+    const parent = el.parentNode, next = el.nextSibling;
+    document.head.querySelectorAll('style, link[rel="stylesheet"]').forEach(function (n) {
+      pip.document.head.appendChild(n.cloneNode(true));
+    });
+    pip.document.documentElement.className = document.documentElement.className;
+    pip.document.documentElement.style.cssText = document.documentElement.style.cssText;
+    pip.document.body.className = document.body.className;
+    pip.document.body.style.cssText = document.body.style.cssText;
+    const o = pip.document.createElement('style');
+    o.textContent = 'html,body{margin:0;background:var(--bep-surface,#111a2e)} .bep-float{position:static!important;' +
+      'width:auto!important;border-radius:0!important;border:0!important;box-shadow:none!important}' +
+      ' .bep-float-bar{cursor:default} .bep-mac.close,.bep-mac.min,.bep-mac.pop{display:none}';
+    pip.document.head.appendChild(o);
+    pip.document.body.appendChild(el);
+    pip.addEventListener('pagehide', function () {
+      if (parent && parent.isConnected) parent.insertBefore(el, next && next.parentNode === parent ? next : null);
+      window.bepFloatClamp();
+    });
+  };
 })();
 </script>"""
 
