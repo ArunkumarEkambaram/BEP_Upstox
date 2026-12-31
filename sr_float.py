@@ -33,7 +33,7 @@ def table_html(rows: list) -> str:
         name = "S" if r["type"] == "S" else "R"
         extra = (" \u21c6" if r["flip"] else "") + (" =" if r["agree"] else "")
         return (f'<tr><td>{r["who"]}</td><td class="a">{r["price"]}</td>'
-                f'<td class="{cls}" style="font-weight:700">{name} \u00d7{r["n"]}{extra}</td></tr>')
+                f'<td class="{cls}" style="font-weight:700">{name}({r["n"]}){extra}</td></tr>')
     return ("<table><tr style='opacity:.55;font-size:10px'><td>Strike</td><td class='a'>Level</td><td>S / R</td></tr>"
             + "".join(tr(r) for r in rows) + "</table>")
 
@@ -75,8 +75,8 @@ def build(engine, inline=False):
                     .on("click", lambda: set_big(not s.get("big")))
             ui.label("Support / resistance").classes("bep-float-title").tooltip(
                 "How to use: option-price levels of ATM -1, ATM and ATM +1 (CE and PE, 5-minute candles) where the price turned back "
-                "at least twice today. S = support (held from above, green), R = resistance (turned back from below, red), "
-                "x2 = touches, \u21c6 = broke and now holds from the other side, = means the CE and PE of that strike agree "
+                "at least twice today. S = support (held from above, green), R = resistance (turned back from below, red); "
+                "S(8) = support touched 8 times, R(2) = resistance touched twice, \u21c6 = broke and now holds from the other side, = means the CE and PE of that strike agree "
                 "(CE support and PE resistance at the same price). Nearest to the option's price first; a broken level is not "
                 "shown here (it is on the CE / PE meeting page). Display only, no alerts.")
         body = ui.element("div")
