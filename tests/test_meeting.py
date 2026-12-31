@@ -162,6 +162,10 @@ class RecentMeetingsTest(unittest.TestCase):
         rows = meeting_float.mini_rows(log, datetime(2026, 12, 31, 9, 52, 5), 5)
         self.assertEqual([(r["strike"], r["dir"], r["ago"]) for r in rows], [(25350, "DOWN", "now"), (25300, "UP", "1m ago")])
         self.assertIn("No CE / PE meeting in the last 5 min", meeting_float.table_html([], 5))
+        old = meeting_float.mini_rows(log, datetime(2026, 12, 31, 10, 30), 5)    # nothing recent: keep the latest
+        self.assertEqual([(r["strike"], r["old"]) for r in old], [(25350, True)])
+        self.assertIn("Latest meeting, older than 5 min", meeting_float.table_html(old, 5))
+        self.assertEqual(meeting_float.mini_rows([], datetime(2026, 12, 31, 10, 30), 5), [])
         html = meeting_float.table_html(rows, 5)
         self.assertIn("25350 \u25bc", html)       # PE above: red down arrow next to the strike
         self.assertIn("25300 \u25b2", html)       # CE above: green up arrow

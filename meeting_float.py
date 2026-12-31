@@ -20,13 +20,19 @@ FID = "meeting"
 
 
 def mini_rows(log: list, now, minutes: int) -> list:
-    """Engine.meeting[name]["log"] -> [{"time", "strike", "price", "dir", "up", "ago"}] of the last `minutes`."""
+    """Engine.meeting[name]["log"] -> [{"time", "strike", "price", "dir", "up", "ago"}] of the last `minutes`; with none, the latest meeting (old=True) until a new one comes."""
     out = []
-    for r, ago in meeting.recent(log, now, minutes):
+    found = meeting.recent(log, now, minutes)
+    old = False
+    if not found and log:                      # none in the window: keep the latest meeting until a new one comes
+        t = max(r["time"] for r in log)
+        found = [(r, None) for r in sorted((r for r in log if r["time"] == t), key=lambda r: r["strike"], reverse=True)]
+        old = True
+    for r, ago in found:
         d = r.get("to")
         out.append({"time": r["time"], "strike": r["strike"], "price": f"{r['price']:.2f}",
                     "dir": {"CE": "UP", "PE": "DOWN"}.get(d, "="), "up": d == "CE" if d else None,
-                    "ago": "now" if ago < 1 else f"{ago}m ago"})
+                    "ago": "" if ago is None else ("now" if ago < 1 else f"{ago}m ago"), "old": old})
     return out
 
 
@@ -35,12 +41,15 @@ def table_html(rows: list, minutes: int) -> str:
         return (f'<div class="bep-float-foot" style="padding:8px 9px">No CE / PE meeting in the last {minutes} min</div>')
 
     def tr(r):
+        o = ' style="opacity:.6"' if r.get("old") else ""
         cls = "" if r["up"] is None else ("up" if r["up"] else "dn")
         arrow = "" if r["up"] is None else (" \u25b2" if r["up"] else " \u25bc")     # green up / red down
-        return (f'<tr><td>{r["time"]}</td><td class="{cls}" style="font-weight:700">{r["strike"]}{arrow}</td>'
+        return (f'<tr{o}><td>{r["time"]}</td><td class="{cls}" style="font-weight:700">{r["strike"]}{arrow}</td>'
                 f'<td class="a">{r["price"]}</td></tr>')
+    note = (f'<div class="bep-float-foot">Latest meeting, older than {minutes} min</div>'
+            if rows and rows[0].get("old") else "")
     return ("<table><tr style='opacity:.55;font-size:10px'><td>Time</td><td>Strike</td><td class='a'>Meets at</td></tr>"
-            + "".join(tr(r) for r in rows) + "</table>")
+            + "".join(tr(r) for r in rows) + "</table>" + note)
 
 
 def _state() -> dict:
@@ -61,8 +70,8 @@ def build(engine):
     """Creates the panel once per browser tab (call in the page root). Returns toggle() for the header icon."""
     s = _state()
     pos = (f"left:{s['x']}px;top:{s['y']}px" if s.get("x") is not None
-           else "left:calc(100vw - 800px);top:64px")
-    panel = ui.element("div").classes("bep-float").style(pos + ";width:330px").props(f'data-fid="{FID}"')
+           else "left:calc(100vw - 760px);top:64px")
+    panel = ui.element("div").classes("bep-float").style(pos).props(f'data-fid="{FID}"')
     with panel:
         with ui.element("div").classes("bep-float-bar"):
             ui.html('<button class="bep-mac close" title="Close">×</button>', sanitize=False) \
@@ -80,13 +89,13 @@ def build(engine):
         body = ui.element("div")
         with body:
             table = ui.html("", sanitize=False)
-            with ui.row().classes("items-center gap-2").style("padding:2px 9px 6px"):
+            with ui.row().classes("items-center gap-1 no-wrap").style("padding:0 9px 4px"):
                 ui.label("Last").classes("bep-float-foot").style("padding:0")
                 ui.number(value=config.MEETING_RECENT_MIN, min=1, max=60, step=1, format="%d",
-                                on_change=lambda e: set_minutes(e.value)).props("dense borderless").classes("w-14") \
-                    .tooltip("Show meetings of the last N minutes (default 5, saved)")
-                ui.label("minutes").classes("bep-float-foot").style("padding:0")
-            foot = ui.label("").classes("bep-float-foot")
+                          on_change=lambda e: set_minutes(e.value)).props("dense borderless").classes("w-12") \
+                    .style("font-size:11px").tooltip("Show meetings of the last N minutes (default 5, saved)")
+                ui.label("min").classes("bep-float-foot").style("padding:0")
+                foot = ui.label("").classes("bep-float-foot").style("padding:0 0 0 6px")
 
     def apply():
         panel.set_visibility(bool(s.get("open")))
@@ -145,12 +154,12 @@ def build(engine):
         now = datetime.now(IST).replace(tzinfo=None)
         minutes = config.MEETING_RECENT_MIN
         rows = mini_rows(st.get("log", []), now, minutes)
-        sig = (tuple((r["time"], r["strike"], r["price"], r["dir"], r["ago"]) for r in rows), minutes, bool(st))
+        sig = (tuple((r["time"], r["strike"], r["price"], r["dir"], r["ago"], r["old"]) for r in rows), minutes, bool(st))
         if sig != seen["sig"]:
             seen["sig"] = sig
             table.set_content(table_html(rows, minutes) if st else
                               '<div class="bep-float-foot" style="padding:8px 9px">Waiting for the minute candles…</div>')
-        foot.set_text(f"ATM {st['atm']} · updated {st['at']:%H:%M:%S}" if st.get("atm") else "")
+        foot.set_text(f"ATM {st['atm']} · {st['at']:%H:%M}" if st.get("atm") else "")
     apply()
     render()
     ui.timer(2.0, render)
