@@ -25,6 +25,7 @@ import common_price as cp
 import config
 import exit_rules
 import gift_nifty
+import last_view
 import market_feed
 import market_utils
 import near_bep
@@ -92,6 +93,8 @@ class Engine:
         self.srlevels = {}                                   # name -> option support / resistance levels (sr_levels.py)
         self.sniper = {}                                     # name -> Sniper Levels state (refresh_sniper)
         self.near = {}                                       # name -> BEP Support > Near BEP state (refresh_near_bep)
+        self.near, self.sniper = last_view.load()            # the last values survive a restart (last_view.py)
+        self._last_view_saved = 0.0
         self._near_candles = {}                              # instrument key -> (fetched epoch s, 5-min candles)
         self._chart_candles = {}                             # (key, tf, day) -> (fetched epoch s, candles): strike charts
         self.option_ltp_at = None                            # when the last 2 s LTP batch was read (shown in exit lines)
@@ -1966,6 +1969,17 @@ class Engine:
                 self.log(f"Meeting point refresh failed: {ex}")
         finally:
             self._near_busy = False
+        self.save_last_view()
+
+    def save_last_view(self):
+        """Near BEP / Sniper rows to last_view.json while the market is open (at most every 20 s)."""
+        if not market_utils.is_market_open() or time.monotonic() - self._last_view_saved < 20:
+            return
+        self._last_view_saved = time.monotonic()
+        try:
+            last_view.save(self.near, self.sniper)
+        except Exception as ex:                          # display only
+            self.log(f"Saving the last Near BEP / Sniper values failed: {ex}")
 
     async def refresh_near_bep(self, now=None):
         """BEP Support > Near BEP (near_bep.py): from the live NIFTY LTP, the ATM +- 2 strikes' CE / PE vs their BEP

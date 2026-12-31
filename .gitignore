@@ -12,3 +12,5 @@ auth.json.tmp
 .venv/
 bep_upload.json
 bep_upload_*.csv
+last_view.json
+last_view.json.tmp

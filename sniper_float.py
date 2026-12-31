@@ -8,6 +8,7 @@ Data from Engine.sniper (no Upstox calls of its own). CSS / drag script come fro
 from nicegui import app, ui
 
 import sniper
+from near_float import last_view_stale
 
 KEY = "sniper_float"                    # app.storage.user: {"open", "min", "big", "x", "y"}
 FID = "sniper"
@@ -133,7 +134,12 @@ def build(engine, inline=False):
             seen["sig"] = sig
             table.set_content(table_html(rows))
         title.set_text(f"Sniper Levels · ATM {st['atm']}" if st.get("atm") else "Sniper Levels")
-        foot.set_text(f"{st['at']:%H:%M:%S} · ±{sniper.NEAR_PTS} pts amber" if st.get("at") else "")
+        stale = last_view_stale(st)
+        if stale:
+            panel.classes(add="stale")
+        else:
+            panel.classes(remove="stale")
+        foot.set_text(stale or (f"{st['at']:%H:%M:%S} · ±{sniper.NEAR_PTS} pts amber" if st.get("at") else ""))
     apply()
     render()
     ui.timer(2.0, render)

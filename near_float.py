@@ -9,8 +9,11 @@ closes it. Content: the 4 rows of BEP Support > Near BEP (CE / PE closest above 
 Strike, its BEP and LTP - BEP (green / red = above / below the BEP); clicking a row adds a Market Manual Entry card for it (not placed) and opens
 Manual Entry. Data from Engine.near (the same 2 s refresh as the page): no Upstox calls of its own.
 """
+from datetime import datetime
+
 from nicegui import app, ui
 
+import market_utils
 import near_bep
 
 MANUAL_PATH = "/order-management/manual-entry"
@@ -21,6 +24,7 @@ CSS = """<style>
   background: var(--bep-surface, #111a2e); color: var(--bep-text, #fff);
   border: 1px solid var(--bep-edge, #1e293b); box-shadow: 0 10px 28px rgba(0,0,0,.35);
   font-size: 13px; user-select: none; }
+.bep-float.stale table { opacity: .55; }
 .bep-float.big { width: 290px; font-size: 16px; }
 .bep-float-bar { display: flex; align-items: center; gap: 7px; padding: 6px 9px; cursor: move; touch-action: none;
   background: var(--bep-chip, #1e293b); }
@@ -120,6 +124,15 @@ CSS = """<style>
   };
 })();
 </script>"""
+
+
+def last_view_stale(st: dict) -> str:
+    """Footer text "last at 15:29 (30 Dec)" while the market is closed and the values are the last ones (they stay
+    until the next market-hours refresh replaces them, last_view.py); "" while the market is open or no values."""
+    at = (st or {}).get("at")
+    if not at or market_utils.is_market_open():
+        return ""
+    return f"last at {at:%H:%M}" + ("" if at.date() == datetime.now(market_utils.IST).date() else f" ({at:%d %b})")
 
 
 def mini_rows(st: dict) -> list:
@@ -256,7 +269,12 @@ def build(engine, inline=False):
             seen["sig"] = sig
             table.set_content(table_html(rows))
         title.set_text(f"Near BEP · ATM {st['atm']}" if st.get("atm") else "Near BEP")
-        foot.set_text(f"{st['at']:%H:%M:%S} · ±{near_bep.NEAR_PTS} pts amber" if st.get("at") else "")
+        stale = last_view_stale(st)
+        if stale:
+            panel.classes(add="stale")
+        else:
+            panel.classes(remove="stale")
+        foot.set_text(stale or (f"{st['at']:%H:%M:%S} · ±{near_bep.NEAR_PTS} pts amber" if st.get("at") else ""))
     apply()
     render()
     ui.timer(2.0, render)
