@@ -41,7 +41,9 @@ CSS = """<style>
 .bep-float .empty { opacity: .45; }
 .bep-float tr.pick { cursor: pointer; } .bep-float tr.pick:hover td { background: rgba(127,127,127,.18); }
 .bep-float.bep-inline { position: relative; z-index: auto; flex: none; }
-.bep-float.bep-inline .bep-float-bar { cursor: default; }
+.bep-float.bep-inline { width: 250px; margin: 2px; box-shadow: var(--bep-shadow, 0 6px 18px rgba(0,0,0,.35)); }
+.bep-float.bep-inline .bep-float-bar { cursor: default; background: transparent; border-bottom: 1px solid var(--bep-edge, #1e293b); padding: 8px 10px; }
+.bep-float.bep-inline .bep-float-title { margin-left: 0; font-size: 12px; opacity: 1; }
 body:has(.bep-inline) .bep-float.bep-twin { display: none !important; }   /* Manual Entry boxes showing: no duplicate popup */
 .bep-float-foot { font-size: 10px; opacity: .55; padding: 2px 9px 5px; }
 @media (max-width: 600px) { .bep-float { width: 200px; font-size: 12px; } .bep-float.big { width: 240px; font-size: 14px; } }
@@ -167,7 +169,7 @@ def _save(s: dict, inline=False):
 
 def build(engine, inline=False):
     """Creates the panel once per browser tab (call in the page root). Returns toggle() for the header icon.
-    inline=True (decision 105): the same panel as a box on the Manual Entry page: always shown, no close / drag / pop out,
+    inline=True (decision 105): the same table as a fixed card on the Manual Entry page: always shown, no window buttons / drag / pop out,
     its own saved minimise / text size; the header popup is hidden there while the box shows."""
     s = _state(inline)
     pos = (f"left:{s['x']}px;top:{s['y']}px" if s.get("x") is not None
@@ -178,10 +180,11 @@ def build(engine, inline=False):
             if not inline:
                 ui.html('<button class="bep-mac close" title="Close">×</button>', sanitize=False) \
                     .on("click", lambda: set_open(False))
-            ui.html('<button class="bep-mac min" title="Minimise">−</button>', sanitize=False) \
-                .on("click", lambda: set_min(not s.get("min")))
-            ui.html('<button class="bep-mac zoom" title="Larger / smaller text">+</button>', sanitize=False) \
-                .on("click", lambda: set_big(not s.get("big")))
+            if not inline:
+                ui.html('<button class="bep-mac min" title="Minimise">−</button>', sanitize=False) \
+                    .on("click", lambda: set_min(not s.get("min")))
+                ui.html('<button class="bep-mac zoom" title="Larger / smaller text">+</button>', sanitize=False) \
+                    .on("click", lambda: set_big(not s.get("big")))
             title = ui.label("Near BEP").classes("bep-float-title")
         body = ui.element("div")
         with body:

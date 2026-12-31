@@ -56,7 +56,7 @@ def _save(s: dict, inline=False):
 
 def build(engine, inline=False):
     """Creates the panel once per browser tab (call in the page root). Returns toggle() for the header icon.
-    inline=True (decision 105): the same panel as a box on the Manual Entry page: always shown, no close / drag / pop out,
+    inline=True (decision 105): the same table as a fixed card on the Manual Entry page: always shown, no window buttons / drag / pop out,
     its own saved minimise / text size; the header popup is hidden there while the box shows."""
     s = _state(inline)
     pos = (f"left:{s['x']}px;top:{s['y']}px" if s.get("x") is not None
@@ -69,10 +69,11 @@ def build(engine, inline=False):
             if not inline:
                 ui.html('<button class="bep-mac close" title="Close">×</button>', sanitize=False) \
                     .on("click", lambda: set_open(False))
-            ui.html('<button class="bep-mac min" title="Minimise">−</button>', sanitize=False) \
-                .on("click", lambda: set_min(not s.get("min")))
-            ui.html('<button class="bep-mac zoom" title="Larger / smaller text">+</button>', sanitize=False) \
-                .on("click", lambda: set_big(not s.get("big")))
+            if not inline:
+                ui.html('<button class="bep-mac min" title="Minimise">−</button>', sanitize=False) \
+                    .on("click", lambda: set_min(not s.get("min")))
+                ui.html('<button class="bep-mac zoom" title="Larger / smaller text">+</button>', sanitize=False) \
+                    .on("click", lambda: set_big(not s.get("big")))
             title = ui.label("Sniper Levels").classes("bep-float-title")
             title.tooltip("How to use: Sniper Level of a strike = (previous day close of the CE 2 strikes above + previous "
                           "day close of the PE 2 strikes below) / 2. Each row = a CE / PE of ATM ± 2 with its level and "
