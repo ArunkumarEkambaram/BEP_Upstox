@@ -60,8 +60,11 @@ def find(bar_list, tol=TOL, min_touches=MIN_TOUCHES, gap=GAP_MIN):
             for lv in levels:                                          # break / flip of existing levels
                 p = lv["price"]
                 beyond = b["c"] > p + tol if kind == "R" else b["c"] < p - tol
-                if lv["state"] == "live" and lv["n"] >= 1 and beyond:
+                if lv["state"] == "live" and beyond:
                     lv["state"], lv["at"] = "broken", b["time"]
+                elif lv["state"] == "flipped":                         # a flipped level can break again, on its new side
+                    if (b["c"] < p - tol) if kind == "R" else (b["c"] > p + tol):
+                        lv["state"], lv["at"], lv["was_flipped"] = "broken", b["time"], True
                 elif lv["state"] == "broken":                          # a retest from the other side flips it
                     other = b["l"] if kind == "R" else b["h"]
                     held = b["c"] >= p if kind == "R" else b["c"] <= p
@@ -86,12 +89,17 @@ def find(bar_list, tol=TOL, min_touches=MIN_TOUCHES, gap=GAP_MIN):
             elif turned:
                 levels.append({"price": ext, "t": [b["t"]], "times": [b["time"]], "ext": [ext], "n": 1, "state": "live",
                                "at": ""})
-        for lv in levels:
-            if lv["n"] >= min_touches:
-                out.append({"kind": kind, "price": round(round(lv["price"] / 0.05) * 0.05, 2), "touches": lv["n"],
-                            "times": lv["times"], "first": lv["times"][0], "last": lv["times"][-1],
-                            "status": {"live": "Holding", "broken": "Broken", "flipped": "Flipped"}[lv["state"]],
-                            "at": lv["at"]})
+        kept = []
+        for lv in sorted(levels, key=lambda v: (-v["n"], v["times"][-1])):      # near-duplicates: the stronger level only
+            if lv["n"] >= min_touches and not any(abs(lv["price"] - k["price"]) <= tol and
+                                                  (lv["state"] == "broken") == (k["state"] == "broken") for k in kept):
+                kept.append(lv)
+        for lv in kept:
+            out.append({"flipped": lv.get("was_flipped", False) or lv["state"] == "flipped", "kind": kind,
+                        "price": round(round(lv["price"] / 0.05) * 0.05, 2), "touches": lv["n"],
+                        "times": lv["times"], "first": lv["times"][0], "last": lv["times"][-1],
+                        "status": {"live": "Holding", "broken": "Broken", "flipped": "Flipped"}[lv["state"]],
+                        "at": lv["at"]})
     out.sort(key=lambda r: (-r["touches"], r["last"]))
     return out
 
@@ -113,7 +121,7 @@ def build(raw, ltps, now, tol=TOL, min_touches=MIN_TOUCHES, gap=GAP_MIN):
     for (k, o), cand in raw.items():
         for lv in find(bars(cand, now), tol, min_touches, gap):
             ltp = ltps.get((k, o))
-            rows.append({"strike": k, "opt": o, **{x: lv[x] for x in ("kind", "price", "touches", "first", "last", "status", "at")},
+            rows.append({"strike": k, "opt": o, **{x: lv[x] for x in ("kind", "flipped", "price", "touches", "first", "last", "status", "at")},
                          "role": role(lv), "agree": False, "ltp": ltp,
                          "dist": None if ltp is None else round(ltp - lv["price"], 2)})
     for a in rows:                                                      # CE / PE agree: opposite roles, same price
@@ -137,6 +145,7 @@ def short(rows, limit=6):
 def label(r):
     """'Support' / 'Resistance' for the level's role now; a broken level keeps its old kind in brackets."""
     names = {"S": "Support", "R": "Resistance"}
-    if r["role"] is None:
-        return names[r["kind"]]
+    if r["role"] is None:                                  # broken: the role it had last (a flipped one was the other kind)
+        k = {"S": "R", "R": "S"}[r["kind"]] if r.get("flipped") else r["kind"]
+        return names[k]
     return names[r["role"]]

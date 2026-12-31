@@ -62,6 +62,21 @@ class Levels(unittest.TestCase):
         self.assertEqual(r[0]["status"], "Flipped")
         self.assertEqual(sr_levels.role(r[0]), "S")
 
+    def test_flipped_level_breaks_again(self):
+        rows = [(150, 100, 140), (137, 120, 130), (139, 125, 131), (136, 126, 130), (141, 128, 133),
+                (145, 142, 143), (146, 138.5, 144), (143, 120, 125)]     # flipped at 10:30, then a close 125 < 138 - 3
+        r = [x for x in sr_levels.find(mk("10:00", rows), gap=5) if x["kind"] == "R" and 136 <= x["price"] <= 140]
+        self.assertEqual((r[0]["status"], r[0]["at"], r[0]["flipped"]), ("Broken", "10:35", True))
+        row = {**r[0], "role": sr_levels.role(r[0])}
+        self.assertIsNone(row["role"])
+        self.assertEqual(sr_levels.label(row), "Support")              # it had flipped to support before it broke
+
+    def test_near_duplicates_merge(self):
+        rows = [(139, 130, 133), (131, 125, 128), (140.5, 126, 129), (131, 125, 128), (138, 126, 129)]
+        lv = [x for x in sr_levels.find(mk("10:00", rows), gap=5) if x["kind"] == "R" and x["price"] > 135]
+        self.assertEqual(len(lv), 1)                                   # 139 / 140.5 / 138 are one level, 3 touches
+        self.assertEqual(lv[0]["touches"], 3)
+
     def test_far_wick_is_not_a_touch(self):
         rows = [(139, 130, 133), (150, 130, 132), (139, 129, 133), (150, 129, 133)]
         lv = [x for x in sr_levels.find(mk("10:00", rows), gap=5) if x["kind"] == "R"]
