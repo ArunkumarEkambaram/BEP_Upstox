@@ -1077,6 +1077,10 @@ class Engine:
             if o.get("index") in self.monitors and (self.entry_open(o) or self.is_open(o)):
                 wanted.add((o["index"], int(float(o["strike"])), o["opt"]))
         wanted.update(self.form_options())           # the Manual Entry form's option (user, 8 Dec)
+        for o in self.order_log:                     # decision 104: the other strike of an open Target-touch order
+            ref = self._touch_key(o)
+            if ref and self.is_open(o) and ref[0] in self.monitors:
+                wanted.add(ref)
         for name in self.active():                   # BEP Support > Near BEP: ATM +- 2 strikes, CE and PE
             nifty = (getattr(self, "ltp", None) or {}).get(name)
             if nifty:
@@ -1625,13 +1629,71 @@ class Engine:
         if not market_utils.is_market_open(now):
             return
         hit = set(keys)
-        if not any((self._bk(o) or {}).get("ik") in hit or o.get("ik") in hit for o in self.order_log
-                   if self._bk(o) and not self._bk(o).get("closed")):
+        oik = getattr(self, "option_ik", {})
+        if not any((self._bk(o) or {}).get("ik") in hit or o.get("ik") in hit or
+                   (self._touch_key(o) and oik.get(self._touch_key(o)) in hit)
+                   for o in self.order_log if self._bk(o) and not self._bk(o).get("closed")):
             return
         if not self._feed_due(now, positions_only=True):
             return
         self._fast_exit_busy = True
         background_tasks.create(self._fast_exit())
+
+    def _touch_key(self, o):
+        """(index, strike, opt) of the other strike an open order's Target-touch rule (decision 104) watches, else None."""
+        rule = exit_rules.parse(o.get("c_tgt"))
+        ref = exit_rules.ref_of(rule) if exit_rules.is_touch(rule) else None
+        return (o.get("index"), ref[0], ref[1]) if ref else None
+
+    def _touch_due(self, o) -> bool:
+        """The other strike's live price has touched the Target level of this open position (decision 104)."""
+        key = self._touch_key(o)
+        st = self._bk(o)
+        if not key or not st or st.get("closed") or o.get("c_done") or st.get("exit_req") or not positions.is_open(st) \
+                or st.get("mode") != config.BROKER_MODE:
+            return False
+        ik = self.option_ik.get(key) if hasattr(self, "option_ik") else None
+        v = self.feed.ltp(ik) if ik else None
+        if v is None:
+            v = self.option_ltp.get(key)
+        return exit_rules.touch_hit(exit_rules.parse(o.get("c_tgt")), v)
+
+    async def check_ref_touch(self):
+        """Decision 104: an open position whose Target is "another strike touches the level" exits (whole trade, at
+        market, via the normal exit) the moment that strike's live price reaches the level. Price: the other strike's
+        feed trade, else the 2 s LTP batch. No price for it = no exit (one Log line); the exchange SL still protects."""
+        if not self.connected:
+            return
+        for o in list(self.order_log):
+            key = self._touch_key(o)
+            if not key:
+                continue
+            st = self._bk(o)
+            if not st or st.get("closed") or o.get("c_done") or st.get("exit_req") or not positions.is_open(st) \
+                    or self.squared_off(o) or st.get("mode") != config.BROKER_MODE:
+                continue
+            rule = exit_rules.parse(o.get("c_tgt"))
+            ik = getattr(self, "option_ik", {}).get(key)
+            v = self.feed.ltp(ik) if ik else None
+            if v is None:
+                v = self.option_ltp.get(key)
+            if v is None:
+                if not o.get("_touchwarn"):
+                    o["_touchwarn"] = True
+                    self.log(f"{o['index']} {o['strike']}{o['opt']}: no live price for {key[1]}{key[2]} yet "
+                             "(the other-strike target cannot decide).")
+                continue
+            if not exit_rules.touch_hit(rule, v):
+                continue
+            own = self.option_ltp.get(self._opt_key(o))
+            ik_own = st.get("ik") or o.get("ik")
+            v_own = self.feed.ltp(ik_own) if ik_own else None
+            own = v_own if v_own is not None else own
+            reason = f"Target on {key[1]}{key[2]} ({v:g})"
+            self._apply_custom_exit(o, (own if own is not None else 0, _now().strftime("%H:%M:%S"), reason),
+                                    how=f" [{key[1]}{key[2]} touched {float(rule['value']):g}]")
+            self._rewrite_orders_file()
+            self.bump("orders", "watch")
 
     async def _fast_exit(self):
         try:
@@ -1642,6 +1704,7 @@ class Engine:
                     k = self._opt_key(o)
                     if v is not None and k:
                         self.option_ltp[k] = v
+            await self.check_ref_touch()
             await self.check_candle_rules_fast()
             await self.broker_tick()
         except Exception as ex:
@@ -1658,6 +1721,8 @@ class Engine:
             st = self._bk(o)
             if not st or st.get("closed") or st.get("mode") != config.BROKER_MODE:
                 continue
+            if self._touch_due(o):
+                return "touch"                         # decision 104: the other strike touched the Target level
             ik = st.get("ik") or o.get("ik")
             if not ik:
                 continue
@@ -1867,6 +1932,7 @@ class Engine:
             await timed("cards", self.check_live_watch())
             await timed("pending", self.check_pending_entries())
             await timed("expire", self.expire_cards())
+            await timed("other-strike target", self.check_ref_touch())   # decision 104
             await timed("candle SL", self.check_candle_rules_fast())   # CANDLE SL / Target right after the candle close
             await timed("positions", self.broker_tick())
             self.warn_other_modes()
@@ -2104,7 +2170,7 @@ class Engine:
             if exit_rules.is_none(rule):              # Target None (PR #48): no target
                 params["is_" + k] = False
                 continue
-            if rule["type"] == "CANDLE":              # watched by the app on candle closes (+ max SL at the exchange)
+            if rule["type"] in ("CANDLE", exit_rules.TOUCH):   # watched by the app (candle close / the other strike's price)
                 params["is_" + k] = False
                 app_rules["c_" + k] = json.dumps({**rule, "set_at": ""})
             else:                                     # LTP / POINT -> the exchange SL / the app target (positions.py)
@@ -3481,9 +3547,10 @@ class Engine:
                 trail_off = "; the trailing SL is switched off (turn it on again to trail from this SL)"
             elif kind == "sl" and not rule:
                 plan.pop("sl_prev", None)
-            if rule and rule["type"] == "CANDLE":
+            if rule and rule["type"] in ("CANDLE", exit_rules.TOUCH):
                 r["c_" + kind] = json.dumps({**rule, "set_at": _stamp()})
                 plan[kind] = None
+                r.pop("_touchwarn", None)
                 if kind == "sl":
                     cfg = config.AUTO_ORDER[r["index"]]
                     # the app exits on the close; the exchange safety SL-M at level - max_sl (user, 3 Dec)

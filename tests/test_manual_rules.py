@@ -36,7 +36,7 @@ class FormRuleTest(unittest.TestCase):
     def test_choices_match(self):
         for k in exit_rules.FORM_TGT:
             if k not in ("DEFAULT", exit_rules.NONE):
-                self.assertIsNotNone(exit_rules.form_rule("tgt", k, 10))
+                self.assertIsNotNone(exit_rules.form_rule("tgt", k, 10, {"strike": 25500, "opt": "PE"}))
 
 
 class ManualCardTest(unittest.TestCase):
