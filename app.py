@@ -1277,7 +1277,7 @@ SR_BODY = """
                   <q-td key="who" :props="props" class="text-weight-bold">{{ props.row.who }}</q-td>
                   <q-td key="level" :props="props">{{ props.row.level }}</q-td>
                   <q-td key="type" :props="props" :class="props.row.role === 'S' ? 'text-green-5 text-weight-bold' : (props.row.role === 'R' ? 'text-red-5 text-weight-bold' : '')">{{ props.row.type }}</q-td>
-                  <q-td key="touches" :props="props">{{ props.row.touches }}</q-td>
+                  <q-td key="touches" :props="props">{{ props.row.touches }}<q-tooltip>{{ props.row.hits }}</q-tooltip></q-td>
                   <q-td key="times" :props="props">{{ props.row.times }}</q-td>
                   <q-td key="status" :props="props">{{ props.row.status }}</q-td>
                   <q-td key="now" :props="props">{{ props.row.now }}</q-td>
@@ -1292,12 +1292,14 @@ def sr_rows(st, main=True):
     for i, r in enumerate([r for r in st.get("rows", []) if bool(r["main"]) == main]):
         kind = sr_levels.label(r)
         status = r["status"] + (f" at {r['at']}" if r["at"] else "")
-        if r["status"] == "Flipped":
-            status += " (was " + ("resistance" if r["kind"] == "R" else "support") + ")"
+        if r["status"] == "Flipped" and r.get("prior"):
+            status += (f" (was {'resistance' if r['prior_role'] == 'R' else 'support'}, {r['prior']} "
+                       f"touch{'es' if r['prior'] != 1 else ''})")
         if r["status"] == "Broken":
             kind += " (broken)"
         rows.append({"id": i, "who": f"{r['strike']} {r['opt']}", "level": f"{r['price']:.2f}", "type": kind,
                      "role": r["role"] or "", "touches": r["touches"], "times": r["last"],
+                     "hits": "Touches: " + " \u00b7 ".join(f"{t} at {p:.2f}" for t, p in r["hits"]),
                      "status": status, "now": "--" if r["ltp"] is None else f"{r['ltp']:.2f}",
                      "tag": "CE / PE agree" if r["agree"] else "", "broken": r["status"] == "Broken"})
     return rows
@@ -1391,22 +1393,26 @@ def meeting_page():
                      "as a touch; a close more than this beyond the level breaks it (saved)")
         ui.number("Level: or % of price", value=config.SR_TOL_PCT, min=0, max=10, step=0.5, format="%.1f",
                   on_change=set_sr("SR_TOL_PCT", 0.0, 10.0, float)).classes("w-40") \
-            .tooltip("Default 2.5. The 'within points' distance grows to this % of the level for dearer options "
-                     "(3 points is tight at 240; 2.5 % = 6). Prices inside it count as one level (saved)")
+            .tooltip("Default 1.5. The 'within points' distance grows to this % of the level for dearer options "
+                     "(3 points is tight at 240; 1.5 % = 3.6). Prices inside it count as one level (saved)")
         ui.number("Level: touches", value=config.SR_MIN_TOUCHES, min=1, max=10, step=1, format="%d",
                   on_change=set_sr("SR_MIN_TOUCHES", 1, 10, int)).classes("w-32") \
-            .tooltip("Default 2. Touches a price needs to be listed as a level (saved)")
+            .tooltip("Default 2. Touches (turns) a price needs to be listed as a level (saved)")
         ui.number("Level: minutes apart", value=config.SR_GAP_MIN, min=1, max=120, step=1, format="%d",
                   on_change=set_sr("SR_GAP_MIN", 1, 120, int)).classes("w-40") \
             .tooltip("Default 10. Two touches count only when they are at least this many minutes apart (saved)")
     with ui.expansion("How to use \u00b7 the rule", icon="help_outline").classes("w-full"):
         ui.markdown(
             "- **Support / resistance levels (table at the bottom, small card on Manual Entry, header height icon):** for the CE "
-            "and PE of the same strikes, the closed 5-minute candles are scanned for prices the option turned back from. "
-            "Resistance: a candle high came within the 'Level' points and the candle closed at or below the level. "
-            "Support: a candle low came within them and the candle closed at or above it. A price with at least the 'touches' "
-            "number of touches, at least 'minutes apart', is listed. A close more than the 'Level' points beyond it = **Broken**; "
-            "a later retest from the other side that holds = **Flipped** (old resistance acting as support, or the reverse). "
+            "and PE of the same strikes, the closed 5-minute candles are scanned for prices the option was rejected from again and again. "
+            "A **touch is a turn**: a candle whose high (resistance) or low (support) is the highest / lowest of the 2 candles "
+            "before and after it, so a touch shows 10 minutes after it happened; ordinary wicks on a trending option are not touches. "
+            "Turns within 'Level' points (or '% of price' when more) of one price are one level, and a new touch counts only when the "
+            "price has pulled away from the level by two of those distances since the previous touch and 'minutes apart' have passed. "
+            "A price with at least 'touches' touches is listed. A close more than that distance beyond it = **Broken**; "
+            "a later retest from the other side that holds = **Flipped** (old resistance acting as support, or the reverse): "
+            "the count starts again in the new role (the old count is shown as 'was resistance, 5 touches'), and the level is listed "
+            "again once it has 'touches' touches in its new role. Hover the touches number to see each touch's time and price. "
             "**CE / PE agree** = the CE and PE of one strike have opposite levels at the same price (CE support + PE resistance). "
             "One support and one resistance per option: the one with the most touches (a CE / PE agree level first); a new touch "
             "near it adds to its count and updates its last touch time. The other levels (weaker, older or broken) are in the folded "

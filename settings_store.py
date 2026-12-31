@@ -61,7 +61,7 @@ def load() -> str:
         v = data.get(key)
         if isinstance(v, int) and not isinstance(v, bool) and 2 <= v <= hi:
             setattr(config, attr, v)
-    v = data.get("sr_tol_pct")
+    v = data.get("sr_zone_pct")
     if isinstance(v, (int, float)) and not isinstance(v, bool) and 0 <= v <= 10:
         config.SR_TOL_PCT = float(v)
     v = data.get("sr_tol")
@@ -143,7 +143,7 @@ def save() -> str:
         "meeting_recent_min": config.MEETING_RECENT_MIN,
         "meeting_strikes": config.MEETING_STRIKES,
         "sr_tol": config.SR_TOL,
-        "sr_tol_pct": config.SR_TOL_PCT,
+        "sr_zone_pct": config.SR_TOL_PCT,
         "sr_touches": config.SR_MIN_TOUCHES,
         "sr_gap": config.SR_GAP_MIN,
         "ticker": config.TICKER_ITEMS,
