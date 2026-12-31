@@ -3465,7 +3465,8 @@ def manual_page():
               "order is open (square off or cancel it first; Order Details › Show card brings back a card that is "
               "missing); unfilled orders are cancelled at the exit time.", icon=True)
     with ui.row().classes("w-full items-stretch gap-3 bep-level-row").style("flex-wrap:wrap") as level_row:   # level boxes (decision 105)
-        level_row.bind_visibility_from(compact_sw, "value", lambda v: not v)   # not in Compact view        near_float.build(engine, inline=True)
+        level_row.bind_visibility_from(compact_sw, "value", lambda v: not v)   # not in Compact view
+        near_float.build(engine, inline=True)
         sniper_float.build(engine, inline=True)
         meeting_float.build(engine, inline=True)
     names = engine.card_indexes()
