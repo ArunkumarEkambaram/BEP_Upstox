@@ -343,6 +343,9 @@ User, 28 Dec: his friend takes only the ATM+5 and ATM-5 common prices (Black-Sch
 
 **Compact (28 Dec):** the user asked for the popup to be compact / the same size as Near BEP: width 230 px (290 px with the green button, like Near BEP), no header row, a small label column (ATM-5 / ATM+5), the match line and a one-line footer ("live common · expiry ..." / "frozen 09:40").
 
+### 107. Manual Entry cards in Live / Dry run sections (31 Dec)
+User: "create a separate section for Live and Dry Run". Chosen on a card: two sections, one mode at a time (orders still go in the header mode). Under the form, each index's cards (NIFTY, SENSEX) are split into a section per order mode: **Live** and **Dry run** always shown, **Sandbox** only when it has cards or is the current mode; the current mode first. Each section has its open cards, its own folded Completed list and a header "NIFTY \u00b7 LIVE, n open \u00b7 P&L ..." (booked P&L of its orders). A card sits in its order's mode (`engine.order_mode`); a card with no order yet sits in the current mode. Each section folds and unfolds on its own by clicking its heading (all open at first, remembered while the page stays open; a folded heading still shows the open count and P&L). Compact view keeps one list. Display only: no order, setting or switch changed. Helpers `card_order_mode`, `mode_sections` in `app.py`; test `tests/test_manual_mode_sections.py`.
+
 ## Part 2: feature decisions inherited from BEP-AlgoDelta (up to its PR #49)
 
 Everything below describes the app as copied. PR numbers (#2 … #49) are **BEP-AlgoDelta** PRs. **Since PR 3 here, every mention of AlgoDelta JSON, `order_bridge.py`, webhooks, `squareoff_position` / `cancel_order` or "AlgoDelta holds the SL / Target / trail" is replaced by decision 6 above** (the BEP logic, triggers, warnings and screens still apply). The Limit / Stop-limit parts come back in PR 4.

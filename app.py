@@ -3822,23 +3822,68 @@ def manual_form(name):
         ui.timer(0.5, get_ltp, once=True)              # LTP + BEP once when the page opens (PR #48)
 
 
+def card_order_mode(r) -> str:
+    """The order mode a Manual Entry card belongs to: its order's mode (dry / sandbox / live); a card with no order
+    yet belongs to the mode the app is in now."""
+    o = engine.row_order(r)
+    return (engine.order_mode(o) if o else None) or config.BROKER_MODE
+
+
+def mode_sections(rows) -> list:
+    """[(mode, rows)] for the Manual Entry sections: the current mode first, then Live and Dry run (always shown),
+    Sandbox only when it has cards or is the current mode."""
+    groups = {m: [] for m in brokers.MODES}
+    for r in rows:
+        groups.setdefault(card_order_mode(r), []).append(r)
+    order = [config.BROKER_MODE] + [m for m in ("live", "dry", "sandbox") if m != config.BROKER_MODE]
+    return [(m, groups[m]) for m in order if m in ("live", "dry") or groups[m] or m == config.BROKER_MODE]
+
+
+def mode_pnl_text(rows) -> str:
+    vals = [trade_tracker._f((engine.row_order(r) or {}).get("pnl")) for r in rows]
+    vals = [v for v in vals if v is not None]
+    if not vals:
+        return ""
+    tot = round(sum(vals), 2)
+    return f" \u00b7 P&L {'+' if tot >= 0 else '\u2212'}\u20b9{abs(tot):,.2f}"
+
+
 def manual_list(name):
-    """Manual Entry cards of one index (open, then Completed folded away)."""
+    """Manual Entry cards of one index, in a section per order mode (Live / Dry run, Sandbox when used): each
+    with its open cards, then Completed folded away, and its own P&L. Display only."""
 
     def draw(place, live, compact, name=name):
-        rows = om_rows("manual", name)
-        done = [r for r in rows if is_completed(r)]        # exited / cancelled (user, 8 Dec): folded away
-        rows = [r for r in rows if not is_completed(r)]
-        empty = "No open manual entries - add one above." if done else "No manual entries yet - add one above."
+        all_rows = om_rows("manual", name)
         if compact:
-            section(f"Manual Entry ({len(rows)})", "edit_note", rows, empty, place, name)
+            rows = [r for r in all_rows if not is_completed(r)]
+            section(f"Manual Entry ({len(rows)})", "edit_note", rows,
+                    "No open manual entries - add one above." if all_rows else "No manual entries yet - add one above.",
+                    place, name)
             return
-        card_list(name, rows, place, live, empty)
-        if done:
-            with fold(f"manual_done:{name}", completed_title(done), "task_alt"):
-                ui.label("Placed and finished: exited (SL / Target / trail / square-off / exit time) or cancelled "
-                         "before a fill. Delete removes a card for good.").classes("text-xs opacity-60")
-                card_list(name, done, place, live, "")
+        for mode, mrows in mode_sections(all_rows):
+            label = brokers.MODE_LABELS[mode].upper()
+            done = [r for r in mrows if is_completed(r)]        # exited / cancelled (user, 8 Dec): folded away
+            rows = [r for r in mrows if not is_completed(r)]
+            cur = "  (current mode)" if mode == config.BROKER_MODE else ""
+            col = {"live": "text-red-5", "dry": "text-blue-5", "sandbox": "text-orange-5"}.get(mode, "")
+            ui.add_css(".bep-mode-head > .q-expansion-item__container > .q-expansion-item__content > .nicegui-expansion-content "
+                       "{ padding: 8px 0 0; }")          # no side inset: the cards keep their full width
+            store = app.storage.client.setdefault("om_fold", {})      # each section folds on its own, open at first
+            key = f"manual_sec:{name}:{mode}"
+            exp = ui.expansion(value=store.get(key, True)).classes("w-full bep-mode-head").props(
+                f'dense header-class="border-b border-slate-700" data-mode="{mode}"')
+            exp.on_value_change(lambda e, key=key: store.__setitem__(key, bool(e.value)))
+            with exp.add_slot("header"):
+                with ui.row().classes("items-baseline gap-2 grow cursor-pointer"):
+                    ui.label(f"{name} \u00b7 {label}").classes(f"text-md font-bold {col}")
+                    ui.label(f"{len(rows)} open{mode_pnl_text(mrows)}{cur}").classes("text-xs opacity-70")
+            with exp:
+                card_list(name, rows, place, live, f"No open {brokers.MODE_LABELS[mode]} entries.")
+                if done:
+                    with fold(f"manual_done:{name}:{mode}", completed_title(done), "task_alt"):
+                        ui.label("Placed and finished: exited (SL / Target / trail / square-off / exit time) or "
+                                 "cancelled before a fill. Delete removes a card for good.").classes("text-xs opacity-60")
+                        card_list(name, done, place, live, "")
     om_list(name, "manual entries", "edit_note", draw, kind="manual")
 
 
