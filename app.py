@@ -1236,40 +1236,47 @@ def near_bep_page():
 
 
 MEETING_COLUMNS = [
-    {"name": "time", "label": "Met at", "field": "time", "align": "left"},
-    {"name": "strike", "label": "Strike", "field": "strike", "align": "left"},
-    {"name": "price", "label": "Meeting price", "field": "price", "align": "right"},
-    {"name": "move", "label": "Crossing", "field": "move", "align": "left"},
-    {"name": "nth", "label": "# today", "field": "nth", "align": "right"},
+    {"name": "time", "label": "Met at", "field": "time", "sortable": True, "align": "left"},
+    {"name": "strike", "label": "Strike", "field": "strike", "sortable": True, "align": "left"},
+    {"name": "price", "label": "Meeting price", "field": "price_n", "sortable": True, "align": "right"},
+    {"name": "move", "label": "Crossing", "field": "move", "sortable": True, "align": "left"},
+    {"name": "nth", "label": "# today", "field": "nth", "sortable": True, "align": "right"},
     {"name": "note", "label": "", "field": "note", "align": "left"},
 ]
 MEETING_GROUP_COLUMNS = [
-    {"name": "strike", "label": "Strike", "field": "strike", "align": "left"},
-    {"name": "price", "label": "Meeting price", "field": "price", "align": "right"},
-    {"name": "count", "label": "Meetings", "field": "count", "align": "right"},
-    {"name": "span", "label": "First \u2192 latest", "field": "span", "align": "left"},
-    {"name": "move", "label": "Last crossing", "field": "move", "align": "left"},
+    {"name": "strike", "label": "Strike", "field": "strike", "sortable": True, "align": "left"},
+    {"name": "price", "label": "Meeting price", "field": "price_n", "sortable": True, "align": "right"},
+    {"name": "count", "label": "Meetings", "field": "count", "sortable": True, "align": "right"},
+    {"name": "span", "label": "First \u2192 latest", "field": "last_t", "sortable": True, "align": "left"},
+    {"name": "move", "label": "Last crossing", "field": "move", "sortable": True, "align": "left"},
 ]
 MEETING_SUM_COLUMNS = [
-    {"name": "strike", "label": "Strike", "field": "strike", "align": "left"},
-    {"name": "last", "label": "Latest meeting", "field": "last", "align": "left"},
-    {"name": "count", "label": "Meetings today", "field": "count", "align": "right"},
-    {"name": "now", "label": "CE / PE now", "field": "now", "align": "left"},
-    {"name": "trend", "label": "After the meeting", "field": "trend", "align": "left"},
-    {"name": "side", "label": "Market", "field": "side", "align": "left"},
+    {"name": "strike", "label": "Strike", "field": "strike", "sortable": True, "align": "left"},
+    {"name": "last", "label": "Latest meeting", "field": "last_t", "sortable": True, "align": "left"},
+    {"name": "count", "label": "Meetings today", "field": "count", "sortable": True, "align": "right"},
+    {"name": "now", "label": "CE / PE now", "field": "now", "sortable": True, "align": "left"},
+    {"name": "trend", "label": "After the meeting", "field": "trend", "sortable": True, "align": "left"},
+    {"name": "side", "label": "Market", "field": "side", "sortable": True, "align": "left"},
 ]
 
 
 SR_COLUMNS = [
-    {"name": "who", "label": "Strike", "field": "who", "align": "left"},
-    {"name": "level", "label": "Level", "field": "level", "align": "right"},
-    {"name": "type", "label": "Support / resistance", "field": "type", "align": "left"},
-    {"name": "touches", "label": "Touches", "field": "touches", "align": "right"},
-    {"name": "times", "label": "Last touch", "field": "times", "align": "left"},
-    {"name": "status", "label": "Status", "field": "status", "align": "left"},
-    {"name": "now", "label": "Price now", "field": "now", "align": "right"},
+    {"name": "who", "label": "Strike", "field": "who", "sortable": True, "align": "left"},
+    {"name": "level", "label": "Level", "field": "level_n", "sortable": True, "align": "right"},
+    {"name": "type", "label": "Support / resistance", "field": "type", "sortable": True, "align": "left"},
+    {"name": "touches", "label": "Touches", "field": "touches", "sortable": True, "align": "right"},
+    {"name": "times", "label": "Last touch", "field": "times", "sortable": True, "align": "left"},
+    {"name": "status", "label": "Status", "field": "status", "sortable": True, "align": "left"},
+    {"name": "now", "label": "Price now", "field": "now_n", "sortable": True, "align": "right"},
     {"name": "tag", "label": "", "field": "tag", "align": "left"},
 ]
+
+
+def sorted_table(columns, sort_by):
+    """A table whose headings sort it; opens sorted by the time column, newest on top (the pager stays hidden; the
+    sort the user clicks stays while the rows refresh)."""
+    return ui.table(columns=columns, rows=[], row_key="id",
+                    pagination={"rowsPerPage": 0, "sortBy": sort_by, "descending": True}, pagination_controls=False)
 
 
 SR_BODY = """
@@ -1297,10 +1304,10 @@ def sr_rows(st, main=True):
                        f"touch{'es' if r['prior'] != 1 else ''})")
         if r["status"] == "Broken":
             kind += " (broken)"
-        rows.append({"id": i, "who": f"{r['strike']} {r['opt']}", "level": f"{r['price']:.2f}", "type": kind,
+        rows.append({"id": i, "who": f"{r['strike']} {r['opt']}", "level": f"{r['price']:.2f}", "level_n": r["price"], "type": kind,
                      "role": r["role"] or "", "touches": r["touches"], "times": r["last"],
                      "hits": "Touches: " + " \u00b7 ".join(f"{t} at {p:.2f}" for t, p in r["hits"]),
-                     "status": status, "now": "--" if r["ltp"] is None else f"{r['ltp']:.2f}",
+                     "status": status, "now": "--" if r["ltp"] is None else f"{r['ltp']:.2f}", "now_n": r["ltp"],
                      "tag": "CE / PE agree" if r["agree"] else "", "broken": r["status"] == "Broken"})
     return rows
 
@@ -1313,6 +1320,7 @@ def meeting_rows(st):
         tr = {"up": "NIFTY moving UP (CE above)", "down": "NIFTY moving DOWN (PE above)"}.get(r["trend"], "--")
         summ.append({"id": r["strike"], "strike": r["strike"],
                      "last": f"{last['price']:.2f} at {last['time']}" if last else "no meeting yet",
+                     "last_t": last["time"] if last else "",
                      "count": r["count"],
                      "now": f"{r['ce']:.2f} / {r['pe']:.2f}" if r["ce"] is not None and r["pe"] is not None else "--",
                      "trend": tr if last else "--", "tcls": r["trend"] or "",
@@ -1320,7 +1328,7 @@ def meeting_rows(st):
     log = []
     for i, r in enumerate(st.get("log", [])):
         mv = f"{r['from']} above \u2192 {r['to']} above" if r["from"] and r["to"] else "CE = PE exactly"
-        log.append({"id": i, "time": r["time"], "strike": r["strike"], "price": f"{r['price']:.2f}", "move": mv,
+        log.append({"id": i, "time": r["time"], "strike": r["strike"], "price": f"{r['price']:.2f}", "price_n": r["price"], "move": mv,
                     "nth": r["nth"], "note": "latest" if r["latest"] else "", "latest": r["latest"]})
     return summ, log
 
@@ -1331,7 +1339,8 @@ def meeting_group_rows(st):
     for i, g in enumerate(meeting.group(st.get("log", []), config.SR_TOL, config.SR_TOL_PCT)):
         price = f"{g['price']:.2f}" + (f"  ({g['lo']:.2f}\u2013{g['hi']:.2f})" if g["hi"] > g["lo"] else "")
         mv = f"{g['from']} above \u2192 {g['to']} above" if g["from"] and g["to"] else "CE = PE exactly"
-        rows.append({"id": i, "strike": g["strike"], "price": price, "count": g["count"],
+        rows.append({"id": i, "strike": g["strike"], "price": price, "price_n": g["price"], "count": g["count"],
+                     "last_t": g["last"],
                      "span": g["last"] if g["first"] == g["last"] else f"{g['first']} \u2192 {g['last']}", "move": mv,
                      "tcls": {"CE": "up", "PE": "down"}.get(g["to"], "")})
     return rows
@@ -1438,7 +1447,7 @@ def meeting_page():
     for name in engine.active():
         with ui.card().classes("w-full"):
             head = ui.label("").classes("text-md font-bold")
-            ts = ui.table(columns=MEETING_SUM_COLUMNS, rows=[], row_key="id").classes("w-full").props("dense flat")
+            ts = sorted_table(MEETING_SUM_COLUMNS, "last").classes("w-full").props("dense flat")
             ts.add_slot("body", """
                 <q-tr :props="props" :style="props.row.side ? {backgroundColor: 'rgba(245,158,11,0.16)'} : {}">
                   <q-td key="strike" :props="props"><span class="text-weight-bold cursor-pointer" @click="$parent.$emit('chart', props.row)">{{ props.row.strike }}<q-icon name="candlestick_chart" size="15px" class="q-ml-xs opacity-60"/><q-tooltip>Open the chart with this strike's meeting points</q-tooltip></span></q-td>
@@ -1449,7 +1458,7 @@ def meeting_page():
                   <q-td key="side" :props="props" class="text-amber-5 text-weight-bold">{{ props.row.side }}</q-td>
                 </q-tr>""")
             ui.label("Meetings today: one row per strike and meeting price, newest first").classes("text-sm font-bold q-mt-md")
-            tg = ui.table(columns=MEETING_GROUP_COLUMNS, rows=[], row_key="id").classes("w-full").props("dense flat")
+            tg = sorted_table(MEETING_GROUP_COLUMNS, "span").classes("w-full").props("dense flat")
             tg.add_slot("body", """
                 <q-tr :props="props" class="cursor-pointer" @click="$parent.$emit('chart', props.row)">
                   <q-td key="strike" :props="props" class="text-weight-bold">{{ props.row.strike }}</q-td>
@@ -1459,19 +1468,24 @@ def meeting_page():
                   <q-td key="move" :props="props" :class="props.row.tcls === 'up' ? 'text-green-5' : (props.row.tcls === 'down' ? 'text-red-5' : '')">{{ props.row.move }}</q-td>
                 </q-tr>""")
             with ui.expansion("Show every meeting", icon="list").classes("w-full").props("dense"):
-                tl = ui.table(columns=MEETING_COLUMNS, rows=[], row_key="id").classes("w-full").props("dense flat")
+                tl = sorted_table(MEETING_COLUMNS, "time").classes("w-full").props("dense flat")
                 tl.add_slot("body", """
                     <q-tr :props="props" :class="props.row.latest ? 'text-weight-bold cursor-pointer' : 'cursor-pointer'" @click="$parent.$emit('chart', props.row)">
-                      <q-td v-for="c in props.cols" :key="c.name" :props="props">{{ c.value }}</q-td>
+                      <q-td key="time" :props="props">{{ props.row.time }}</q-td>
+                      <q-td key="strike" :props="props">{{ props.row.strike }}</q-td>
+                      <q-td key="price" :props="props">{{ props.row.price }}</q-td>
+                      <q-td key="move" :props="props">{{ props.row.move }}</q-td>
+                      <q-td key="nth" :props="props">{{ props.row.nth }}</q-td>
+                      <q-td key="note" :props="props">{{ props.row.note }}</q-td>
                     </q-tr>""")
             note = ui.label("").classes("text-xs opacity-60")
             ui.label("Support / resistance levels of the option prices today (5-minute candles)").classes("text-sm font-bold q-mt-md")
-            sr_t = ui.table(columns=SR_COLUMNS, rows=[], row_key="id").classes("w-full").props("dense flat")
+            sr_t = sorted_table(SR_COLUMNS, "times").classes("w-full").props("dense flat")
             sr_t.add_slot("body", SR_BODY)
             sr_note = ui.label("").classes("text-xs opacity-60")
             sr_exp = ui.expansion("Earlier levels", icon="history").classes("w-full").props("dense")
             with sr_exp:
-                sr_t2 = ui.table(columns=SR_COLUMNS, rows=[], row_key="id").classes("w-full").props("dense flat")
+                sr_t2 = sorted_table(SR_COLUMNS, "times").classes("w-full").props("dense flat")
                 sr_t2.add_slot("body", SR_BODY)
 
         def open_meeting_chart(e, name=name):
