@@ -1470,9 +1470,11 @@ def rule_dialog(title, kind, current, on_save, on_cancel=None, allow_none=False)
             types[exit_rules.NONE] = "None"
         if kind == "sl":                              # decision 96: exit on ANOTHER strike's candle close
             types["OTHER"] = "Other strike (candle close above)"
+        if kind == "tgt":                             # decision 104: exit when ANOTHER strike's price touches a level
+            types[exit_rules.TOUCH] = "Other strike (touch)"
         cur_type = (current or {}).get("type", "CANDLE")
         cur_ref = exit_rules.ref_of(current)
-        if cur_ref:
+        if cur_ref and not exit_rules.is_touch(current):
             cur_type = "OTHER"
         typ = ui.select(types, value=cur_type if cur_type in types else "CANDLE",
                         label="Type").classes("w-full")
@@ -1480,7 +1482,13 @@ def rule_dialog(title, kind, current, on_save, on_cancel=None, allow_none=False)
                                format="%.0f").classes("w-full")
         ref_opt = ui.select(["CE", "PE"], value=cur_ref[1] if cur_ref else "PE", label="CE / PE").classes("w-full")
         for el in (ref_strike, ref_opt):
-            el.bind_visibility_from(typ, "value", lambda v: v == "OTHER")
+            el.bind_visibility_from(typ, "value", lambda v: v in ("OTHER", exit_rules.TOUCH))
+        if exit_rules.is_touch(current):
+            ref_strike.set_value(cur_ref[0])
+            ref_opt.set_value(cur_ref[1])
+        direction = ui.select({"above": "At or above", "below": "At or below"},
+                              value=(current or {}).get("dir") or "above", label="Touches").classes("w-full")
+        direction.bind_visibility_from(typ, "value", lambda v: v == exit_rules.TOUCH)
         tf = ui.select({1: "1 Min", 3: "3 Min", 5: "5 Min"}, value=(current or {}).get("tf") or 5,
                        label="Time frame").classes("w-full")
         tf.bind_visibility_from(typ, "value", lambda v: v in ("CANDLE", "OTHER"))
@@ -1492,7 +1500,10 @@ def rule_dialog(title, kind, current, on_save, on_cancel=None, allow_none=False)
         def explain(_=None):
             side = "below" if kind == "sl" else "above"
             sign = "entry \u2212 value" if kind == "sl" else "entry + value"
-            hint.set_text({"OTHER": f"Exit when a {tf.value}-min candle of the OTHER strike CLOSES ABOVE the value (this "
+            hint.set_text({exit_rules.TOUCH: "Exit the whole trade at market the moment the OTHER strike's price touches "
+                                             "the value (no candle close). If it is already past the value, the exit "
+                                             "is at once.",
+                           "OTHER": f"Exit when a {tf.value}-min candle of the OTHER strike CLOSES ABOVE the value (this "
                                     "option's own price does not decide; the exchange safety SL-M stays).",
                            "CANDLE": f"Exit when a {tf.value}-min candle CLOSES {side} the value (a wick does not exit).",
                            "LTP": "The value is a price; exit when the price touches it.",
@@ -1512,7 +1523,14 @@ def rule_dialog(title, kind, current, on_save, on_cancel=None, allow_none=False)
             if val.value is None or float(val.value) <= 0:
                 ui.notify("Value must be above 0.", type="negative")
                 return
-            if typ.value == "OTHER":
+            if typ.value == exit_rules.TOUCH:
+                if not ref_strike.value or float(ref_strike.value) <= 0:
+                    ui.notify("Enter the other strike.", type="negative")
+                    return
+                on_save(exit_rules.make_rule(kind, exit_rules.TOUCH, float(val.value),
+                                             ref={"strike": int(ref_strike.value), "opt": ref_opt.value},
+                                             direction=direction.value))
+            elif typ.value == "OTHER":
                 if not ref_strike.value or float(ref_strike.value) <= 0:
                     ui.notify("Enter the other strike.", type="negative")
                     return
@@ -3534,10 +3552,24 @@ def manual_form(name):
             ref_opt.bind_visibility_from(sl_type, "value", other)
             tgt_type = ui.select(exit_rules.FORM_TGT, value="DEFAULT", label="Target").classes("w-36") \
                 .tooltip("Default = the Setup value. LTP: exit at a price. POINT: points above the entry. "
-                         "CANDLE: exit when a candle closes above the value. None: no target.")
+                         "CANDLE: exit when a candle closes above the value. OTHER STRIKE touch: exit when "
+                         "another strike's price touches the value. None: no target.")
             tgt_val = ui.number("Target value", value=None, min=0, step=0.05).classes("w-28") \
                 .tooltip("The target level or points for the chosen Target type.")
             tgt_val.bind_visibility_from(tgt_type, "value", lambda v: v not in ("DEFAULT", exit_rules.NONE, None))
+            touch = lambda v: v == "OTHERTOUCH"                              # decision 104: Target on another strike
+            tgt_ref_strike = ui.number("Other strike", value=None, min=0, step=step, format="%.0f").classes("w-28") \
+                .tooltip("OTHER STRIKE touch target: the strike to watch. Empty = this card's own strike "
+                         "(opposite leg).")
+            tgt_ref_strike.bind_visibility_from(tgt_type, "value", touch)
+            tgt_ref_opt = ui.select(["CE", "PE"], value="PE", label="CE / PE").classes("w-24") \
+                .tooltip("OTHER STRIKE touch target: which leg of that strike to watch (starts on the opposite leg).")
+            tgt_ref_opt.bind_visibility_from(tgt_type, "value", touch)
+            tgt_dir = ui.select({"above": "At or above", "below": "At or below"}, value="above",
+                                label="Touches").classes("w-32") \
+                .tooltip("OTHER STRIKE touch target: exit when that strike's price reaches the value from below "
+                         "(At or above) or from above (At or below). The moment it touches, no candle close.")
+            tgt_dir.bind_visibility_from(tgt_type, "value", touch)
             rule_hint = ui.label("").classes("text-xs opacity-70 self-center")
             rule_hint.tooltip("The SL and Target rules that will be used for this order.")
 
@@ -3545,22 +3577,28 @@ def manual_form(name):
             """The other strike of an OTHER STRIKE SL: the typed one, else this card's own strike (opposite leg)."""
             return {"strike": ref_strike.value or strike.value, "opt": ref_opt.value}
 
+        def form_tref(strike=strike, tgt_ref_strike=tgt_ref_strike, tgt_ref_opt=tgt_ref_opt):
+            """The other strike of an OTHER STRIKE touch target (decision 104): typed one, else this card's strike."""
+            return {"strike": tgt_ref_strike.value or strike.value, "opt": tgt_ref_opt.value}
+
         def form_rules_text(name=name, sl_type=sl_type, sl_val=sl_val, tgt_type=tgt_type, tgt_val=tgt_val,
-                            form_ref=form_ref):
+                            form_ref=form_ref, form_tref=form_tref, tgt_dir=tgt_dir):
             cfg = config.AUTO_ORDER[name]
             t_type, t_val = engine.default_target(name, "manual")
             out = []
             for what, kind, typ, val, dflt in (("SL", "sl", sl_type, sl_val, f"Setup {cfg['sl']:g} {cfg['sl_type']}"),
                                                 ("Target", "tgt", tgt_type, tgt_val, f"Setup {t_val:g} {t_type}")):
                 try:
-                    rule = exit_rules.form_rule(kind, typ.value, val.value, form_ref())
+                    rule = (exit_rules.form_rule(kind, typ.value, val.value, form_tref(), tgt_dir.value)
+                            if kind == "tgt" else exit_rules.form_rule(kind, typ.value, val.value, form_ref()))
                     out.append(f"{what}: " + (exit_rules.describe(rule) if rule else dflt))
                 except ValueError:
                     out.append(f"{what}: enter the value")
             return " · ".join(out)
 
-        def opp_leg(_e=None, opt=opt, ref_opt=ref_opt):
+        def opp_leg(_e=None, opt=opt, ref_opt=ref_opt, tgt_ref_opt=tgt_ref_opt):
             ref_opt.set_value("PE" if opt.value == "CE" else "CE")      # starts on the opposite leg (decision 96)
+            tgt_ref_opt.set_value("PE" if opt.value == "CE" else "CE")
         opt.on_value_change(opp_leg)
         opp_leg()
 
@@ -3570,11 +3608,13 @@ def manual_form(name):
                 v = typ.value or ""
                 side = "below" if what == "SL" else "above"
                 lbl = (f"{what} points" if v == "POINT" else f"{what} price (LTP)" if v == "LTP" else
+                       "Other strike touches" if v == "OTHERTOUCH" else
                        "Other strike closes above" if v.startswith("OTHER") else
                        f"Close {side}" if v.startswith("CANDLE") else f"{what} value")
                 val.props(f'label="{lbl}"')
             rule_hint.set_text(form_rules_text())
-        for el in (sl_type, sl_val, tgt_type, tgt_val, ref_strike, ref_opt, strike):
+        for el in (sl_type, sl_val, tgt_type, tgt_val, ref_strike, ref_opt, strike, tgt_ref_strike, tgt_ref_opt,
+                   tgt_dir):
             el.on_value_change(rule_labels)
 
         live = {"key": None, "bep": None, "ltp": None, "busy": False}   # what the LTP / BEP labels show
@@ -3640,14 +3680,15 @@ def manual_form(name):
         mem = f"manual_form:{name}"                     # typed values remembered until a restart / Add
         for el, key in ((strike, "strike"), (opt, "opt"), (lots, "lots"), (mode, "mode"), (trigger, "trigger"),
                         (price, "price"), (sl_type, "sl_type"), (sl_val, "sl_val"), (tgt_type, "tgt_type"),
-                        (tgt_val, "tgt_val"), (ref_strike, "ref_strike"), (ref_opt, "ref_opt")):
+                        (tgt_val, "tgt_val"), (ref_strike, "ref_strike"), (ref_opt, "ref_opt"),
+                        (tgt_ref_strike, "tgt_ref_strike"), (tgt_ref_opt, "tgt_ref_opt"), (tgt_dir, "tgt_dir")):
             page_memory.keep(el, mem, key)
         rule_labels()
         opt.on_value_change(get_ltp)
 
         def validated(name=name, step=step, strike=strike, opt=opt, lots=lots, mode=mode, price=price,
                       trigger=trigger, sl_type=sl_type, sl_val=sl_val, tgt_type=tgt_type, tgt_val=tgt_val,
-                      product=product, form_ref=form_ref):
+                      product=product, form_ref=form_ref, form_tref=form_tref, tgt_dir=tgt_dir):
             try:
                 k, q = int(strike.value), int(lots.value)
             except (TypeError, ValueError):
@@ -3677,7 +3718,7 @@ def manual_form(name):
                 return None
             try:                                      # SL / Target on the form; Default = Setup (None)
                 sl = exit_rules.form_rule("sl", sl_type.value, sl_val.value, form_ref())
-                tgt = exit_rules.form_rule("tgt", tgt_type.value, tgt_val.value)
+                tgt = exit_rules.form_rule("tgt", tgt_type.value, tgt_val.value, form_tref(), tgt_dir.value)
             except ValueError as ex:
                 ui.notify(str(ex), type="negative")
                 return None

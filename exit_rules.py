@@ -29,12 +29,20 @@ SESSION_START = dtime(9, 15)
 TYPES = ("LTP", "POINT", "CANDLE")
 NONE = "NONE"           # PR #48: Target "None" = this order has no target (exits by SL / trailing SL / manual / 15:15)
 TIMEFRAMES = (1, 3, 5)
+TOUCH = "TOUCH"         # decision 104: Target = ANOTHER strike's live price touches the level (app-watched, Target only)
 
 
-def make_rule(kind: str, rtype: str, value: float, tf=None, set_at: str = "", custom: bool = True, ref=None) -> dict:
+def make_rule(kind: str, rtype: str, value: float, tf=None, set_at: str = "", custom: bool = True, ref=None,
+              direction: str = "above") -> dict:
     """ref (decision 96, SL only): {"strike": 25500, "opt": "PE"} = a CANDLE SL that watches ANOTHER strike: exit when
     that option's `tf` candle CLOSES ABOVE `value` (the trade's own price does not decide)."""
     rtype = rtype.upper()
+    if kind == "tgt" and rtype == TOUCH:
+        if not ref:
+            raise ValueError("Enter the other strike (and CE / PE).")
+        return {"kind": kind, "type": TOUCH, "value": float(value), "tf": None, "set_at": set_at, "custom": custom,
+                "dir": "below" if str(direction).lower() == "below" else "above",
+                "ref": {"strike": int(ref["strike"]), "opt": str(ref["opt"]).upper()}}
     if kind == "tgt" and rtype == NONE:
         return {"kind": kind, "type": NONE, "value": 0.0, "tf": None, "set_at": set_at, "custom": custom}
     if kind not in ("sl", "tgt") or rtype not in TYPES:
@@ -57,6 +65,18 @@ def ref_of(rule):
         return None
 
 
+def is_touch(rule) -> bool:
+    """Decision 104: a Target on ANOTHER strike's live price (has `ref` and `dir`)."""
+    return bool(rule) and rule.get("type") == TOUCH
+
+
+def touch_hit(rule, ltp) -> bool:
+    """The other strike's price has touched the level: at or above (dir above) / at or below (dir below)."""
+    if not is_touch(rule) or ltp is None:
+        return False
+    return float(ltp) <= float(rule["value"]) if rule.get("dir") == "below" else float(ltp) >= float(rule["value"])
+
+
 def parse(value):
     """Rule from a dict or the JSON text stored in the orders file; None if empty / invalid."""
     if not value:
@@ -65,7 +85,7 @@ def parse(value):
         return value
     try:
         rule = json.loads(value)
-        return rule if isinstance(rule, dict) and rule.get("type") in TYPES + (NONE,) else None
+        return rule if isinstance(rule, dict) and rule.get("type") in TYPES + (NONE, TOUCH) else None
     except (TypeError, ValueError):
         return None
 
@@ -76,6 +96,9 @@ def describe(rule) -> str:
     if is_none(rule):
         return "None (trail / SL only)"
     v = f"{rule['value']:g}"
+    if is_touch(rule):
+        k, o = ref_of(rule)
+        return f"{k}{o} touches {v} ({'at or below' if rule.get('dir') == 'below' else 'at or above'})"
     if rule["type"] == "CANDLE":
         if ref_of(rule):
             k, o = ref_of(rule)
@@ -88,12 +111,12 @@ def describe(rule) -> str:
 # Manual Entry form (user, 8 Dec): SL / Target picked on the form. Choice codes of its type select.
 _FORM_BASE = {"DEFAULT": "Default", "LTP": "LTP", "POINT": "POINT", "CANDLE1": "CANDLE 1m", "CANDLE3": "CANDLE 3m",
               "CANDLE5": "CANDLE 5m"}
-FORM_TGT = {**_FORM_BASE, NONE: "None"}
+FORM_TGT = {**_FORM_BASE, "OTHERTOUCH": "OTHER STRIKE touch", NONE: "None"}
 # decision 96: SL = exit when ANOTHER strike's 3 / 5 min candle closes above the value (SL only)
 FORM_SL = {**_FORM_BASE, "OTHER3": "OTHER STRIKE 3m", "OTHER5": "OTHER STRIKE 5m"}
 
 
-def form_rule(kind: str, choice: str, value, ref=None):
+def form_rule(kind: str, choice: str, value, ref=None, direction: str = "above"):
     """Rule from the Manual Entry form's type + value: None = Default (Setup). Raises ValueError with the text
     to show when a type needs a value above 0."""
     choice = (choice or "DEFAULT").upper()
@@ -110,6 +133,17 @@ def form_rule(kind: str, choice: str, value, ref=None):
         raise ValueError(f"Enter the {what} value (or choose Default).")
     if v <= 0:
         raise ValueError(f"{what} value must be above 0.")
+    if choice == "OTHERTOUCH":                          # decision 104
+        if kind != "tgt":
+            raise ValueError("Other strike touch is for the Target only.")
+        try:
+            strike = int(ref["strike"])
+            opt = str(ref["opt"]).upper()
+        except (TypeError, KeyError, ValueError):
+            raise ValueError("Enter the other strike (and CE / PE).")
+        if strike <= 0 or opt not in ("CE", "PE"):
+            raise ValueError("Enter the other strike (and CE / PE).")
+        return make_rule(kind, TOUCH, v, ref={"strike": strike, "opt": opt}, direction=direction)
     if choice.startswith("OTHER"):
         if kind != "sl":
             raise ValueError("Other strike is for the SL only.")
@@ -184,7 +218,7 @@ def evaluate(entry: float, entry_time: str, candles: list, rules: list, now, eod
         return None
     active = []
     for r in rules or []:
-        if not r or r.get("value") is None or is_none(r):
+        if not r or r.get("value") is None or is_none(r) or is_touch(r):
             continue
         start = _minute(now, r.get("set_at") or "") or entry_min
         active.append({**r, "start": max(start, entry_min), "level": _level(r, entry), "trailed": False})
