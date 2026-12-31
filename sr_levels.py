@@ -16,6 +16,7 @@ Pure helpers; the engine feeds the 1-minute candles (Engine.refresh_meeting). Di
 from datetime import datetime, timedelta
 
 TOL = 3.0            # points: how close a wick must come to the level (defaults, boxes on the CE / PE meeting page)
+TOL_PCT = 2.5        # ... or this % of the level, whichever is larger (options at 200-300 need more than 3 points)
 MIN_TOUCHES = 2
 GAP_MIN = 10         # minutes between two counted touches
 BAR_MIN = 5
@@ -49,16 +50,23 @@ def _minutes(a, b):
     return (b - a).total_seconds() / 60.0
 
 
-def find(bar_list, tol=TOL, min_touches=MIN_TOUCHES, gap=GAP_MIN):
+def zone(price, tol=TOL, pct=TOL_PCT):
+    """Half-width of a level's zone: tol points, or pct % of the price when that is more."""
+    return max(tol, abs(price) * pct / 100.0)
+
+
+def find(bar_list, tol=TOL, min_touches=MIN_TOUCHES, gap=GAP_MIN, pct=TOL_PCT):
     """Levels of one option from its closed bars. -> [{"kind": "R" | "S", "price", "touches", "times", "first", "last",
     "status": "Holding" | "Broken" | "Flipped", "at": time of the break / flip or ""}], strongest first."""
     out = []
+    tol0 = tol
     for kind in ("R", "S"):
         levels = []
         for b in bar_list:
             ext = b["h"] if kind == "R" else b["l"]
             for lv in levels:                                          # break / flip of existing levels
                 p = lv["price"]
+                tol = zone(p, tol0, pct)
                 beyond = b["c"] > p + tol if kind == "R" else b["c"] < p - tol
                 if lv["state"] == "live" and beyond:
                     lv["state"], lv["at"] = "broken", b["time"]
@@ -76,7 +84,7 @@ def find(bar_list, tol=TOL, min_touches=MIN_TOUCHES, gap=GAP_MIN):
                 if lv["state"] != "live":
                     continue
                 p = lv["price"]
-                ok = abs(ext - p) <= tol and (b["c"] <= p if kind == "R" else b["c"] >= p)
+                ok = abs(ext - p) <= zone(p, tol0, pct) and (b["c"] <= p if kind == "R" else b["c"] >= p)
                 if ok and (best is None or abs(ext - p) < abs(ext - best["price"])):
                     best = lv
             if best is not None:
@@ -91,7 +99,7 @@ def find(bar_list, tol=TOL, min_touches=MIN_TOUCHES, gap=GAP_MIN):
                                "at": ""})
         kept = []
         for lv in sorted(levels, key=lambda v: (-v["n"], v["times"][-1])):      # near-duplicates: the stronger level only
-            if lv["n"] >= min_touches and not any(abs(lv["price"] - k["price"]) <= tol and
+            if lv["n"] >= min_touches and not any(abs(lv["price"] - k["price"]) <= zone(max(lv["price"], k["price"]), tol0, pct) and
                                                   (lv["state"] == "broken") == (k["state"] == "broken") for k in kept):
                 kept.append(lv)
         for lv in kept:
@@ -113,31 +121,40 @@ def role(row):
     return row["kind"]
 
 
-def build(raw, ltps, now, tol=TOL, min_touches=MIN_TOUCHES, gap=GAP_MIN):
+def build(raw, ltps, now, tol=TOL, min_touches=MIN_TOUCHES, gap=GAP_MIN, pct=TOL_PCT):
     """raw: {(strike, "CE" | "PE"): 1-minute candles}; ltps: {(strike, opt): ltp}. -> rows, one per level:
-    {"strike", "opt", "kind", "role", "price", "touches", "first", "last", "status", "at", "agree", "ltp", "dist"}.
-    Rows are in time order of the last touch (newest first); use `short` for the small Manual Entry table."""
+    {"strike", "opt", "kind", "role", "price", "touches", "first", "last", "status", "at", "agree", "ltp", "dist", "main"}.
+    Per option at most ONE support and ONE resistance row has main = True: the standing (Holding / Flipped) level of that
+    role with the most touches (a CE / PE agree level first; ties: the latest last touch). Every other level (weaker, older or broken) has main = False
+    and goes to the page's folded "Earlier levels" list. Rows are sorted strike, CE before PE, resistance before support."""
     rows = []
     for (k, o), cand in raw.items():
-        for lv in find(bars(cand, now), tol, min_touches, gap):
-            ltp = ltps.get((k, o))
-            rows.append({"strike": k, "opt": o, **{x: lv[x] for x in ("kind", "flipped", "price", "touches", "first", "last", "status", "at")},
-                         "role": role(lv), "agree": False, "ltp": ltp,
-                         "dist": None if ltp is None else round(ltp - lv["price"], 2)})
+        ltp = ltps.get((k, o))
+        found = []
+        for lv in find(bars(cand, now), tol, min_touches, gap, pct):
+            found.append({"strike": k, "opt": o, **{x: lv[x] for x in ("kind", "flipped", "price", "touches", "first", "last", "status", "at")},
+                          "role": role(lv), "agree": False, "ltp": ltp, "main": False,
+                          "dist": None if ltp is None else round(ltp - lv["price"], 2)})
+        rows += found
     for a in rows:                                                      # CE / PE agree: opposite roles, same price
         if a["role"] is None or a["opt"] != "CE":
             continue
         for b in rows:
             if (b["opt"] == "PE" and b["strike"] == a["strike"] and b["role"] is not None and b["role"] != a["role"]
-                    and abs(a["price"] - b["price"]) <= tol):
+                    and abs(a["price"] - b["price"]) <= zone(max(a["price"], b["price"]), tol, pct)):
                 a["agree"] = b["agree"] = True
-    rows.sort(key=lambda r: (r["last"], r["touches"]), reverse=True)
+    for k_o in {(r["strike"], r["opt"]) for r in rows}:                 # one main level per role: agree first, then touches
+        for r_ in ("R", "S"):
+            stand = [x for x in rows if (x["strike"], x["opt"]) == k_o and x["role"] == r_]
+            if stand:
+                max(stand, key=lambda x: (x["agree"], x["touches"], x["last"]))["main"] = True
+    rows.sort(key=lambda r: (r["strike"], r["opt"] != "CE", r["role"] != "R" if r["role"] else True, -r["touches"]))
     return rows
 
 
 def short(rows, limit=6):
-    """The small table: levels that still matter (Holding or Flipped), nearest to the option's price first, at most `limit`."""
-    live = [r for r in rows if r["status"] != "Broken"]
+    """The small table: the main levels (one support and one resistance per option), nearest to the option's price first, at most `limit`."""
+    live = [r for r in rows if r["main"]]
     live.sort(key=lambda r: (abs(r["dist"]) if r["dist"] is not None else 1e9, -r["touches"]))
     return live[:limit]
 

@@ -2102,7 +2102,7 @@ class Engine:
             self.bump("meeting")
             try:
                 rows = sr_levels.build(raw, ltps, now.replace(tzinfo=None), config.SR_TOL, config.SR_MIN_TOUCHES,
-                                       config.SR_GAP_MIN)
+                                       config.SR_GAP_MIN, config.SR_TOL_PCT)
                 self.srlevels[name] = {"rows": rows, "atm": fixed[1], "strikes": strikes, "at": now}
                 self.bump("srlevels")
             except Exception as ex:                      # display only: never stops the meeting table
