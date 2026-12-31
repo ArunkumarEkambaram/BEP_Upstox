@@ -124,3 +124,28 @@ class EngineMeetingTest(unittest.TestCase):
         self.assertEqual(st["strikes"], [25000 - step, 25000, 25000 + step])
         self.assertEqual(len([r for r in st["log"] if r["strike"] == 25000]), 1)
         self.assertEqual(st["summary"][1]["trend"], "down")
+
+
+class RecentMeetingsTest(unittest.TestCase):
+    """Decision 101: the Recent meetings panel lists only meetings that closed within the last N minutes."""
+
+    def test_recent_window(self):
+        from datetime import datetime
+        import meeting
+        log = [{"time": "09:50", "strike": 25300, "price": 100.0, "from": "PE", "to": "CE"},
+               {"time": "09:44", "strike": 25350, "price": 90.0, "from": "CE", "to": "PE"},
+               {"time": "09:30", "strike": 25300, "price": 80.0, "from": "CE", "to": "PE"}]
+        now = datetime(2026, 12, 31, 9, 55, 3)
+        got = meeting.recent(log, now, 5)
+        self.assertEqual([(r["time"], a) for r, a in got], [("09:50", 4)])   # 09:50 closed 09:51, 4 min ago
+        self.assertEqual([r["time"] for r, _ in meeting.recent(log, now, 11)], ["09:50", "09:44"])
+        self.assertEqual(meeting.recent(log, datetime(2026, 12, 31, 9, 50, 30), 5), [])   # not closed yet
+
+    def test_panel_rows(self):
+        from datetime import datetime
+        import meeting_float
+        log = [{"time": "09:50", "strike": 25300, "price": 100.0, "from": "PE", "to": "CE"},
+               {"time": "09:51", "strike": 25350, "price": 90.5, "from": "CE", "to": "PE"}]
+        rows = meeting_float.mini_rows(log, datetime(2026, 12, 31, 9, 52, 5), 5)
+        self.assertEqual([(r["strike"], r["dir"], r["ago"]) for r in rows], [(25350, "DOWN", "now"), (25300, "UP", "1m ago")])
+        self.assertIn("No CE / PE meeting in the last 5 min", meeting_float.table_html([], 5))

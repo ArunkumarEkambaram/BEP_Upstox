@@ -56,7 +56,8 @@ def load() -> str:
         config.BS_TIME = data["bs_time"]
     if data.get("near_strikes") in config.NEAR_BEP_CHOICES:
         config.NEAR_BEP_STRIKES = data["near_strikes"]
-    for key, attr, hi in (("meeting_sideways_n", "MEETING_SIDEWAYS_N", 20), ("meeting_sideways_min", "MEETING_SIDEWAYS_MIN", 120)):
+    for key, attr, hi in (("meeting_sideways_n", "MEETING_SIDEWAYS_N", 20), ("meeting_sideways_min", "MEETING_SIDEWAYS_MIN", 120),
+                         ("meeting_recent_min", "MEETING_RECENT_MIN", 60)):
         v = data.get(key)
         if isinstance(v, int) and not isinstance(v, bool) and 2 <= v <= hi:
             setattr(config, attr, v)
@@ -126,6 +127,7 @@ def save() -> str:
         "near_strikes": config.NEAR_BEP_STRIKES,
         "meeting_sideways_n": config.MEETING_SIDEWAYS_N,
         "meeting_sideways_min": config.MEETING_SIDEWAYS_MIN,
+        "meeting_recent_min": config.MEETING_RECENT_MIN,
         "ticker": config.TICKER_ITEMS,
         "support_tf": config.SUPPORT_TF,
         "support_tf_log": config.SUPPORT_TF_LOG,

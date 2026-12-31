@@ -31,6 +31,7 @@ import gift_pages
 import near_bep
 import near_float
 import sniper_float
+import meeting_float
 import meeting_chart
 import support_chart
 import ticker
@@ -482,6 +483,9 @@ def root():
             .props("flat round dense").tooltip("Sniper Levels panel (open / close): CE / PE nearest their strike's "
                                                "Sniper Level = (PDC of the CE 2 strikes above + PDC of the PE 2 "
                                                "strikes below) / 2")
+        ui.button(icon="handshake", on_click=lambda: meeting_float_toggle(), color=None) \
+            .props("flat round dense").tooltip("Recent meetings panel (open / close): CE / PE meetings of the last "
+                                               "5 minutes (box in the panel) at ATM -1 / ATM / ATM +1")
         ui.button(icon="contrast", on_click=lambda: apply_theme(
             themes.toggled(theme_name(), app.storage.user.get("light_theme"))), color=None).props("flat round dense") \
             .tooltip("Light / dark (the light theme is chosen on Setup › Appearance)")
@@ -651,6 +655,7 @@ def root():
     FLOAT_TOGGLE[ui.context.client] = near_float.build(engine)   # the floating Near BEP panel (all pages)
     COMMON_TOGGLE[ui.context.client] = common_float.build(engine)  # Near common price panel (decision 73)
     SNIPER_TOGGLE[ui.context.client] = sniper_float.build(engine)  # Sniper Levels panel (decision 98)
+    MEETING_TOGGLE[ui.context.client] = meeting_float.build(engine)  # Recent meetings panel (decision 101)
 
 
 # ====================================================================== Dashboard
@@ -1106,6 +1111,14 @@ COMMON_TOGGLE = weakref.WeakKeyDictionary()              # browser tab -> open /
 SNIPER_TOGGLE = weakref.WeakKeyDictionary()              # browser tab -> open / close its Sniper Levels panel
 
 
+MEETING_TOGGLE = weakref.WeakKeyDictionary()             # browser tab -> open / close its Recent meetings panel
+
+
+def meeting_float_toggle():
+    """Header handshake icon: opens / closes this tab's Recent meetings panel (meeting_float.py, decision 101)."""
+    MEETING_TOGGLE.get(ui.context.client, lambda: None)()
+
+
 def sniper_float_toggle():
     """Header gps_fixed icon: opens / closes this tab's Sniper Levels panel (sniper_float.py, decision 98)."""
     SNIPER_TOGGLE.get(ui.context.client, lambda: None)()
@@ -1278,6 +1291,8 @@ def meeting_page():
             "- **Reading it:** after the meeting, CE above the meeting price = NIFTY moving up; PE above = moving down. "
             "Use the latest meeting of a strike. It is not known in the morning; some days a strike never meets.\n"
             "- **Sideways?** = several meetings close together (boxes above, defaults 3 within 15 min).\n"
+            "- **Recent meetings panel:** the handshake icon in the header opens a floating panel with only the meetings of "
+            "the last 5 minutes (box in the panel, saved), newest first.\n"
             "- **Not the same as Common price:** Common price is the Black-Scholes forecast of this price; "
             "this table is what actually happened. Updates once a minute (3 s after the close). Display only: "
             "no alerts, no orders.\n"
