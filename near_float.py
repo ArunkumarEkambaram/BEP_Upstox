@@ -40,6 +40,11 @@ CSS = """<style>
 .bep-float .up { color: var(--bep-pos, #4ade80); } .bep-float .dn { color: var(--bep-neg, #f87171); }
 .bep-float .empty { opacity: .45; }
 .bep-float tr.pick { cursor: pointer; } .bep-float tr.pick:hover td { background: rgba(127,127,127,.18); }
+.bep-float.bep-inline { position: relative; z-index: auto; flex: none; }
+.bep-float.bep-inline, .bep-float.bep-inline.big { width: 250px; margin: 2px; box-shadow: var(--bep-shadow, 0 6px 18px rgba(0,0,0,.35)); }
+.bep-float.bep-inline .bep-float-bar { cursor: default; background: transparent; border-bottom: 1px solid var(--bep-edge, #1e293b); padding: 8px 10px; }
+.bep-float.bep-inline .bep-float-title { margin-left: 0; font-size: 12px; opacity: 1; }
+body:has(.bep-inline) .bep-float.bep-twin { display: none !important; }   /* Manual Entry boxes showing: no duplicate popup */
 .bep-float-foot { font-size: 10px; opacity: .55; padding: 2px 9px 5px; }
 @media (max-width: 600px) { .bep-float { width: 200px; font-size: 12px; } .bep-float.big { width: 240px; font-size: 14px; } }
 </style>
@@ -56,7 +61,7 @@ CSS = """<style>
   window.bepFloatClamp = function () { document.querySelectorAll('.bep-float').forEach(clamp); };
   document.addEventListener('pointerdown', function (e) {
     const bar = e.target.closest && e.target.closest('.bep-float-bar');
-    if (!bar || e.target.closest('.bep-mac')) return;
+    if (!bar || e.target.closest('.bep-mac') || bar.closest('.bep-inline')) return;
     const el = bar.closest('.bep-float'), r = el.getBoundingClientRect();
     d = {el: el, dx: e.clientX - r.left, dy: e.clientY - r.top};
     try { bar.setPointerCapture(e.pointerId); } catch (_) {}
@@ -147,34 +152,39 @@ def table_html(rows: list) -> str:
     return "<table>" + "".join(tr(r) for r in rows) + "</table>"
 
 
-def _state() -> dict:
+def _state(inline=False) -> dict:
+    key = KEY + "_box" if inline else KEY
     try:
-        return app.storage.user.setdefault(KEY, {"open": False, "min": False, "big": False, "x": None, "y": None})
+        return app.storage.user.setdefault(key, {"open": False, "min": False, "big": False, "x": None, "y": None})
     except Exception:                                   # no browser storage (tests)
         return {"open": False, "min": False, "big": False, "x": None, "y": None}
 
 
-def _save(s: dict):
+def _save(s: dict, inline=False):
     try:
-        app.storage.user[KEY] = dict(s)
+        app.storage.user[KEY + "_box" if inline else KEY] = dict(s)
     except Exception:
         pass
 
 
-def build(engine):
-    """Creates the panel once per browser tab (call in the page root). Returns toggle() for the header icon."""
-    s = _state()
+def build(engine, inline=False):
+    """Creates the panel once per browser tab (call in the page root). Returns toggle() for the header icon.
+    inline=True (decision 105): the same table as a fixed card on the Manual Entry page: always shown, no window buttons / drag / pop out,
+    its own saved minimise / text size; the header popup is hidden there while the box shows."""
+    s = _state(inline)
     pos = (f"left:{s['x']}px;top:{s['y']}px" if s.get("x") is not None
            else "left:calc(100vw - 250px);top:64px")
-    panel = ui.element("div").classes("bep-float").style(pos)
+    panel = ui.element("div").classes("bep-float bep-inline" if inline else "bep-float bep-twin").style("" if inline else pos)
     with panel:
         with ui.element("div").classes("bep-float-bar"):
-            ui.html('<button class="bep-mac close" title="Close">×</button>', sanitize=False) \
-                .on("click", lambda: set_open(False))
-            ui.html('<button class="bep-mac min" title="Minimise">−</button>', sanitize=False) \
-                .on("click", lambda: set_min(not s.get("min")))
-            ui.html('<button class="bep-mac zoom" title="Larger / smaller text">+</button>', sanitize=False) \
-                .on("click", lambda: set_big(not s.get("big")))
+            if not inline:
+                ui.html('<button class="bep-mac close" title="Close">×</button>', sanitize=False) \
+                    .on("click", lambda: set_open(False))
+            if not inline:
+                ui.html('<button class="bep-mac min" title="Minimise">−</button>', sanitize=False) \
+                    .on("click", lambda: set_min(not s.get("min")))
+                ui.html('<button class="bep-mac zoom" title="Larger / smaller text">+</button>', sanitize=False) \
+                    .on("click", lambda: set_big(not s.get("big")))
             title = ui.label("Near BEP").classes("bep-float-title")
         body = ui.element("div")
         with body:
@@ -182,7 +192,7 @@ def build(engine):
             foot = ui.label("").classes("bep-float-foot")
 
     def apply():
-        panel.set_visibility(bool(s.get("open")))
+        panel.set_visibility(inline or bool(s.get("open")))
         body.set_visibility(not s.get("min"))
         if s.get("big"):
             panel.classes(add="big")
@@ -191,7 +201,7 @@ def build(engine):
 
     def set_open(v):
         s["open"] = bool(v)
-        _save(s)
+        _save(s, inline)
         apply()
         if v:
             render()
@@ -199,12 +209,12 @@ def build(engine):
 
     def set_min(v):
         s["min"] = bool(v)
-        _save(s)
+        _save(s, inline)
         apply()
 
     def set_big(v):
         s["big"] = bool(v)
-        _save(s)
+        _save(s, inline)
         apply()
 
     def on_pos(e):
@@ -213,9 +223,10 @@ def build(engine):
             return
         if "x" in a and "y" in a:
             s["x"], s["y"] = int(a["x"]), int(a["y"])
-            _save(s)
+            _save(s, inline)
             panel.style(f"left:{s['x']}px;top:{s['y']}px")
-    ui.on("bep_float_pos", on_pos)
+    if not inline:
+        ui.on("bep_float_pos", on_pos)
 
     def on_pick(e):                              # a strike clicked: a Market Manual Entry card (user, 2 Dec)
         a = e.args if isinstance(e.args, dict) else {}
@@ -227,12 +238,13 @@ def build(engine):
         ui.notify(f"{what} added to Manual Entry (Market, not placed: ⚡ on the card)" if added else
                   f"{what} is already on Manual Entry (not placed yet)", type="positive" if added else "info")
         ui.navigate.to(MANUAL_PATH)
-    ui.on("bep_float_pick", on_pick)
+    if not inline:                                # the header panel (same client) already handles the click
+        ui.on("bep_float_pick", on_pick)
 
     seen = {"sig": None}
 
     def render():
-        if not s.get("open"):
+        if not (inline or s.get("open")):
             return
         names = engine.active()
         st = (engine.near.get(names[0]) if names else None) or {}
