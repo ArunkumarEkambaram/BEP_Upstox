@@ -663,3 +663,5 @@ User, 30 Dec: the price at which the CE and PE of one strike become equal, measu
 
 ### 106. Manual Entry: labels above, equal boxes and pills (31 Dec)
 User: the labels inside the boxes (placeholders) are annoying; make all boxes and the CE / PE pills the same size. Every label of the Manual Entry form now sits above its control and stays visible; all boxes and dropdowns are 120 x 42 px, every pill 42 px high (CE / PE at least 60 px per segment). "Trigger (LTP rises to)" became "Trigger" (tooltip keeps the full text); the Limit / Entry price label and the SL / Target value labels change text above the box. LTP, BEP and Total stay in one group. Display only: no order, SL or target logic changed.
+
+- **105 follow-up (31 Dec):** opening a header popup, resizing the window or switching Compact view used to push the cards apart (the popups' keep-on-screen routine `bepFloatClamp` set left / top on the relative cards too); it now skips `.bep-inline`. The card row is hidden in Compact view (bound to the switch) and at width <= 600 px; then the header popups show as on other pages.

@@ -2947,6 +2947,7 @@ def om_header(title, help_text, icon=False):
         sw.on_value_change(flip)
     if not icon:
         ui.label(text).classes("text-xs opacity-70")
+    return sw                                              # Manual Entry hides its level cards with it (decision 105)
 
 
 def sl_warning(rule, ref, ref_name) -> str:
@@ -3454,7 +3455,7 @@ def pairstar_section(rows, place, name, notes, empty_text):
 
 
 def manual_page():
-    om_header("Manual Entry", "Pick a strike and place a BUY yourself - no trigger condition. Market = order at "
+    compact_sw = om_header("Manual Entry", "Pick a strike and place a BUY yourself - no trigger condition. Market = order at "
               "⚡ / Add & place. Price = the app waits until the LTP reaches your price (either way: ↓ a dip or "
               "↑ a breakout), then sends a market order. After the fill the Stoploss waits at the exchange (SL-M), "
               "Trailing moves it and the Target is watched by the app (it turns the SL into MARKET). Limit = a LIMIT "
@@ -3463,8 +3464,8 @@ def manual_page():
               "After the fill they get the same exchange SL / trailing / target. A card can't be deleted while its "
               "order is open (square off or cancel it first; Order Details › Show card brings back a card that is "
               "missing); unfilled orders are cancelled at the exit time.", icon=True)
-    with ui.row().classes("w-full items-stretch gap-3").style("flex-wrap:wrap"):   # level boxes (decision 105)
-        near_float.build(engine, inline=True)
+    with ui.row().classes("w-full items-stretch gap-3 bep-level-row").style("flex-wrap:wrap") as level_row:   # level boxes (decision 105)
+        level_row.bind_visibility_from(compact_sw, "value", lambda v: not v)   # not in Compact view        near_float.build(engine, inline=True)
         sniper_float.build(engine, inline=True)
         meeting_float.build(engine, inline=True)
     names = engine.card_indexes()
