@@ -96,6 +96,23 @@ def trend(meet_price, ce_ltp, pe_ltp):
     return "up" if ce_ltp > pe_ltp else "down"
 
 
+def recent(log, now, minutes):
+    """Meetings of `log` (rows of build(): "time" = start of the 1-minute candle that showed it, so the meeting is
+    known when that candle closed) whose close was at most `minutes` ago; now = naive IST datetime.
+    -> [(row, whole minutes ago)], newest first."""
+    out = []
+    for r in log or []:
+        try:
+            closed = datetime.combine(now.date(), datetime.strptime(r["time"], "%H:%M").time()) + timedelta(minutes=1)
+        except (KeyError, TypeError, ValueError):
+            continue
+        age = (now - closed).total_seconds()
+        if 0 <= age <= minutes * 60:
+            out.append((r, int(age // 60)))
+    out.sort(key=lambda x: (x[0]["time"], x[0]["strike"]), reverse=True)
+    return out
+
+
 def build(strikes_data, ltps, n=SIDEWAYS_N, minutes=SIDEWAYS_MIN):
     """strikes_data: {strike: (ce_closes, pe_closes)}; ltps: {(strike, opt): ltp}.
     -> (summary rows per strike, every meeting newest first)."""

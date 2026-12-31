@@ -91,6 +91,8 @@ NEAR_BEP_STRIKES = 5
 # minutes; saved ("meeting_sideways_n" / "meeting_sideways_min")
 MEETING_SIDEWAYS_N = 3
 MEETING_SIDEWAYS_MIN = 15
+# Recent meetings panel (meeting_float.py, decision 101): meetings of the last N minutes; saved ("meeting_recent_min")
+MEETING_RECENT_MIN = 5
 
 # BEP Support strike chart popup (support_chart.py): click a strike on the Support board, BEP Pair cross or
 # Near BEP. Today's candles are fetched again at most every CHART_REFRESH_SECONDS while the popup is open; the
