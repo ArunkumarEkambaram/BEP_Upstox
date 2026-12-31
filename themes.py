@@ -216,10 +216,10 @@ BASE_CSS = """
   /* one field style everywhere (decision 109, like Manual Entry): the label always sits above the box (never a
      placeholder inside it), boxes / dropdowns are 42 px high, plain boxes 120 px wide unless the page sets a
      width (w-full, flex, ...) and every toggle pill is 42 px high */
-  .q-field--labeled { margin-top: 22px; }
-  .q-field--labeled .q-field__label { position: absolute; top: -20px !important; left: 0 !important;
-      transform: none !important; font-size: 12px !important; line-height: 16px !important; max-width: 100%;
-      white-space: nowrap; overflow: hidden; text-overflow: ellipsis; opacity: .75; }
+  .q-field--labeled { margin-top: 32px; }
+  .q-field--labeled .q-field__label { position: absolute; top: auto !important; bottom: calc(100% + 4px);
+      left: 0 !important; transform: none !important; font-size: 12px !important; line-height: 14px !important;
+      max-width: 100%; white-space: normal; opacity: .75; }
   .q-field:not(.q-textarea) .q-field__control { min-height: 42px; }
   .q-field:not(.q-textarea) .q-field__native, .q-field:not(.q-textarea) .q-field__append,
   .q-field:not(.q-textarea) .q-field__prepend { min-height: 42px; }
