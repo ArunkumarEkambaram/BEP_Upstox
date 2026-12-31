@@ -4468,12 +4468,12 @@ def broker_card():
             with setup_section("Test order", "send", "flex-1 min-w-[320px]"):
                 ui.label("Place, modify, cancel and check one order through the current mode. Use 1 lot. "
                          "Needs the Upstox connection (option key and LTP).").classes("text-xs opacity-70")
-                with ui.row().classes("w-full gap-2 no-wrap"):
+                with ui.row().classes("w-full gap-2 no-wrap items-end"):
                     strike = ui.number("Strike", step=config.INDEXES[name]["strike_interval"], precision=0) \
                         .classes("flex-1")
                     opt = ui.toggle(["CE", "PE"], value="CE")
                     lots = ui.number("Lots", value=1, min=1, step=1, precision=0).classes("w-20")
-                with ui.row().classes("w-full gap-2 items-center no-wrap"):
+                with ui.row().classes("w-full gap-2 items-end no-wrap"):
                     side = ui.toggle(["BUY", "SELL"], value="BUY")
                     otype = ui.select(["LIMIT", "SL", "SL-M", "MARKET"], value="LIMIT", label="Type").classes("w-28")
                     ltp_lbl = ui.label("LTP -").classes("text-sm opacity-80")
