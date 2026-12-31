@@ -635,6 +635,7 @@ User, 30 Dec: the price at which the CE and PE of one strike become equal, measu
 - User, 31 Dec: "add a popup table for meeting point, display only the meeting happens in the last 5 mins". Answered "as suggested": a floating panel (not a dialog), like Near BEP / Sniper Levels.
 - `meeting_float.py`: header icon `handshake`; drag, close / minimise / larger text, position per browser (CSS and drag script from `near_float.CSS`). One table of the CE / PE meetings of ATM -1 / ATM / ATM +1 (`Engine.meeting[name]["log"]`, no Upstox calls of its own) that closed within the last N minutes, newest first: Time, Strike, Meets at, Then (UP = CE above, DOWN = PE above), Ago. "No CE / PE meeting in the last N min" when none.
 - `meeting.recent(log, now, minutes)`: a meeting counts from the close of its 1-minute candle (candle start + 1 min); age 0 .. N minutes. N = `config.MEETING_RECENT_MIN` (default 5), box "Last N minutes" in the panel, saved (`meeting_recent_min`, 1-60).
+- **1 Jan edit (user, 31 Dec):** the "Then" and "Ago" columns are gone; an arrow next to the strike shows the direction (green up = CE above, red down = PE above). Columns now Time, Strike, Meets at.
 - Display only: no alerts, no auto-open, a row click does nothing. "How to use" line on the CE / PE meeting page and the panel title tooltip. Tests: `tests/test_meeting.py` (`RecentMeetingsTest`).
 
 ### 102. Pop out the Recent meetings panel (31 Dec 2026)
