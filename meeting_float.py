@@ -3,7 +3,7 @@ meeting_float.py - the floating "Recent meetings" panel (user, 31 Dec 2026, deci
 the Sniper Levels / Near BEP panels (drag by the title bar, red close, yellow minimise, green larger text, position
 remembered per browser, CSS / drag script from near_float.CSS), but it lists only the CE / PE meetings (meeting.py)
 of the last N minutes (default 5, box in the panel, saved) of ATM -1 / ATM / ATM +1, newest first:
-Time (of the candle close), Strike, Meeting price, After the meeting (CE above = UP, PE above = DOWN), minutes ago.
+Time (of the candle close), Strike with an arrow (green up = CE above after the meeting, red down = PE above), Meeting price.
 Data from Engine.meeting (no Upstox calls of its own). Display only: no alerts, no auto-open, a row click does nothing.
 """
 from datetime import datetime
@@ -36,10 +36,11 @@ def table_html(rows: list, minutes: int) -> str:
 
     def tr(r):
         cls = "" if r["up"] is None else ("up" if r["up"] else "dn")
-        return (f'<tr><td>{r["time"]}</td><td>{r["strike"]}</td><td class="a">{r["price"]}</td>'
-                f'<td class="d {cls}">{r["dir"]}</td><td class="a" style="opacity:.6">{r["ago"]}</td></tr>')
-    return ("<table><tr style='opacity:.55;font-size:10px'><td>Time</td><td>Strike</td><td class='a'>Meets at</td>"
-            "<td class='d'>Then</td><td class='a'>Ago</td></tr>" + "".join(tr(r) for r in rows) + "</table>")
+        arrow = "" if r["up"] is None else (" \u25b2" if r["up"] else " \u25bc")     # green up / red down
+        return (f'<tr><td>{r["time"]}</td><td class="{cls}" style="font-weight:700">{r["strike"]}{arrow}</td>'
+                f'<td class="a">{r["price"]}</td></tr>')
+    return ("<table><tr style='opacity:.55;font-size:10px'><td>Time</td><td>Strike</td><td class='a'>Meets at</td></tr>"
+            + "".join(tr(r) for r in rows) + "</table>")
 
 
 def _state() -> dict:
@@ -74,8 +75,8 @@ def build(engine):
                     '(Chrome / Edge, localhost or https)" onclick="window.bepPopOut(\'meeting\')">↗</button>', sanitize=False)
             ui.label("Recent meetings").classes("bep-float-title").tooltip(
                 "How to use: the CE / PE meetings (the price at which the CE and PE of a strike became equal) of ATM -1, "
-                "ATM and ATM +1 in the last few minutes, newest first. 'Then' = which leg went above the meeting price: "
-                "CE above = NIFTY moving UP, PE above = DOWN. Updates once a minute. Display only, no alerts.")
+                "ATM and ATM +1 in the last few minutes, newest first. The arrow next to the strike = which leg went above the meeting price: "
+                "green up = CE above = NIFTY moving UP, red down = PE above = DOWN. Updates once a minute. Display only, no alerts.")
         body = ui.element("div")
         with body:
             table = ui.html("", sanitize=False)

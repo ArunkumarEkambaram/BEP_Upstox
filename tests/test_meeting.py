@@ -162,3 +162,8 @@ class RecentMeetingsTest(unittest.TestCase):
         rows = meeting_float.mini_rows(log, datetime(2026, 12, 31, 9, 52, 5), 5)
         self.assertEqual([(r["strike"], r["dir"], r["ago"]) for r in rows], [(25350, "DOWN", "now"), (25300, "UP", "1m ago")])
         self.assertIn("No CE / PE meeting in the last 5 min", meeting_float.table_html([], 5))
+        html = meeting_float.table_html(rows, 5)
+        self.assertIn("25350 \u25bc", html)       # PE above: red down arrow next to the strike
+        self.assertIn("25300 \u25b2", html)       # CE above: green up arrow
+        self.assertNotIn("Ago", html)
+        self.assertNotIn("Then", html)
