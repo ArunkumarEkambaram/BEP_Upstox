@@ -98,7 +98,7 @@ MEETING_STRIKES_MAX = 5
 MEETING_RECENT_MIN = 5
 # Support / resistance levels of the option prices (sr_levels.py, decision 108); saved ("sr_tol" / "sr_touches" / "sr_gap")
 SR_TOL = 3.0            # points a wick may be from the level
-SR_TOL_PCT = 2.5        # ... or this % of the level, whichever is larger (options at 200-300 need more)
+SR_TOL_PCT = 1.5        # ... or this % of the level, whichever is larger (options at 200-300 need more)
 SR_MIN_TOUCHES = 2
 SR_GAP_MIN = 10         # minutes between two counted touches
 SR_SHORT_ROWS = 6       # rows of the small Manual Entry table
