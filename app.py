@@ -3463,7 +3463,7 @@ def manual_page():
               "After the fill they get the same exchange SL / trailing / target. A card can't be deleted while its "
               "order is open (square off or cancel it first; Order Details › Show card brings back a card that is "
               "missing); unfilled orders are cancelled at the exit time.", icon=True)
-    with ui.row().classes("w-full items-start gap-3").style("flex-wrap:wrap"):   # level boxes (decision 105)
+    with ui.row().classes("w-full items-stretch gap-3").style("flex-wrap:wrap"):   # level boxes (decision 105)
         near_float.build(engine, inline=True)
         sniper_float.build(engine, inline=True)
         meeting_float.build(engine, inline=True)

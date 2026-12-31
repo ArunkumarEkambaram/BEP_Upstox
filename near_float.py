@@ -41,7 +41,7 @@ CSS = """<style>
 .bep-float .empty { opacity: .45; }
 .bep-float tr.pick { cursor: pointer; } .bep-float tr.pick:hover td { background: rgba(127,127,127,.18); }
 .bep-float.bep-inline { position: relative; z-index: auto; flex: none; }
-.bep-float.bep-inline { width: 250px; margin: 2px; box-shadow: var(--bep-shadow, 0 6px 18px rgba(0,0,0,.35)); }
+.bep-float.bep-inline, .bep-float.bep-inline.big { width: 250px; margin: 2px; box-shadow: var(--bep-shadow, 0 6px 18px rgba(0,0,0,.35)); }
 .bep-float.bep-inline .bep-float-bar { cursor: default; background: transparent; border-bottom: 1px solid var(--bep-edge, #1e293b); padding: 8px 10px; }
 .bep-float.bep-inline .bep-float-title { margin-left: 0; font-size: 12px; opacity: 1; }
 body:has(.bep-inline) .bep-float.bep-twin { display: none !important; }   /* Manual Entry boxes showing: no duplicate popup */
