@@ -61,6 +61,13 @@ def load() -> str:
         v = data.get(key)
         if isinstance(v, int) and not isinstance(v, bool) and 2 <= v <= hi:
             setattr(config, attr, v)
+    v = data.get("sr_tol")
+    if isinstance(v, (int, float)) and not isinstance(v, bool) and 0.5 <= v <= 20:
+        config.SR_TOL = float(v)
+    for key, attr, hi in (("sr_touches", "SR_MIN_TOUCHES", 10), ("sr_gap", "SR_GAP_MIN", 120)):
+        v = data.get(key)
+        if isinstance(v, int) and not isinstance(v, bool) and 1 <= v <= hi:
+            setattr(config, attr, v)
     v = data.get("meeting_strikes")
     if isinstance(v, int) and not isinstance(v, bool) and 0 <= v <= config.MEETING_STRIKES_MAX:
         config.MEETING_STRIKES = v
@@ -132,6 +139,9 @@ def save() -> str:
         "meeting_sideways_min": config.MEETING_SIDEWAYS_MIN,
         "meeting_recent_min": config.MEETING_RECENT_MIN,
         "meeting_strikes": config.MEETING_STRIKES,
+        "sr_tol": config.SR_TOL,
+        "sr_touches": config.SR_MIN_TOUCHES,
+        "sr_gap": config.SR_GAP_MIN,
         "ticker": config.TICKER_ITEMS,
         "support_tf": config.SUPPORT_TF,
         "support_tf_log": config.SUPPORT_TF_LOG,

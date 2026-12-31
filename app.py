@@ -32,6 +32,8 @@ import near_bep
 import near_float
 import sniper_float
 import meeting_float
+import sr_float
+import sr_levels
 import meeting_chart
 import support_chart
 import ticker
@@ -486,6 +488,9 @@ def root():
         ui.button(icon="handshake", on_click=lambda: meeting_float_toggle(), color=None) \
             .props("flat round dense").tooltip("Recent meetings panel (open / close): CE / PE meetings of the last "
                                                "5 minutes (box in the panel) at ATM -1 / ATM / ATM +1")
+        ui.button(icon="height", on_click=lambda: sr_float_toggle(), color=None) \
+            .props("flat round dense").tooltip("Support / resistance panel (open / close): option-price levels of ATM -1 / "
+                                               "ATM / ATM +1 where the price turned back at least twice today")
         ui.button(icon="contrast", on_click=lambda: apply_theme(
             themes.toggled(theme_name(), app.storage.user.get("light_theme"))), color=None).props("flat round dense") \
             .tooltip("Light / dark (the light theme is chosen on Setup › Appearance)")
@@ -656,6 +661,7 @@ def root():
     COMMON_TOGGLE[ui.context.client] = common_float.build(engine)  # Near common price panel (decision 73)
     SNIPER_TOGGLE[ui.context.client] = sniper_float.build(engine)  # Sniper Levels panel (decision 98)
     MEETING_TOGGLE[ui.context.client] = meeting_float.build(engine)  # Recent meetings panel (decision 101)
+    SR_TOGGLE[ui.context.client] = sr_float.build(engine)            # Support / resistance panel (decision 108)
 
 
 # ====================================================================== Dashboard
@@ -1114,6 +1120,14 @@ SNIPER_TOGGLE = weakref.WeakKeyDictionary()              # browser tab -> open /
 MEETING_TOGGLE = weakref.WeakKeyDictionary()             # browser tab -> open / close its Recent meetings panel
 
 
+SR_TOGGLE = weakref.WeakKeyDictionary()                  # browser tab -> open / close its Support / resistance panel
+
+
+def sr_float_toggle():
+    """Header height icon: opens / closes this tab's Support / resistance panel (sr_float.py, decision 108)."""
+    SR_TOGGLE.get(ui.context.client, lambda: None)()
+
+
 def meeting_float_toggle():
     """Header handshake icon: opens / closes this tab's Recent meetings panel (meeting_float.py, decision 101)."""
     MEETING_TOGGLE.get(ui.context.client, lambda: None)()
@@ -1238,6 +1252,37 @@ MEETING_SUM_COLUMNS = [
 ]
 
 
+SR_COLUMNS = [
+    {"name": "who", "label": "Strike", "field": "who", "align": "left"},
+    {"name": "level", "label": "Level", "field": "level", "align": "right"},
+    {"name": "type", "label": "Support / resistance", "field": "type", "align": "left"},
+    {"name": "touches", "label": "Touches", "field": "touches", "align": "right"},
+    {"name": "times", "label": "First \u2192 last touch", "field": "times", "align": "left"},
+    {"name": "status", "label": "Status", "field": "status", "align": "left"},
+    {"name": "now", "label": "Price now", "field": "now", "align": "right"},
+    {"name": "tag", "label": "", "field": "tag", "align": "left"},
+]
+
+
+def sr_rows(st):
+    """Engine.srlevels[name] -> table rows for the CE / PE meeting page: every level of the day, nearest to the price first
+    (broken ones last)."""
+    rows = []
+    for i, r in enumerate(sorted(st.get("rows", []), key=lambda r: (r["status"] == "Broken",
+                                                                    abs(r["dist"]) if r["dist"] is not None else 1e9))):
+        kind = sr_levels.label(r)
+        status = r["status"] + (f" at {r['at']}" if r["at"] else "")
+        if r["status"] == "Flipped":
+            status += " (was " + ("resistance" if r["kind"] == "R" else "support") + ")"
+        if r["status"] == "Broken":
+            kind += " (broken)"
+        rows.append({"id": i, "who": f"{r['strike']} {r['opt']}", "level": f"{r['price']:.2f}", "type": kind,
+                     "role": r["role"] or "", "touches": r["touches"], "times": f"{r['first']} \u2192 {r['last']}",
+                     "status": status, "now": "--" if r["ltp"] is None else f"{r['ltp']:.2f}",
+                     "tag": "CE / PE agree" if r["agree"] else "", "broken": r["status"] == "Broken"})
+    return rows
+
+
 def meeting_rows(st):
     """Engine.meeting[name] -> (summary rows, meeting log rows) for the CE / PE meeting page."""
     summ = []
@@ -1294,8 +1339,40 @@ def meeting_page():
         ui.number("... within minutes", value=config.MEETING_SIDEWAYS_MIN, min=2, max=120, step=1, format="%d",
                   on_change=set_cfg("MEETING_SIDEWAYS_MIN", "min", 2, 120)).classes("w-40") \
             .tooltip("Default 15. ... within this many minutes of each other (saved)")
+    def set_sr(attr, lo, hi, cast):
+        def f(e):
+            try:
+                v = cast(e.value)
+            except (TypeError, ValueError):
+                return
+            if lo <= v <= hi and v != getattr(config, attr):
+                setattr(config, attr, v)
+                settings_store.save()
+                engine.log(f"Support / resistance levels: within {config.SR_TOL:g} points, {config.SR_MIN_TOUCHES} touches, "
+                           f"{config.SR_GAP_MIN} min apart.")
+                engine._meeting_slot.clear()          # rebuild at the next second
+        return f
+    with ui.row().classes("w-full items-center gap-4"):
+        ui.number("Level: within points", value=config.SR_TOL, min=0.5, max=20, step=0.5, format="%.1f",
+                  on_change=set_sr("SR_TOL", 0.5, 20.0, float)).classes("w-44") \
+            .tooltip("Default 3. How close a candle's high (resistance) or low (support) must come to the level to count "
+                     "as a touch; a close more than this beyond the level breaks it (saved)")
+        ui.number("... touches", value=config.SR_MIN_TOUCHES, min=1, max=10, step=1, format="%d",
+                  on_change=set_sr("SR_MIN_TOUCHES", 1, 10, int)).classes("w-32") \
+            .tooltip("Default 2. Touches a price needs to be listed as a level (saved)")
+        ui.number("... minutes apart", value=config.SR_GAP_MIN, min=1, max=120, step=1, format="%d",
+                  on_change=set_sr("SR_GAP_MIN", 1, 120, int)).classes("w-40") \
+            .tooltip("Default 10. Two touches count only when they are at least this many minutes apart (saved)")
     with ui.expansion("How to use \u00b7 the rule", icon="help_outline").classes("w-full"):
         ui.markdown(
+            "- **Support / resistance levels (table at the bottom, small card on Manual Entry, header height icon):** for the CE "
+            "and PE of the same strikes, the closed 5-minute candles are scanned for prices the option turned back from. "
+            "Resistance: a candle high came within the 'Level' points and the candle closed at or below the level. "
+            "Support: a candle low came within them and the candle closed at or above it. A price with at least the 'touches' "
+            "number of touches, at least 'minutes apart', is listed. A close more than the 'Level' points beyond it = **Broken**; "
+            "a later retest from the other side that holds = **Flipped** (old resistance acting as support, or the reverse). "
+            "**CE / PE agree** = the CE and PE of one strike have opposite levels at the same price (CE support + PE resistance). "
+            "The small tables show only levels that still stand, nearest to the price first (6 rows). Display only, no alerts.\n"
             "- **Meeting point** = the price at which the CE and PE of one strike become equal (NIFTY is near that strike).\n"
             "- **Strikes:** ATM and N strikes above and below (box above, default 1, 0\u20135, saved). ATM = the strike nearest NIFTY's 09:15 open, fixed for the day "
             "(the same strikes whenever the app starts; today's candles are read again, so a late start loses nothing).\n"
@@ -1333,6 +1410,20 @@ def meeting_page():
                   <q-td v-for="c in props.cols" :key="c.name" :props="props">{{ c.value }}</q-td>
                 </q-tr>""")
             note = ui.label("").classes("text-xs opacity-60")
+            ui.label("Support / resistance levels of the option prices today (5-minute candles)").classes("text-sm font-bold q-mt-md")
+            sr_t = ui.table(columns=SR_COLUMNS, rows=[], row_key="id").classes("w-full").props("dense flat")
+            sr_t.add_slot("body", """
+                <q-tr :props="props" :class="props.row.broken ? 'opacity-60' : ''">
+                  <q-td key="who" :props="props" class="text-weight-bold">{{ props.row.who }}</q-td>
+                  <q-td key="level" :props="props">{{ props.row.level }}</q-td>
+                  <q-td key="type" :props="props" :class="props.row.role === 'S' ? 'text-green-5 text-weight-bold' : (props.row.role === 'R' ? 'text-red-5 text-weight-bold' : '')">{{ props.row.type }}</q-td>
+                  <q-td key="touches" :props="props">{{ props.row.touches }}</q-td>
+                  <q-td key="times" :props="props">{{ props.row.times }}</q-td>
+                  <q-td key="status" :props="props">{{ props.row.status }}</q-td>
+                  <q-td key="now" :props="props">{{ props.row.now }}</q-td>
+                  <q-td key="tag" :props="props" class="text-amber-5 text-weight-bold">{{ props.row.tag }}</q-td>
+                </q-tr>""")
+            sr_note = ui.label("").classes("text-xs opacity-60")
 
         def open_meeting_chart(e, name=name):
             k = e.args.get("strike")
@@ -1340,6 +1431,14 @@ def meeting_page():
                 m for m in (engine.meeting.get(name) or {}).get("log", []) if m["strike"] == int(k)])
         ts.on("chart", open_meeting_chart)
         tl.on("chart", open_meeting_chart)
+
+        def render_sr(name=name, sr_t=sr_t, sr_note=sr_note):
+            sr = sr_rows(engine.srlevels.get(name) or {})
+            sr_t.rows = sr
+            sr_t.update()
+            sr_note.set_text("" if sr else "No price has turned back often enough yet today at these strikes.")
+        render_sr()
+        when_changed(["srlevels"], render_sr, 2.0)
 
         def render(name=name, head=head, ts=ts, tl=tl, note=note):
             st = engine.meeting.get(name) or {}
@@ -3469,6 +3568,7 @@ def manual_page():
         near_float.build(engine, inline=True)
         sniper_float.build(engine, inline=True)
         meeting_float.build(engine, inline=True)
+        sr_float.build(engine, inline=True)
     names = engine.card_indexes()
     pick = {"name": names[0]}                         # NIFTY every time the page opens (user, 10 Dec)
     if len(names) > 1:
