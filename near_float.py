@@ -58,7 +58,7 @@ body:has(.bep-inline) .bep-float.bep-twin { display: none !important; }   /* Man
     el.style.left = x + 'px'; el.style.top = y + 'px';
     return [Math.round(x), Math.round(y)];
   }
-  window.bepFloatClamp = function () { document.querySelectorAll('.bep-float').forEach(clamp); };
+  window.bepFloatClamp = function () { document.querySelectorAll('.bep-float:not(.bep-inline)').forEach(clamp); };
   document.addEventListener('pointerdown', function (e) {
     const bar = e.target.closest && e.target.closest('.bep-float-bar');
     if (!bar || e.target.closest('.bep-mac') || bar.closest('.bep-inline')) return;
