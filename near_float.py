@@ -44,7 +44,9 @@ CSS = """<style>
 .bep-float.bep-inline, .bep-float.bep-inline.big { width: 250px; margin: 2px; box-shadow: var(--bep-shadow, 0 6px 18px rgba(0,0,0,.35)); }
 .bep-float.bep-inline .bep-float-bar { cursor: default; background: transparent; border-bottom: 1px solid var(--bep-edge, #1e293b); padding: 8px 10px; }
 .bep-float.bep-inline .bep-float-title { margin-left: 0; font-size: 12px; opacity: 1; }
-body:has(.bep-inline) .bep-float.bep-twin { display: none !important; }   /* Manual Entry boxes showing: no duplicate popup */
+/* Manual Entry cards showing (not Compact view, not a phone): no duplicate popup; otherwise the header popups work as on other pages */
+@media (min-width: 601px) { body:has(.bep-level-row:not(.hidden)) .bep-float.bep-twin { display: none !important; } }
+@media (max-width: 600px) { .bep-level-row { display: none !important; } }
 .bep-float-foot { font-size: 10px; opacity: .55; padding: 2px 9px 5px; }
 @media (max-width: 600px) { .bep-float { width: 200px; font-size: 12px; } .bep-float.big { width: 240px; font-size: 14px; } }
 </style>
