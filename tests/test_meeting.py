@@ -105,6 +105,7 @@ class EngineMeetingTest(unittest.TestCase):
         e = engine_mod.Engine.__new__(engine_mod.Engine)
         e.connected, e.client, e.monitors = True, Client(), {"NIFTY": Mon()}
         e.meeting, e._meeting_slot, e._meeting_strikes, e.srlevels = {}, {}, {}, {}
+        e.ltp = {}
         e.option_ltp = {("NIFTY", 25000, "CE"): 148.0, ("NIFTY", 25000, "PE"): 152.0}
         e.active = lambda: ["NIFTY"]
         e.bump = lambda *k: None
@@ -137,6 +138,37 @@ class EngineMeetingTest(unittest.TestCase):
         finally:
             config.MEETING_STRIKES = 1
         self.assertEqual(e.meeting["NIFTY"]["strikes"], [25000 + i * step for i in range(-2, 3)])
+
+    def test_atm_follows_live_nifty_with_buffer(self):
+        """Decision 115: the ATM follows live NIFTY, moving only 10 points past the midpoint."""
+        from unittest import mock
+        import asyncio
+        from datetime import datetime
+        import engine as engine_mod
+        e = engine_mod.Engine.__new__(engine_mod.Engine)
+        e.connected, e.client = True, None
+        e.monitors = {"NIFTY": type("M", (), {"expiry": "2026-12-31"})()}
+        e.meeting, e._meeting_slot, e.srlevels = {}, {}, {}
+        e._meeting_strikes = {"NIFTY": ("2026-12-30", 25000)}
+        e.option_ltp, e.active, e.bump = {}, (lambda: ["NIFTY"]), (lambda *k: None)
+        async def io_bound(fn, *a):
+            return fn(*a)
+        now = datetime(2026, 12, 30, 10, 0, 10, tzinfo=engine_mod.market_utils.IST)
+        def run_at(ltp):
+            e.ltp = {"NIFTY": ltp}
+            e._meeting_slot.clear()
+            with mock.patch.object(engine_mod.run, "io_bound", io_bound), \
+                    mock.patch.object(engine_mod.market_utils, "option_instrument_keys", lambda *a: ({}, None)), \
+                    mock.patch.object(engine_mod.market_utils, "is_trading_day", lambda *a: True), \
+                    mock.patch.object(engine_mod.market_utils, "is_market_open", lambda *a: True), \
+                    mock.patch.object(engine_mod.meeting, "build", lambda *a: ([], [])), \
+                    mock.patch.object(engine_mod.sr_levels, "build", lambda *a: []):
+                asyncio.run(e.refresh_meeting(now))
+            return e._meeting_strikes["NIFTY"][1]
+        self.assertEqual(run_at(25030), 25000)           # nearest is 25050 but within midpoint + buffer
+        self.assertEqual(run_at(25034), 25000)
+        self.assertEqual(run_at(25036), 25050)
+        self.assertEqual(run_at(25020), 25050)           # no flip back until 35 points below 25050
 
 
 class RecentMeetingsTest(unittest.TestCase):

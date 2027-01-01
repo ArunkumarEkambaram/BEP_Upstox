@@ -1428,7 +1428,7 @@ def meeting_page():
             "'Earlier levels'. The small Manual Entry table shows only those main levels, nearest to the price first (6 rows). "
             "Display only, no alerts.\n"
             "- **Meeting point** = the price at which the CE and PE of one strike become equal (NIFTY is near that strike).\n"
-            "- **Strikes:** ATM and N strikes above and below (box above, default 1, 0\u20135, saved). ATM = the strike nearest NIFTY's 09:15 open, fixed for the day "
+            "- **Strikes:** ATM and N strikes above and below (box above, default 1, 0\u20135, saved). ATM = the strike nearest NIFTY's live price (it moves only once NIFTY is 10 points past the midpoint); every strike shows its meetings from 09:15 "
             "(the same strikes whenever the app starts; today's candles are read again, so a late start loses nothing).\n"
             "- **Detection:** on every 1-minute close, Gap = CE \u2212 PE. A change of sign = they met. "
             "Meeting price = CE0 + (CE1 \u2212 CE0) \u00d7 Gap0 / (Gap0 \u2212 Gap1), 0 = the minute before, 1 = after. "
@@ -1521,7 +1521,7 @@ def meeting_page():
                 tg.update()
                 return
             ks = st["strikes"]
-            head.set_text(f"{name} · strikes {', '.join(str(k) for k in ks)} (ATM {st['atm']} at the 09:15 open) · "
+            head.set_text(f"{name} · strikes {', '.join(str(k) for k in ks)} (ATM {st['atm']}, follows live NIFTY) · "
                           f"updated {st['at']:%H:%M:%S}")
             summ, log = meeting_rows(st)
             ts.rows, tl.rows, tg.rows = summ, log, meeting_group_rows(st)
