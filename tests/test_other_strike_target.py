@@ -117,6 +117,27 @@ class EngineTest(unittest.TestCase):
         with mock.patch.object(engine_mod.positions, "is_open", lambda st: True):
             self.assertTrue(e._touch_due(e.order_log[0]))
 
+    def test_close_above_target_waits_for_a_candle_close(self):       # decision 116
+        import market_feed as mf
+        e = self._engine(exit_rules.form_rule("tgt", "OTHERTOUCH", 60, REF, "close_above", 5))
+        e.option_ltp[("NIFTY", 25500, "PE")] = 75.0                   # the price above the level alone: no exit
+        t = IST.localize(datetime(2026, 12, 31, 10, 2))
+        def run(when):
+            with mock.patch.object(engine_mod.positions, "is_open", lambda st: True), \
+                    mock.patch.object(engine_mod, "_now", lambda: when):
+                asyncio.run(e.check_ref_touch())
+        run(t)                                                        # first look: remembers the open candle
+        self.assertEqual(e.exits, [])
+        b = IST.localize(datetime(2026, 12, 31, 10, 5)).timestamp()
+        e.feed = mf.MarketFeed(e.log, clock=lambda: b + 5)
+        e.feed.connected, e.feed.last_msg = True, b + 5
+        e.feed.store.add("NSE_FO|2", 70.0, int((b - 400) * 1000), b - 400)
+        e.feed.store.add("NSE_FO|2", 61.0, int((b - 3) * 1000), b - 3)
+        e.feed.store.add("NSE_FO|2", 1.0, int((b + 2) * 1000), b + 2)
+        run(IST.localize(datetime(2026, 12, 31, 10, 5, 6)))
+        self.assertEqual(len(e.exits), 1)
+        self.assertIn("close 61", e.exits[0])
+
     def test_other_orders_untouched(self):
         e = self._engine(exit_rules.make_rule("tgt", "CANDLE", 90, 5))
         self.assertIsNone(e._touch_key(e.order_log[0]))

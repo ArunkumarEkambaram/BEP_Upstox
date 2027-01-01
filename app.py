@@ -1657,12 +1657,20 @@ def rule_dialog(title, kind, current, on_save, on_cancel=None, allow_none=False)
         if exit_rules.is_touch(current):
             ref_strike.set_value(cur_ref[0])
             ref_opt.set_value(cur_ref[1])
-        direction = ui.select({"above": "At or above", "below": "At or below"},
-                              value=(current or {}).get("dir") or "above", label="Touches").classes("w-full")
+        direction = ui.select(exit_rules.TOUCH_DIRS,
+                              value=exit_rules.norm_dir((current or {}).get("dir")), label="Touches").classes("w-full")
         direction.bind_visibility_from(typ, "value", lambda v: v == exit_rules.TOUCH)
         tf = ui.select({1: "1 Min", 3: "3 Min", 5: "5 Min"}, value=(current or {}).get("tf") or 5,
                        label="Time frame").classes("w-full")
         tf.bind_visibility_from(typ, "value", lambda v: v in ("CANDLE", "OTHER"))
+        tf_touch = ui.select({1: "1 Min", 3: "3 Min", 5: "5 Min"}, value=(current or {}).get("tf") or 5,
+                             label="Candle").classes("w-full")          # decision 116: a Close above / below touch
+
+        def sync_tf_touch(_=None):
+            tf_touch.set_visibility(typ.value == exit_rules.TOUCH and exit_rules.is_close_dir(direction.value))
+        typ.on_value_change(sync_tf_touch)
+        direction.on_value_change(sync_tf_touch)
+        sync_tf_touch()
         val = ui.number("Value", value=(current or {}).get("value") if cur_type != exit_rules.NONE else None,
                         min=0, step=0.05).classes("w-full")
         val.bind_visibility_from(typ, "value", lambda v: v != exit_rules.NONE)
@@ -1671,9 +1679,13 @@ def rule_dialog(title, kind, current, on_save, on_cancel=None, allow_none=False)
         def explain(_=None):
             side = "below" if kind == "sl" else "above"
             sign = "entry \u2212 value" if kind == "sl" else "entry + value"
-            hint.set_text({exit_rules.TOUCH: "Exit the whole trade at market the moment the OTHER strike's price touches "
-                                             "the value (no candle close). If it is already past the value, the exit "
-                                             "is at once.",
+            hint.set_text({exit_rules.TOUCH: ("Exit the whole trade at market when a candle of the OTHER strike "
+                                              f"CLOSES {direction.value[6:]} the value (candle = {tf_touch.value} min; "
+                                              "only candles closing after you set this count)."
+                                              if exit_rules.is_close_dir(direction.value) else
+                                              "Exit the whole trade at market the moment the OTHER strike's price "
+                                              "touches the value (no candle close). If it is already past the value, "
+                                              "the exit is at once."),
                            "OTHER": f"Exit when a {tf.value}-min candle of the OTHER strike CLOSES ABOVE the value (this "
                                     "option's own price does not decide; the exchange safety SL-M stays).",
                            "CANDLE": f"Exit when a {tf.value}-min candle CLOSES {side} the value (a wick does not exit).",
@@ -1684,6 +1696,8 @@ def rule_dialog(title, kind, current, on_save, on_cancel=None, allow_none=False)
                            }[typ.value])
         typ.on_value_change(explain)
         tf.on_value_change(explain)
+        direction.on_value_change(explain)
+        tf_touch.on_value_change(explain)
         explain()
 
         def save():
@@ -1700,7 +1714,7 @@ def rule_dialog(title, kind, current, on_save, on_cancel=None, allow_none=False)
                     return
                 on_save(exit_rules.make_rule(kind, exit_rules.TOUCH, float(val.value),
                                              ref={"strike": int(ref_strike.value), "opt": ref_opt.value},
-                                             direction=direction.value))
+                                             direction=direction.value, tf=tf_touch.value))
             elif typ.value == "OTHER":
                 if not ref_strike.value or float(ref_strike.value) <= 0:
                     ui.notify("Enter the other strike.", type="negative")
@@ -1977,7 +1991,7 @@ def card_state(r, order=None) -> str:
         p = r["pending"]
         if p.get("watch"):                                 # decision 114
             w = p["watch"]
-            return f"PENDING \u00b7 {w['strike']}{w['opt']} " + ("\u2264 " if p["dir"] == "below" else "\u2265 ") + f"{p['price']:g}"
+            return f"PENDING \u00b7 {w['strike']}{w['opt']} " + exit_rules.touch_text(p["dir"], p.get("tf")) + f"{p['price']:g}"
         return f"PENDING @ {p['price']:.2f} " + ("\u2193" if p["dir"] == "below" else "\u2191")
     if os_ == "sending":
         return "SENDING"
@@ -2716,7 +2730,7 @@ def entry_price_box(name, r, pending):
         p = r["pending"]
         if p.get("watch"):                                # decision 114: market order when another strike touches
             w = p["watch"]
-            ui.label(f"waits for {w['strike']}{w['opt']} " + ("\u2264 " if p["dir"] == "below" else "\u2265 ")
+            ui.label(f"waits for {w['strike']}{w['opt']} " + exit_rules.touch_text(p["dir"], p.get("tf"))
                      + f"{p['price']:g}").classes("text-sm font-bold text-amber-5")
             ui.label(f"market order \u00b7 armed {p['armed_at']}").classes("text-xs text-amber-5")
             return
@@ -2737,7 +2751,7 @@ def entry_price_box(name, r, pending):
         tg.on_value_change(mode_changed)
     w = r.get("entry_watch")
     if w:                                             # decision 114: market entry when another strike touches
-        ui.label(f"{w['strike']}{w['opt']} " + ("\u2264 " if w["dir"] == "below" else "\u2265 ") + f"{w['level']:g}") \
+        ui.label(f"{w['strike']}{w['opt']} " + exit_rules.touch_text(w["dir"], w.get("tf")) + f"{w['level']:g}") \
             .classes("text-lg font-bold text-amber-5")
         ui.label("market order when it touches, armed by \u26a1").classes("text-xs text-amber-5")
         return
@@ -3752,15 +3766,27 @@ def manual_form(name):
                          "option you buy: watch 25200 PE, buy 25200 CE).")
             w_dir_col, _ = lab("Touches")
             with w_dir_col:
-                w_dir = ui.select({"above": "At or above", "below": "At or below"}, value="above").classes("me-box me-wide") \
-                .tooltip("Other strike entry: the order goes in when the watched price reaches the level from below "
-                         "(At or above) or from above (At or below). If it is already past the level it goes at once.")
+                w_dir = ui.select(exit_rules.TOUCH_DIRS, value="above").classes("me-box me-wide") \
+                .tooltip("Other strike entry: At or above / At or below = the order goes in when the watched price "
+                         "reaches the level from below / above (at once if already past it). Close above / Close "
+                         "below = it goes in when a candle of the watched strike CLOSES past the level (candles "
+                         "closing after you press ⚡; the price touching the level inside the candle is not enough).")
+            w_tf_col, _ = lab("Candle")
+            with w_tf_col:
+                w_tf = ui.select({1: "1 min", 3: "3 min", 5: "5 min"}, value=5).classes("me-box") \
+                .tooltip("Close above / Close below: the candle size of the watched strike.")
+
+            def sync_w_tf(_e=None, w_tf_col=w_tf_col, w_dir=w_dir, mode=mode):
+                w_tf_col.set_visibility(mode.value == "other" and exit_rules.is_close_dir(w_dir.value))
+            w_dir.on_value_change(sync_w_tf)
+            mode.on_value_change(sync_w_tf)
             w_level_col, _ = lab("Level")
             with w_level_col:
                 w_level = ui.number(value=None, min=0, step=0.05).classes("me-box") \
                 .tooltip("Other strike entry: the price level of the watched option (e.g. 124.29).")
             for c in (w_strike_col, w_opt_col, w_dir_col, w_level_col):
                 c.bind_visibility_from(mode, "value", other_entry)
+            sync_w_tf()
 
             def trigger_set(_e=None, trigger=trigger, price=price):     # limit = trigger + gap, editable
                 if trigger.value:
@@ -3828,10 +3854,21 @@ def manual_form(name):
             tref_opt_col.bind_visibility_from(tgt_type, "value", touch)
             tdir_col, _ = lab("Touches")
             with tdir_col:
-                tgt_dir = ui.select({"above": "At or above", "below": "At or below"}, value="above").classes("me-box me-wide") \
-                .tooltip("OTHER STRIKE touch target: exit when that strike's price reaches the value from below "
-                         "(At or above) or from above (At or below). The moment it touches, no candle close.")
+                tgt_dir = ui.select(exit_rules.TOUCH_DIRS, value="above").classes("me-box me-wide") \
+                .tooltip("OTHER STRIKE touch target: At or above / At or below = exit the moment that strike's price "
+                         "reaches the value from below / above (no candle close). Close above / Close below = exit "
+                         "when a candle of that strike CLOSES past the value (candles closing after the order is placed).")
             tdir_col.bind_visibility_from(tgt_type, "value", touch)
+            ttf_col, _ = lab("Candle")
+            with ttf_col:
+                tgt_tf = ui.select({1: "1 min", 3: "3 min", 5: "5 min"}, value=5).classes("me-box") \
+                .tooltip("Close above / Close below: the candle size of the other strike.")
+
+            def sync_t_tf(_e=None):
+                ttf_col.set_visibility(touch(tgt_type.value) and exit_rules.is_close_dir(tgt_dir.value))
+            tgt_dir.on_value_change(sync_t_tf)
+            tgt_type.on_value_change(sync_t_tf)
+            sync_t_tf()
             rule_hint = ui.label("").classes("text-xs opacity-70 self-center")
             rule_hint.tooltip("The SL and Target rules that will be used for this order.")
 
@@ -3844,14 +3881,14 @@ def manual_form(name):
             return {"strike": tgt_ref_strike.value or strike.value, "opt": tgt_ref_opt.value}
 
         def form_rules_text(name=name, sl_type=sl_type, sl_val=sl_val, tgt_type=tgt_type, tgt_val=tgt_val,
-                            form_ref=form_ref, form_tref=form_tref, tgt_dir=tgt_dir):
+                            form_ref=form_ref, form_tref=form_tref, tgt_dir=tgt_dir, tgt_tf=tgt_tf):
             cfg = config.AUTO_ORDER[name]
             t_type, t_val = engine.default_target(name, "manual")
             out = []
             for what, kind, typ, val, dflt in (("SL", "sl", sl_type, sl_val, f"Setup {cfg['sl']:g} {cfg['sl_type']}"),
                                                 ("Target", "tgt", tgt_type, tgt_val, f"Setup {t_val:g} {t_type}")):
                 try:
-                    rule = (exit_rules.form_rule(kind, typ.value, val.value, form_tref(), tgt_dir.value)
+                    rule = (exit_rules.form_rule(kind, typ.value, val.value, form_tref(), tgt_dir.value, tgt_tf.value)
                             if kind == "tgt" else exit_rules.form_rule(kind, typ.value, val.value, form_ref()))
                     out.append(f"{what}: " + (exit_rules.describe(rule) if rule else dflt))
                 except ValueError:
@@ -3877,7 +3914,7 @@ def manual_form(name):
                 val.set_text(lbl)
             rule_hint.set_text(form_rules_text())
         for el in (sl_type, sl_val, tgt_type, tgt_val, ref_strike, ref_opt, strike, tgt_ref_strike, tgt_ref_opt,
-                   tgt_dir):
+                   tgt_dir, tgt_tf):
             el.on_value_change(rule_labels)
 
         live = {"key": None, "bep": None, "ltp": None, "busy": False}   # what the LTP / BEP labels show
@@ -3945,14 +3982,14 @@ def manual_form(name):
                         (price, "price"), (sl_type, "sl_type"), (sl_val, "sl_val"), (tgt_type, "tgt_type"),
                         (tgt_val, "tgt_val"), (ref_strike, "ref_strike"), (ref_opt, "ref_opt"),
                         (tgt_ref_strike, "tgt_ref_strike"), (tgt_ref_opt, "tgt_ref_opt"), (tgt_dir, "tgt_dir"),
-                        (w_strike, "w_strike"), (w_opt, "w_opt"), (w_dir, "w_dir"), (w_level, "w_level")):
+                        (tgt_tf, "tgt_tf"), (w_tf, "w_tf"), (w_strike, "w_strike"), (w_opt, "w_opt"), (w_dir, "w_dir"), (w_level, "w_level")):
             page_memory.keep(el, mem, key)
         rule_labels()
         opt.on_value_change(get_ltp)
 
         def validated(name=name, step=step, strike=strike, opt=opt, lots=lots, mode=mode, price=price,
                       trigger=trigger, sl_type=sl_type, sl_val=sl_val, tgt_type=tgt_type, tgt_val=tgt_val,
-                      product=product, form_ref=form_ref, form_tref=form_tref, tgt_dir=tgt_dir,
+                      product=product, form_ref=form_ref, form_tref=form_tref, tgt_dir=tgt_dir, tgt_tf=tgt_tf, w_tf=w_tf,
                       w_strike=w_strike, w_opt=w_opt, w_dir=w_dir, w_level=w_level):
             try:
                 k, q = int(strike.value), int(lots.value)
@@ -3974,7 +4011,7 @@ def manual_form(name):
                 if lvl <= 0 or ws <= 0 or ws % step:
                     ui.notify(f"Level must be above 0; the watch strike a multiple of {step}.", type="negative")
                     return None
-                watch = {"strike": ws, "opt": w_opt.value, "level": lvl, "dir": w_dir.value}
+                watch = {"strike": ws, "opt": w_opt.value, "level": lvl, "dir": w_dir.value, "tf": w_tf.value}
             if mode.value == "stoplimit":
                 try:
                     t = float(trigger.value)
@@ -3995,7 +4032,7 @@ def manual_form(name):
                 return None
             try:                                      # SL / Target on the form; Default = Setup (None)
                 sl = exit_rules.form_rule("sl", sl_type.value, sl_val.value, form_ref())
-                tgt = exit_rules.form_rule("tgt", tgt_type.value, tgt_val.value, form_tref(), tgt_dir.value)
+                tgt = exit_rules.form_rule("tgt", tgt_type.value, tgt_val.value, form_tref(), tgt_dir.value, tgt_tf.value)
             except ValueError as ex:
                 ui.notify(str(ex), type="negative")
                 return None

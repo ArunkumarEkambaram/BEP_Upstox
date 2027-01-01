@@ -1334,8 +1334,8 @@ class Engine:
         r = self.watches[name].add_manual(strike, opt, lots, entry_price, _now(), mode, trigger, **extra)
         rules = "".join(f", {w} {exit_rules.describe(x)}" for w, x in (("SL", sl), ("Target", tgt)) if x)
         self.log(f"{name} Manual Entry added: {strike}{opt}, {lots} lot(s), "
-                 + (f"market when {watch['strike']}{watch['opt']} touches {float(watch['level']):g} "
-                    f"({'at or below' if watch.get('dir') == 'below' else 'at or above'})" if watch else
+                 + (f"market when {watch['strike']}{watch['opt']} {exit_rules.touch_text(watch.get('dir'), watch.get('tf'))}"
+                    f"{float(watch['level']):g}" if watch else
                     f"STOP-LIMIT trigger {trigger:.2f} limit {entry_price:.2f}" if mode == "limit" and trigger else
                     f"LIMIT at {entry_price:.2f}" if mode == "limit" else
                     f"entry at {entry_price:.2f}" if entry_price else "market") + rules
@@ -1377,14 +1377,25 @@ class Engine:
         if w:
             wk = (name, int(w["strike"]), w["opt"])
             self.watch_form_option(name, wk[1], wk[2])
-            r.update(pending={"price": w["level"], "dir": w["dir"], "armed_at": _stamp(),
-                              "watch": {"strike": wk[1], "opt": wk[2]}}, order_status="PENDING")
+            pend = {"price": w["level"], "dir": w["dir"], "armed_at": _stamp(),
+                    "watch": {"strike": wk[1], "opt": wk[2]}}
+            if exit_rules.is_close_dir(w["dir"]):        # decision 116: only candles closing after now count
+                pend["tf"] = int(w.get("tf") or 5)
+                b = self._candle_bucket(_now(), pend["tf"])
+                if b:
+                    pend["_cc"] = b.isoformat()
+            r.update(pending=pend, order_status="PENDING")
             cw.save()
             what = f"{r['strike']}{r['opt']}"
-            self.log(f"{name} {what}: entry ARMED - market order when {wk[1]}{wk[2]} touches {w['level']:g} "
-                     f"({'at or below' if w['dir'] == 'below' else 'at or above'}; now {self.option_ltp.get(wk, '--')}).")
+            if pend.get("tf"):
+                how = f"a {pend['tf']}m candle closes {w['dir'][6:]} {w['level']:g}"
+            else:
+                how = f"touches {w['level']:g} ({'at or below' if w['dir'] == 'below' else 'at or above'})"
+            self.log(f"{name} {what}: entry ARMED - market order when {wk[1]}{wk[2]} {how} "
+                     f"(now {self.option_ltp.get(wk, '--')}).")
             self.bump("watch")
-            return True, f"{what}: waiting for {wk[1]}{wk[2]} {'<=' if w['dir'] == 'below' else '>='} {w['level']:g}"
+            return True, f"{what}: waiting for {wk[1]}{wk[2]} " + (how if pend.get("tf") else
+                                                                  f"{'<=' if w['dir'] == 'below' else '>='} {w['level']:g}")
         price = r.get("entry_price")
         if not price:
             return False, "Set an entry price first."
@@ -1498,6 +1509,38 @@ class Engine:
         self.bump("watch")
         return True
 
+    def _candle_bucket(self, now, tf):
+        """Start of the latest candle of `tf` minutes that has already closed at `now` (candles from 09:15), or None."""
+        s0 = now.replace(hour=exit_rules.SESSION_START.hour, minute=exit_rules.SESSION_START.minute, second=0,
+                         microsecond=0)
+        mins = int((now - s0).total_seconds() // 60)
+        return s0 + timedelta(minutes=(mins // tf) * tf) if mins >= tf else None
+
+    def _candle_close_hit(self, holder, name, key, level, direction, tf, label):
+        """Decision 116: did a candle of `tf` minutes of the OTHER strike `key` CLOSE above / below `level`? Returns
+        (hit, close). Each candle is judged once, from the live feed (the last trade before its end); only candles
+        that close AFTER the rule was first seen count (holder["_cc"] = the last candle already judged). A candle the
+        feed did not see is skipped with one Log line."""
+        now = _now()
+        b = self._candle_bucket(now, tf)
+        if b is None:
+            return False, None
+        stamp = b.isoformat()
+        if not holder.get("_cc"):
+            holder["_cc"] = stamp                        # armed / seen now: earlier candles do not count
+            return False, None
+        if holder["_cc"] == stamp:
+            return False, None
+        ik = getattr(self, "option_ik", {}).get(key)
+        fs, close = self.feed.close_at(ik, b.timestamp()) if ik else ("none", None)
+        if fs == "wait":
+            return False, None
+        holder["_cc"] = stamp
+        if fs != "ok":
+            self.log(f"{label}: no feed close for {key[1]}{key[2]} at {b.strftime('%H:%M')} - that candle is skipped.")
+            return False, None
+        return exit_rules.candle_hit(direction, level, close), close
+
     def _watch_price(self, name, w):
         """Live price of the strike a pending entry waits on (decision 114): feed trade, else the 2 s LTP batch."""
         key = (name, int(w["strike"]), w["opt"])
@@ -1524,17 +1567,26 @@ class Engine:
                     continue
                 w = p.get("watch")
                 ltp = self.row_live_ltp(name, r)
-                seen = self._watch_price(name, w) if w else ltp          # decision 114: the OTHER strike's price
-                if seen is None:
-                    if w and not r.get("_watchwarn"):
-                        r["_watchwarn"] = True
-                        self.log(f"{name} {r['strike']}{r['opt']}: no live price for {w['strike']}{w['opt']} yet "
-                                 "(the entry cannot decide).")
-                    continue
-                if (p["dir"] == "below" and seen <= p["price"]) or (p["dir"] == "above" and seen >= p["price"]):
+                closed = bool(w) and exit_rules.is_close_dir(p.get("dir"))     # decision 116: a candle close
+                if closed:
+                    hit, seen = self._candle_close_hit(
+                        p, name, (name, int(w["strike"]), w["opt"]), p["price"], p["dir"], int(p.get("tf") or 5),
+                        f"{name} {r['strike']}{r['opt']}")
+                else:
+                    seen = self._watch_price(name, w) if w else ltp      # decision 114: the OTHER strike's price
+                    if seen is None:
+                        if w and not r.get("_watchwarn"):
+                            r["_watchwarn"] = True
+                            self.log(f"{name} {r['strike']}{r['opt']}: no live price for {w['strike']}{w['opt']} yet "
+                                     "(the entry cannot decide).")
+                        continue
+                    hit = (p["dir"] == "below" and seen <= p["price"]) or (p["dir"] == "above" and seen >= p["price"])
+                if hit:
                     arrow = "\u2193" if p["dir"] == "below" else "\u2191"
                     if w:
-                        note = (f"Entry: {w['strike']}{w['opt']} touched {p['price']:g} ({seen:.2f}) "
+                        note = (f"Entry: {w['strike']}{w['opt']} {int(p.get('tf') or 5)}m candle closed "
+                                f"{p['dir'][6:]} {p['price']:g} ({seen:.2f}) (armed {p['armed_at']})" if closed else
+                                f"Entry: {w['strike']}{w['opt']} touched {p['price']:g} ({seen:.2f}) "
                                 f"(armed {p['armed_at']})")
                     else:
                         note = f"Entry at price {p['price']:.2f} {arrow} hit, LTP {ltp:.2f} (armed {p['armed_at']})"
@@ -1740,25 +1792,34 @@ class Engine:
                     or self.squared_off(o) or st.get("mode") != config.BROKER_MODE:
                 continue
             rule = exit_rules.parse(o.get("c_tgt"))
-            ik = getattr(self, "option_ik", {}).get(key)
-            v = self.feed.ltp(ik) if ik else None
-            if v is None:
-                v = self.option_ltp.get(key)
-            if v is None:
-                if not o.get("_touchwarn"):
-                    o["_touchwarn"] = True
-                    self.log(f"{o['index']} {o['strike']}{o['opt']}: no live price for {key[1]}{key[2]} yet "
-                             "(the other-strike target cannot decide).")
-                continue
-            if not exit_rules.touch_hit(rule, v):
-                continue
+            if exit_rules.is_close_dir(rule.get("dir")):   # decision 116: a candle of the other strike closes past it
+                hit, v = self._candle_close_hit(o, key[0], key, rule["value"], rule["dir"], int(rule.get("tf") or 5),
+                                                f"{o['index']} {o['strike']}{o['opt']} target")
+                if not hit:
+                    continue
+            else:
+                ik = getattr(self, "option_ik", {}).get(key)
+                v = self.feed.ltp(ik) if ik else None
+                if v is None:
+                    v = self.option_ltp.get(key)
+                if v is None:
+                    if not o.get("_touchwarn"):
+                        o["_touchwarn"] = True
+                        self.log(f"{o['index']} {o['strike']}{o['opt']}: no live price for {key[1]}{key[2]} yet "
+                                 "(the other-strike target cannot decide).")
+                    continue
+                if not exit_rules.touch_hit(rule, v):
+                    continue
             own = self.option_ltp.get(self._opt_key(o))
             ik_own = st.get("ik") or o.get("ik")
             v_own = self.feed.ltp(ik_own) if ik_own else None
             own = v_own if v_own is not None else own
-            reason = f"Target on {key[1]}{key[2]} ({v:g})"
+            closed = exit_rules.is_close_dir(rule.get("dir"))
+            reason = f"Target on {key[1]}{key[2]} ({'close ' if closed else ''}{v:g})"
             self._apply_custom_exit(o, (own if own is not None else 0, _now().strftime("%H:%M:%S"), reason),
-                                    how=f" [{key[1]}{key[2]} touched {float(rule['value']):g}]")
+                                    how=f" [{key[1]}{key[2]} " + (f"{rule.get('tf') or 5}m candle closed "
+                                                                  f"{rule['dir'][6:]} " if closed else "touched ")
+                                    + f"{float(rule['value']):g}]")
             self._rewrite_orders_file()
             self.bump("orders", "watch")
 
