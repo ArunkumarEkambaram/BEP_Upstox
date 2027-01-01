@@ -459,14 +459,14 @@ def root():
         # the bar; one 👁 shared with the Dashboard P&L card
         with ui.row().classes("items-center no-wrap gap-2 gt-xs"):
             with ui.row().classes("items-center no-wrap gap-1 bep-hchip rounded px-2 py-1"):
-                pl_day_tag = ui.label("Today").classes("text-xs opacity-70")
+                pl_day_tag = ui.label("Today").classes("text-xs opacity-70 whitespace-nowrap").style("min-width:62px")
                 pl_day = ui.label("--").classes("text-sm font-bold tabular-nums text-right whitespace-nowrap") \
-                    .style("min-width:92px")
+                    .style("min-width:104px")
                 pl_day_tip = ui.tooltip("").classes("whitespace-pre-line")
             with ui.row().classes("items-center no-wrap gap-1 bep-hchip rounded px-2 py-1") as pl_open_chip:
-                pl_open_tag = ui.label("Open").classes("text-xs opacity-70 whitespace-nowrap")
+                pl_open_tag = ui.label("Open").classes("text-xs opacity-70 whitespace-nowrap").style("min-width:92px")
                 pl_open = ui.label("--").classes("text-sm font-bold tabular-nums text-right whitespace-nowrap") \
-                    .style("min-width:92px")
+                    .style("min-width:104px")
                 pl_open_tip = ui.tooltip("").classes("whitespace-pre-line")
             with ui.button(icon="visibility", on_click=lambda: toggle_pnl_hidden(), color=None) \
                     .props("flat round dense size=sm") as pl_eye:
