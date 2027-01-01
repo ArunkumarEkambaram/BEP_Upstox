@@ -160,5 +160,83 @@ class CloseTest(EntryTest):
         self.assertIsNone(exit_rules.form_rule("tgt", "OTHERTOUCH", 60, {"strike": 1, "opt": "PE"}, "below")["tf"])
 
 
+class LateCloseTest(CloseTest):
+    """Decision 120: a close 5+ points past the level waits for the price to come back (user's example: watch
+    25200 CE, Close above 140, buy 25200 PE)."""
+    KEY = ("NIFTY", 25200, "CE")
+
+    def _late(self, e, cw, direction="close_above", level=140.0, late=5, pull=2):
+        r = cw.add_manual(25200, "PE", 1, watch={"strike": 25200, "opt": "CE", "level": level, "dir": direction,
+                                                 "tf": 5, "late": late, "pull": pull})
+        with self._at(e, 10, 2):
+            e.arm_watch_entry("NIFTY", r["id"])
+        return r
+
+    def _close(self, e, price, hm):
+        b = engine_mod.market_utils.IST.localize(__import__("datetime").datetime(2027, 1, 1, *hm)).timestamp()
+        e.feed = market_feed.MarketFeed(e.log, clock=lambda: b + 5)
+        e.feed.connected, e.feed.last_msg = True, b + 5
+        e.feed.store.add("NSE_FO|3", 100.0, int((b - 400) * 1000), b - 400)
+        e.feed.store.add("NSE_FO|3", price, int((b - 3) * 1000), b - 3)
+        e.feed.store.add("NSE_FO|3", price, int((b + 2) * 1000), b + 2)
+        e.option_ik = {self.KEY: "NSE_FO|3"}
+
+    def _run(self, e, hm):
+        with self._at(e, *hm):
+            asyncio.run(e.check_pending_entries())
+
+    def test_close_under_the_late_limit_fires_at_once(self):
+        e, cw = self._engine()
+        self._late(e, cw)
+        self._close(e, 144.9, (10, 5))                        # 4.9 past 140: buy now
+        self._run(e, (10, 5, 6))
+        self.assertEqual(len(e.placed), 1)
+
+    def test_late_close_waits_for_the_pullback(self):
+        e, cw = self._engine()
+        r = self._late(e, cw)
+        self._close(e, 146.0, (10, 5))                        # 6 past 140: too late, wait for 142 or lower
+        self._run(e, (10, 5, 6))
+        self.assertEqual(e.placed, [])
+        self.assertEqual(r["pending"]["wait"]["to"], 142.0)
+        self.assertIn("waiting for \u2264 142", common_watch.CommonWatch.status_text(r))
+        e.option_ltp[self.KEY] = 143.0
+        self._run(e, (10, 6))
+        self.assertEqual(e.placed, [])
+        e.option_ltp[self.KEY] = 130.0                        # far below the level still buys (at or below 142)
+        e.feed = market_feed.MarketFeed(e.log)
+        self._run(e, (10, 7))
+        self.assertEqual(len(e.placed), 1)
+        self.assertIn("came back to 130.00", e.placed[0][1])
+
+    def test_close_below_mirror_and_off_switch(self):
+        e, cw = self._engine()
+        r = self._late(e, cw, "close_below")
+        self._close(e, 134.0, (10, 5))                        # 6 below 140: wait for 138 or higher
+        self._run(e, (10, 5, 6))
+        self.assertEqual(r["pending"]["wait"]["to"], 138.0)
+        e.option_ltp[self.KEY] = 137.0
+        self._run(e, (10, 6))
+        self.assertEqual(e.placed, [])
+        e.option_ltp[self.KEY] = 138.0
+        e.feed = market_feed.MarketFeed(e.log)
+        self._run(e, (10, 7))
+        self.assertEqual(len(e.placed), 1)
+        e2, cw2 = self._engine()
+        self._late(e2, cw2, late=0)                           # 0 = off: always at once
+        self._close(e2, 160.0, (10, 5))
+        self._run(e2, (10, 5, 6))
+        self.assertEqual(len(e2.placed), 1)
+
+    def test_helpers(self):
+        import exit_rules
+        self.assertTrue(exit_rules.is_late("close_above", 140, 145, 5))
+        self.assertFalse(exit_rules.is_late("close_above", 140, 144.99, 5))
+        self.assertTrue(exit_rules.is_late("close_below", 140, 135, 5))
+        self.assertFalse(exit_rules.is_late("above", 140, 150, 5))
+        self.assertTrue(exit_rules.pull_hit("close_above", 140, 2, 142))
+        self.assertFalse(exit_rules.pull_hit("close_above", 140, 2, 142.05))
+
+
 if __name__ == "__main__":
     unittest.main()

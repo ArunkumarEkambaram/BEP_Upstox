@@ -62,6 +62,35 @@ def candle_hit(direction, level, close) -> bool:
     return float(close) < float(level) if d == "close_below" else float(close) > float(level)
 
 
+def pull_level(direction, level, pull) -> float:
+    """Decision 120: where the watched price must come back to after a LATE close: level + pull for Close above,
+    level - pull for Close below."""
+    return round(float(level) + float(pull or 0), 2) if norm_dir(direction) == "close_above" \
+        else round(float(level) - float(pull or 0), 2)
+
+
+def is_late(direction, level, close, late) -> bool:
+    """A close that is `late` points or more beyond the level (late 0 / empty = the rule is off)."""
+    try:
+        late = float(late or 0)
+    except (TypeError, ValueError):
+        return False
+    if late <= 0 or close is None:
+        return False
+    d = norm_dir(direction)
+    if d == "close_above":
+        return float(close) - float(level) >= late
+    return d == "close_below" and float(level) - float(close) >= late
+
+
+def pull_hit(direction, level, pull, price) -> bool:
+    """The watched live price is back at the pull level: at or below it (Close above), at or above it (Close below)."""
+    if price is None:
+        return False
+    to = pull_level(direction, level, pull)
+    return float(price) <= to if norm_dir(direction) == "close_above" else float(price) >= to
+
+
 def make_rule(kind: str, rtype: str, value: float, tf=None, set_at: str = "", custom: bool = True, ref=None,
               direction: str = "above") -> dict:
     """ref (decision 96, SL only): {"strike": 25500, "opt": "PE"} = a CANDLE SL that watches ANOTHER strike: exit when

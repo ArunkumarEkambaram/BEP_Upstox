@@ -1399,6 +1399,8 @@ class Engine:
                     "watch": {"strike": wk[1], "opt": wk[2]}}
             if exit_rules.is_close_dir(w["dir"]):        # decision 116: only candles closing after now count
                 pend["tf"] = int(w.get("tf") or 5)
+                pend["late"] = float(w.get("late") or 0)         # decision 120: 0 = off
+                pend["pull"] = float(w.get("pull") if w.get("pull") is not None else 2)
                 b = self._candle_bucket(_now(), pend["tf"])
                 if b:
                     pend["_cc"] = b.isoformat()
@@ -1586,10 +1588,26 @@ class Engine:
                 w = p.get("watch")
                 ltp = self.row_live_ltp(name, r)
                 closed = bool(w) and exit_rules.is_close_dir(p.get("dir"))     # decision 116: a candle close
-                if closed:
+                waiting = closed and bool(p.get("wait"))                  # decision 120: late close, wait for the pullback
+                if waiting:
+                    seen = self._watch_price(name, w)
+                    hit = exit_rules.pull_hit(p["dir"], p["price"], p.get("pull"), seen)
+                elif closed:
                     hit, seen = self._candle_close_hit(
                         p, name, (name, int(w["strike"]), w["opt"]), p["price"], p["dir"], int(p.get("tf") or 5),
                         f"{name} {r['strike']}{r['opt']}")
+                    if hit and exit_rules.is_late(p["dir"], p["price"], seen, p.get("late")):
+                        to = exit_rules.pull_level(p["dir"], p["price"], p.get("pull"))
+                        p["wait"] = {"close": round(float(seen), 2), "to": to, "at": _stamp()}
+                        msg = (f"{name} {r['strike']}{r['opt']}: {w['strike']}{w['opt']} closed {seen:g} "
+                               f"({abs(float(seen) - float(p['price'])):g} pts past {p['price']:g}) - too late, waiting "
+                               f"for it to come back to {'at or below' if p['dir'] == 'close_above' else 'at or above'} "
+                               f"{to:g} before buying.")
+                        self.log(msg)
+                        self.notify(msg, "info", f"{name} entry {r['strike']}{r['opt']}")
+                        self.watches[name].save()
+                        self.bump("watch")
+                        hit = False
                 else:
                     seen = self._watch_price(name, w) if w else ltp      # decision 114: the OTHER strike's price
                     if seen is None:
@@ -1602,7 +1620,9 @@ class Engine:
                 if hit:
                     arrow = "\u2193" if p["dir"] == "below" else "\u2191"
                     if w:
-                        note = (f"Entry: {w['strike']}{w['opt']} {int(p.get('tf') or 5)}m candle closed "
+                        note = (f"Entry: {w['strike']}{w['opt']} closed {p['wait']['close']:g} (late), came back to "
+                                f"{seen:.2f} (pullback level {p['wait']['to']:g}) (armed {p['armed_at']})" if waiting else
+                                f"Entry: {w['strike']}{w['opt']} {int(p.get('tf') or 5)}m candle closed "
                                 f"{p['dir'][6:]} {p['price']:g} ({seen:.2f}) (armed {p['armed_at']})" if closed else
                                 f"Entry: {w['strike']}{w['opt']} touched {p['price']:g} ({seen:.2f}) "
                                 f"(armed {p['armed_at']})")
@@ -1772,6 +1792,8 @@ class Engine:
                 p = r.get("pending") or {}
                 w = p.get("watch") if r.get("order_status") == "PENDING" else None
                 v = self._watch_price(name, w) if w else None
+                if p.get("wait") and exit_rules.pull_hit(p["dir"], p["price"], p.get("pull"), v):
+                    return True                                # decision 120: back at the pullback level
                 if v is not None and ((p["dir"] == "below" and v <= p["price"]) or (p["dir"] == "above" and v >= p["price"])):
                     return True
         return False

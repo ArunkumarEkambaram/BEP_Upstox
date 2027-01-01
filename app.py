@@ -2036,6 +2036,10 @@ def card_state(r, order=None) -> str:
         return "EXPIRED"
     if os_ == "PENDING" and r.get("pending"):
         p = r["pending"]
+        if p.get("watch") and p.get("wait"):               # decision 120: closed too far past, waits for the pullback
+            w = p["watch"]
+            return f"PENDING \u00b7 waiting {w['strike']}{w['opt']} " + ("\u2264 " if p["dir"] == "close_above" else "\u2265 ") \
+                + f"{p['wait']['to']:g}"
         if p.get("watch"):                                 # decision 114
             w = p["watch"]
             return f"PENDING \u00b7 {w['strike']}{w['opt']} " + exit_rules.touch_text(p["dir"], p.get("tf")) + f"{p['price']:g}"
@@ -2777,6 +2781,13 @@ def entry_price_box(name, r, pending):
         p = r["pending"]
         if p.get("watch"):                                # decision 114: market order when another strike touches
             w = p["watch"]
+            if p.get("wait"):                              # decision 120: late close, waiting for the pullback
+                sign = "\u2264 " if p["dir"] == "close_above" else "\u2265 "
+                ui.label(f"{w['strike']}{w['opt']} closed {p['wait']['close']:g}: too far past {p['price']:g}") \
+                    .classes("text-sm font-bold text-amber-5")
+                ui.label(f"waiting for it to come back to {sign}{p['wait']['to']:g}, then market order") \
+                    .classes("text-xs text-amber-5")
+                return
             ui.label(f"waits for {w['strike']}{w['opt']} " + exit_rules.touch_text(p["dir"], p.get("tf"))
                      + f"{p['price']:g}").classes("text-sm font-bold text-amber-5")
             ui.label(f"market order \u00b7 armed {p['armed_at']}").classes("text-xs text-amber-5")
@@ -3824,9 +3835,23 @@ def manual_form(name):
                 .tooltip("Close above / Close below: the candle size of the watched strike.")
 
             def sync_w_tf(_e=None, w_tf_col=w_tf_col, w_dir=w_dir, mode=mode):
-                w_tf_col.set_visibility(mode.value == "other" and exit_rules.is_close_dir(w_dir.value))
+                close = mode.value == "other" and exit_rules.is_close_dir(w_dir.value)
+                w_tf_col.set_visibility(close)
+                w_late_col.set_visibility(close)
+                w_pull_col.set_visibility(close)
             w_dir.on_value_change(sync_w_tf)
             mode.on_value_change(sync_w_tf)
+            w_late_col, _ = lab("Late close (pts)")
+            with w_late_col:
+                w_late = ui.number(value=5, min=0, step=1, format="%.0f").classes("me-box") \
+                .tooltip("Close above / Close below: if the candle closes this many points or more past the level "
+                         "(default 5), the order is NOT bought at once. It waits for the watched price to come back "
+                         "near the level (next box). 0 = off: always buy at once.")
+            w_pull_col, _ = lab("Wait to (pts)")
+            with w_pull_col:
+                w_pull = ui.number(value=2, min=0, step=1, format="%.0f").classes("me-box") \
+                .tooltip("After a late close: buy when the watched price is at or below level + this (Close above; "
+                         "140 + 2 = 142) or at or above level - this (Close below). Default 2.")
             w_level_col, _ = lab("Level")
             with w_level_col:
                 w_level = ui.number(value=None, min=0, step=0.05).classes("me-box") \
@@ -4029,14 +4054,14 @@ def manual_form(name):
                         (price, "price"), (sl_type, "sl_type"), (sl_val, "sl_val"), (tgt_type, "tgt_type"),
                         (tgt_val, "tgt_val"), (ref_strike, "ref_strike"), (ref_opt, "ref_opt"),
                         (tgt_ref_strike, "tgt_ref_strike"), (tgt_ref_opt, "tgt_ref_opt"), (tgt_dir, "tgt_dir"),
-                        (tgt_tf, "tgt_tf"), (w_tf, "w_tf"), (w_strike, "w_strike"), (w_opt, "w_opt"), (w_dir, "w_dir"), (w_level, "w_level")):
+                        (tgt_tf, "tgt_tf"), (w_tf, "w_tf"), (w_late, "w_late"), (w_pull, "w_pull"), (w_strike, "w_strike"), (w_opt, "w_opt"), (w_dir, "w_dir"), (w_level, "w_level")):
             page_memory.keep(el, mem, key)
         rule_labels()
         opt.on_value_change(get_ltp)
 
         def validated(name=name, step=step, strike=strike, opt=opt, lots=lots, mode=mode, price=price,
                       trigger=trigger, sl_type=sl_type, sl_val=sl_val, tgt_type=tgt_type, tgt_val=tgt_val,
-                      product=product, form_ref=form_ref, form_tref=form_tref, tgt_dir=tgt_dir, tgt_tf=tgt_tf, w_tf=w_tf,
+                      product=product, form_ref=form_ref, form_tref=form_tref, tgt_dir=tgt_dir, tgt_tf=tgt_tf, w_tf=w_tf, w_late=w_late, w_pull=w_pull,
                       w_strike=w_strike, w_opt=w_opt, w_dir=w_dir, w_level=w_level):
             try:
                 k, q = int(strike.value), int(lots.value)
@@ -4058,7 +4083,8 @@ def manual_form(name):
                 if lvl <= 0 or ws <= 0 or ws % step:
                     ui.notify(f"Level must be above 0; the watch strike a multiple of {step}.", type="negative")
                     return None
-                watch = {"strike": ws, "opt": w_opt.value, "level": lvl, "dir": w_dir.value, "tf": w_tf.value}
+                watch = {"strike": ws, "opt": w_opt.value, "level": lvl, "dir": w_dir.value, "tf": w_tf.value,
+                         "late": w_late.value or 0, "pull": 2 if w_pull.value is None else w_pull.value}
             if mode.value == "stoplimit":
                 try:
                     t = float(trigger.value)

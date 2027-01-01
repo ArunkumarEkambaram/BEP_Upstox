@@ -182,6 +182,8 @@ class CommonWatch:
                                   "level": round(float(watch["level"]), 2), "dir": d}
             if d.startswith("close"):
                 row["entry_watch"]["tf"] = int(watch.get("tf") or 5)
+                row["entry_watch"]["late"] = max(0.0, float(watch.get("late") or 0))      # decision 120
+                row["entry_watch"]["pull"] = max(0.0, float(watch.get("pull") if watch.get("pull") is not None else 2))
         if sl:                                   # SL / Target typed on the form (user, 8 Dec); None = Setup default
             row["c_sl"] = sl
         if tgt:
@@ -839,8 +841,15 @@ class CommonWatch:
         if r.get("order_status") == "PENDING" and p:
             arrow = "\u2193" if p["dir"] == "below" else "\u2191"
             w = p.get("watch")
-            text += (f" \u00b7 Pending entry: {w['strike']}{w['opt']} " + exit_rules.touch_text(p["dir"], p.get("tf")) + f"{p['price']:.2f}"
-                     if w else f" \u00b7 Pending entry @ {p['price']:.2f} {arrow}")
+            if w and p.get("wait"):                          # decision 120: late close, waiting for the pullback
+                sign = "\u2264" if p["dir"] == "close_above" else "\u2265"
+                text += (f" \u00b7 Pending entry: {w['strike']}{w['opt']} closed {p['wait']['close']:g}, waiting for "
+                         f"{sign} {p['wait']['to']:g}")
+            elif w:
+                text += f" \u00b7 Pending entry: {w['strike']}{w['opt']} " + exit_rules.touch_text(p["dir"], p.get("tf")) \
+                        + f"{p['price']:.2f}"
+            else:
+                text += f" \u00b7 Pending entry @ {p['price']:.2f} {arrow}"
         if r.get("expired"):                                # Engine.expire_cards (user, 1 Dec)
             text += f" \u00b7 expired {str(r['expired'])[:5]}: {r.get('expire_why') or 'not placed in time'}"
         return text
