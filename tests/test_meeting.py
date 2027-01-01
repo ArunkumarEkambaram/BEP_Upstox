@@ -125,6 +125,7 @@ class EngineMeetingTest(unittest.TestCase):
         self.assertEqual(st["strikes"], [25000 - step, 25000, 25000 + step])
         self.assertEqual(len([r for r in st["log"] if r["strike"] == 25000]), 1)
         self.assertEqual(st["summary"][1]["trend"], "down")
+        self.assertEqual(e.srlevels["NIFTY"]["since"], {25000 - step: "", 25000: "", 25000 + step: ""})   # all from the open
 
         config.MEETING_STRIKES = 2                       # decision 103: more strikes each side, same day's ATM
         mapping.update({k: {"CE": "x|CE", "PE": "x|PE"} for k in (25000 - 2 * step, 25000 + 2 * step)})
@@ -149,7 +150,7 @@ class EngineMeetingTest(unittest.TestCase):
         e.connected, e.client = True, None
         e.monitors = {"NIFTY": type("M", (), {"expiry": "2026-12-31"})()}
         e.meeting, e._meeting_slot, e.srlevels = {}, {}, {}
-        e._sr_old = {"NIFTY": {"day": "2026-12-30", "atms": set(), "seeded": True, "raw": {}}}
+        e._sr_old = {"NIFTY": {"day": "2026-12-30", "atms": {}, "seeded": True, "raw": {}}}
         e._meeting_strikes = {"NIFTY": ("2026-12-30", 25000)}
         e.option_ltp, e.active, e.bump = {}, (lambda: ["NIFTY"]), (lambda *k: None)
         async def io_bound(fn, *a):
@@ -178,8 +179,24 @@ class OldStrikesTest(unittest.TestCase):
     def test_atms_today(self):
         import meeting
         c = [[f"2027-01-01T09:{15 + i}:00+05:30", p, p, p, p, 0, 0] for i, p in enumerate([25190, 25230, 25236, 25280, 25290])]
-        self.assertEqual(meeting.atms_today(c[::-1], 50, 10), [25200, 25250, 25300])
-        self.assertEqual(meeting.atms_today([], 50, 10), [])
+        atms = meeting.atms_today(c[::-1], 50, 10)
+        self.assertEqual(atms, {25200: "09:15", 25250: "09:18", 25300: "09:20"})
+        self.assertEqual(meeting.atms_today([], 50, 10), {})
+        since = [meeting.in_range_since(atms, k, 50, 1) for k in (25150, 25250, 25300, 25350, 25600)]
+        self.assertEqual(since, ["", "", "09:18", "09:20", ""])        # "" = in range from the open (or never)
+
+    def test_status_says_when_a_strike_came_in_range(self):
+        import ast
+        from pathlib import Path
+        import sr_levels
+        tree = ast.parse((Path(__file__).resolve().parent.parent / "app.py").read_text(encoding="utf-8"))   # app.py starts the server on import
+        ns = {"sr_levels": sr_levels}
+        fn = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "sr_rows"]
+        exec(compile(ast.Module(body=fn, type_ignores=[]), "app.py", "exec"), ns)
+        row = {"strike": 25400, "opt": "PE", "kind": "R", "role": "R", "status": "Holding", "at": "", "price": 252.15, "touches": 3,
+               "last": "09:30", "hits": [("09:20", 252.4)], "ltp": None, "agree": False, "main": False, "old": True}
+        st = {"rows": [row], "since": {25400: "13:20", 25200: ""}}
+        self.assertEqual(ns["sr_rows"](st, main=False)[0]["status"], "Holding \u00b7 strike out of range now (came in range at 13:20)")
 
     def test_old_strikes_read_after_restart_and_dropped_next_day(self):
         import asyncio

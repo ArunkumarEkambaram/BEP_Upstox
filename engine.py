@@ -2291,7 +2291,8 @@ class Engine:
                     ltps[key] = self.option_ltp.get((name, *key)) or sr_levels.last_close(cand)
                 rows = sr_levels.build(raw, ltps, now.replace(tzinfo=None), config.SR_TOL, config.SR_MIN_TOUCHES,
                                        config.SR_GAP_MIN, config.SR_TOL_PCT, {k for k, _ in old})
-                self.srlevels[name] = {"rows": rows, "atm": fixed[1], "strikes": strikes, "at": now}
+                since = {k: meeting.in_range_since(self._sr_old[name]["atms"], k, step, n_side) for k in {k for k, _ in raw}}
+                self.srlevels[name] = {"rows": rows, "atm": fixed[1], "strikes": strikes, "at": now, "since": since}
                 self.bump("srlevels")
             except Exception as ex:                      # display only: never stops the meeting table
                 self.log(f"Support / resistance levels: {ex}")
@@ -2304,12 +2305,13 @@ class Engine:
         step = cfg["strike_interval"]
         st = self._sr_old.get(name)
         if not st or st["day"] != day:
-            st = self._sr_old[name] = {"day": day, "atms": set(), "seeded": False, "raw": {}}
-        st["atms"].add(atm)
+            st = self._sr_old[name] = {"day": day, "atms": {}, "seeded": False, "raw": {}}
+        st["atms"].setdefault(atm, now.strftime("%H:%M"))
         if not st["seeded"]:
             nc, _err = await run.io_bound(self.client.fetch_intraday_candles, cfg["index_key"], 1)
             if nc:
-                st["atms"].update(meeting.atms_today(nc, step, config.MEETING_ATM_BUFFER))
+                for a, t in meeting.atms_today(nc, step, config.MEETING_ATM_BUFFER).items():
+                    st["atms"][a] = min(t, st["atms"].get(a, t))
                 st["seeded"] = True
         n_side = max(0, int(config.MEETING_STRIKES))
         want = {a + i * step for a in st["atms"] for i in range(-n_side, n_side + 1)} - set(strikes)

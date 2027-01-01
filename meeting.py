@@ -106,15 +106,24 @@ def follow_atm(atm, price, step, buffer):
 
 
 def atms_today(candles, step, buffer):
-    """Every ATM strike of the day so far, in the order they came, from NIFTY's 1-minute candles (decision 119: after a
-    restart the strikes tracked earlier today are known again)."""
-    out, atm = [], None
+    """{ATM strike: "HH:MM" it was first the ATM} of the day so far, in the order they came, from NIFTY's 1-minute candles
+    (decision 119: after a restart the strikes tracked earlier today are known again). Time = the candle's close."""
+    out, atm = {}, None
     for c in sorted(candles or [], key=lambda x: str(x[0])):
         for price in ([c[1]] if atm is None else []) + [c[4]]:
             atm = follow_atm(atm, price, step, buffer)
             if atm not in out:
-                out.append(atm)
+                t = datetime.fromisoformat(str(c[0])[:19]) + timedelta(minutes=1 if out else 0)
+                out[atm] = t.strftime("%H:%M")
     return out
+
+
+def in_range_since(atms, strike, step, n_side):
+    """"HH:MM" a strike first came within n_side strikes of the ATM; "" when it was in range from the day's first ATM."""
+    times = [t for a, t in atms.items() if abs(a - strike) <= n_side * step]
+    if not times or min(times) == min(atms.values()):
+        return ""
+    return min(times)
 
 
 def recent(log, now, minutes):

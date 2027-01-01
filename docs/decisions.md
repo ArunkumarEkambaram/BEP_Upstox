@@ -743,3 +743,6 @@ User, 1 Jan (25400 PE at 250): "if 2 touches happened then I need the strike to 
 - **Main level:** bars past it are counted from its first touch until now (was: until its last touch).
 - Checked on candles read off the user's charts: 25400 PE 250 at 09:30 and 209 at 10:25, 25300 CE 77 at 09:40, 25250 PE 121 at 13:55, 25100 PE 137 at 12:05. About 2 rows per option at a time on random data. No alerts.
 - **Parked (user: "keep my idea in the memory"):** his two-candle rule (each closed candle against the one before: earlier high / open / body close / wick at the new candle's high) finds 250 already at 09:25, but about 18 levels per option a day on random data against about 5.
+
+### 122. Support / resistance: "came in range at HH:MM" (1 Jan 2027)
+User, 1 Jan: with 1 strike each side and NIFTY near 25190 at the open, why does the table list 25400 PE with a 09:30 touch? Because the strike came in range only when ATM reached 25350 (about 13:20) and its levels were then built from all its candles since 09:15. Now the Status of a strike that was not in range from the open ends with "came in range at 13:20" (`meeting.atms_today` gives each ATM's first time, `meeting.in_range_since`), so levels the app could not have shown in time are recognisable. The time follows the present "Strikes each side of ATM" box. Display only.

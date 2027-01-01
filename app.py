@@ -1353,6 +1353,9 @@ def sr_rows(st, main=True):
             status = "Forming ? (candle not closed yet)"
         if r.get("old"):
             status += " \u00b7 strike out of range now"
+        since = (st.get("since") or {}).get(r["strike"])
+        if since:                                      # joined later: its earlier levels come from the day's candles (decision 122)
+            status += f" (came in range at {since})" if r.get("old") else f" \u00b7 came in range at {since}"
         rows.append({"id": i, "who": f"{r['strike']} {r['opt']}", "level": f"{r['price']:.2f}", "level_n": r["price"], "type": kind,
                      "role": r["role"] or "", "touches": r["touches"], "times": r["last"],
                      "hits": "Touches: " + " \u00b7 ".join(f"{t} at {p:.2f}" for t, p in r["hits"]),
@@ -1475,7 +1478,8 @@ def meeting_page():
             "**CE / PE agree** = the CE and PE of one strike have opposite levels at the same price (CE support + PE resistance). "
             "One support and one resistance per option: the one with the most touches, less the candles that went past it since its first touch (a CE / PE agree level first); a new touch "
             "near it adds to its count and updates its last touch time. Levels touched in the last 30 minutes show next to them. The other levels (weaker or broken) are in the folded "
-            "'Earlier levels', together with the levels of strikes that were in range earlier today (old ATMs), until the end of the day. The small Manual Entry table shows only those levels, newest last touch first (6 rows). "
+            "'Earlier levels', together with the levels of strikes that were in range earlier today (old ATMs), until the end of the day. "
+            "**Came in range at 13:20** = the strike came near ATM only then; its earlier touches were filled in from the day's candles, so the app could not show them at the time. The small Manual Entry table shows only those levels, newest last touch first (6 rows). "
             "Display only, no alerts.\n"
             "- **Meeting point** = the price at which the CE and PE of one strike become equal (NIFTY is near that strike).\n"
             "- **Strikes:** ATM and N strikes above and below (box above, default 1, 0\u20135, saved). ATM = the strike nearest NIFTY's live price (it moves only once NIFTY is 10 points past the midpoint); every strike shows its meetings from 09:15 "
