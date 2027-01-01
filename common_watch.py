@@ -177,7 +177,7 @@ class CommonWatch:
         if product == "D":                       # Delivery (decision 77); missing = Intraday
             row["product"] = "D"
         if watch:                                # decision 114: buy when ANOTHER strike touches a level
-            d = exit_rules.norm_dir(watch.get("dir"))        # above / below / close_above / close_below (115)
+            d = exit_rules.norm_dir(watch.get("dir"))        # above / below / close_above / close_below (116)
             row["entry_watch"] = {"strike": int(watch["strike"]), "opt": watch["opt"],
                                   "level": round(float(watch["level"]), 2), "dir": d}
             if d.startswith("close"):

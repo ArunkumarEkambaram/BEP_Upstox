@@ -32,7 +32,7 @@ TIMEFRAMES = (1, 3, 5)
 TOUCH = "TOUCH"         # decision 104: Target = ANOTHER strike's live price touches the level (app-watched, Target only)
 
 
-# decision 115: how a touch rule / entry decides: the live price touches (above / below) or a candle CLOSES past it
+# decision 116: how a touch rule / entry decides: the live price touches (above / below) or a candle CLOSES past it
 TOUCH_DIRS = {"above": "At or above", "below": "At or below", "close_above": "Close above",
               "close_below": "Close below"}
 
@@ -55,7 +55,7 @@ def touch_text(direction, tf=None) -> str:
 
 
 def candle_hit(direction, level, close) -> bool:
-    """Decision 115: a candle of the other strike CLOSED above / below the level (strictly past it)."""
+    """Decision 116: a candle of the other strike CLOSED above / below the level (strictly past it)."""
     d = norm_dir(direction)
     if close is None or not d.startswith("close"):
         return False

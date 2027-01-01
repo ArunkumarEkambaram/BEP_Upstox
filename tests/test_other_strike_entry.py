@@ -94,7 +94,7 @@ class EntryTest(unittest.TestCase):
 
 
 class CloseTest(EntryTest):
-    """Decision 115: Close above / Close below (a candle of the watched strike closes past the level)."""
+    """Decision 116: Close above / Close below (a candle of the watched strike closes past the level)."""
 
     def _at(self, e, hh, mm, sec=0):
         import datetime as dt

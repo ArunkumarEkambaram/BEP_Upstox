@@ -117,7 +117,7 @@ class EngineTest(unittest.TestCase):
         with mock.patch.object(engine_mod.positions, "is_open", lambda st: True):
             self.assertTrue(e._touch_due(e.order_log[0]))
 
-    def test_close_above_target_waits_for_a_candle_close(self):       # decision 115
+    def test_close_above_target_waits_for_a_candle_close(self):       # decision 116
         import market_feed as mf
         e = self._engine(exit_rules.form_rule("tgt", "OTHERTOUCH", 60, REF, "close_above", 5))
         e.option_ltp[("NIFTY", 25500, "PE")] = 75.0                   # the price above the level alone: no exit

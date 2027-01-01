@@ -1379,7 +1379,7 @@ class Engine:
             self.watch_form_option(name, wk[1], wk[2])
             pend = {"price": w["level"], "dir": w["dir"], "armed_at": _stamp(),
                     "watch": {"strike": wk[1], "opt": wk[2]}}
-            if exit_rules.is_close_dir(w["dir"]):        # decision 115: only candles closing after now count
+            if exit_rules.is_close_dir(w["dir"]):        # decision 116: only candles closing after now count
                 pend["tf"] = int(w.get("tf") or 5)
                 b = self._candle_bucket(_now(), pend["tf"])
                 if b:
@@ -1517,7 +1517,7 @@ class Engine:
         return s0 + timedelta(minutes=(mins // tf) * tf) if mins >= tf else None
 
     def _candle_close_hit(self, holder, name, key, level, direction, tf, label):
-        """Decision 115: did a candle of `tf` minutes of the OTHER strike `key` CLOSE above / below `level`? Returns
+        """Decision 116: did a candle of `tf` minutes of the OTHER strike `key` CLOSE above / below `level`? Returns
         (hit, close). Each candle is judged once, from the live feed (the last trade before its end); only candles
         that close AFTER the rule was first seen count (holder["_cc"] = the last candle already judged). A candle the
         feed did not see is skipped with one Log line."""
@@ -1567,7 +1567,7 @@ class Engine:
                     continue
                 w = p.get("watch")
                 ltp = self.row_live_ltp(name, r)
-                closed = bool(w) and exit_rules.is_close_dir(p.get("dir"))     # decision 115: a candle close
+                closed = bool(w) and exit_rules.is_close_dir(p.get("dir"))     # decision 116: a candle close
                 if closed:
                     hit, seen = self._candle_close_hit(
                         p, name, (name, int(w["strike"]), w["opt"]), p["price"], p["dir"], int(p.get("tf") or 5),
@@ -1792,7 +1792,7 @@ class Engine:
                     or self.squared_off(o) or st.get("mode") != config.BROKER_MODE:
                 continue
             rule = exit_rules.parse(o.get("c_tgt"))
-            if exit_rules.is_close_dir(rule.get("dir")):   # decision 115: a candle of the other strike closes past it
+            if exit_rules.is_close_dir(rule.get("dir")):   # decision 116: a candle of the other strike closes past it
                 hit, v = self._candle_close_hit(o, key[0], key, rule["value"], rule["dir"], int(rule.get("tf") or 5),
                                                 f"{o['index']} {o['strike']}{o['opt']} target")
                 if not hit:
@@ -2192,7 +2192,7 @@ class Engine:
 
     async def refresh_meeting(self, now=None):
         """CE / PE meeting points (meeting.py): the CE and PE of ATM -N .. ATM +N (N = config.MEETING_STRIKES, default 1; ATM = the strike nearest NIFTY's
-        09:15 open, fixed for the day, so a late start gives the same strikes) from their 1-minute closes, read once a
+        live price, moving only once NIFTY is MEETING_ATM_BUFFER points past the midpoint; each strike's candles are read from 09:15) from their 1-minute closes, read once a
         minute after the close. Rebuilt from today's candles each time, so a late start loses nothing."""
         if not self.connected:
             return
@@ -2213,13 +2213,21 @@ class Engine:
             cfg = config.INDEXES[name]
             step = cfg["strike_interval"]
             fixed = self._meeting_strikes.get(name)
+            live = self.ltp.get(name)
             if not fixed or fixed[0] != day:
-                nc, _err = await run.io_bound(self.client.fetch_intraday_candles, cfg["index_key"], 1)
-                if not nc:
-                    self._meeting_slot.pop(name, None)
-                    continue
-                atm = int(round(float(nc[0][1]) / step) * step)
+                if live:
+                    atm = int(round(float(live) / step) * step)
+                else:                                    # no live NIFTY price yet (late start): the 09:15 open
+                    nc, _err = await run.io_bound(self.client.fetch_intraday_candles, cfg["index_key"], 1)
+                    if not nc:
+                        self._meeting_slot.pop(name, None)
+                        continue
+                    atm = int(round(float(nc[0][1]) / step) * step)
                 fixed = self._meeting_strikes[name] = (day, atm)
+            elif live:                                   # decision 115: follow live NIFTY, moving only past the midpoint + buffer
+                near = int(round(float(live) / step) * step)
+                if near != fixed[1] and abs(float(live) - fixed[1]) > step / 2 + config.MEETING_ATM_BUFFER:
+                    fixed = self._meeting_strikes[name] = (day, near)
             n_side = max(0, int(config.MEETING_STRIKES))
             strikes = [fixed[1] + i * step for i in range(-n_side, n_side + 1)]
             mapping, _ = market_utils.option_instrument_keys(self.client, mon.expiry, cfg.get("underlying_key"))

@@ -94,6 +94,7 @@ MEETING_SIDEWAYS_MIN = 15
 # CE / PE meeting: strikes each side of the 09:15 ATM (decision 103; 1 = ATM -1 / ATM / ATM +1); saved ("meeting_strikes")
 MEETING_STRIKES = 1
 MEETING_STRIKES_MAX = 5
+MEETING_ATM_BUFFER = 10      # decision 115: the meeting ATM follows live NIFTY once it is this many points past the midpoint
 # Recent meetings panel (meeting_float.py, decision 101): meetings of the last N minutes; saved ("meeting_recent_min")
 MEETING_RECENT_MIN = 5
 # Support / resistance levels of the option prices (sr_levels.py, decision 108); saved ("sr_tol" / "sr_touches" / "sr_gap")
