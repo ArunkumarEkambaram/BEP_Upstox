@@ -455,6 +455,22 @@ def root():
         # market open / closed (user, 2 Dec: a tick or a cross; the hours and the app status in the tooltip)
         with ui.badge("").props("rounded").classes("text-sm px-2 py-1") as market_badge:
             market_tip = ui.tooltip("")
+        # P&L chips (decision 118): today's total + the open trades, fixed widths so growing numbers never shift
+        # the bar; one 👁 shared with the Dashboard P&L card
+        with ui.row().classes("items-center no-wrap gap-2 gt-xs"):
+            with ui.row().classes("items-center no-wrap gap-1 bep-hchip rounded px-2 py-1"):
+                pl_day_tag = ui.label("Today").classes("text-xs opacity-70")
+                pl_day = ui.label("--").classes("text-sm font-bold tabular-nums text-right whitespace-nowrap") \
+                    .style("min-width:92px")
+                pl_day_tip = ui.tooltip("").classes("whitespace-pre-line")
+            with ui.row().classes("items-center no-wrap gap-1 bep-hchip rounded px-2 py-1") as pl_open_chip:
+                pl_open_tag = ui.label("Open").classes("text-xs opacity-70 whitespace-nowrap")
+                pl_open = ui.label("--").classes("text-sm font-bold tabular-nums text-right whitespace-nowrap") \
+                    .style("min-width:92px")
+                pl_open_tip = ui.tooltip("").classes("whitespace-pre-line")
+            with ui.button(icon="visibility", on_click=lambda: toggle_pnl_hidden(), color=None) \
+                    .props("flat round dense size=sm") as pl_eye:
+                pl_eye_tip = ui.tooltip("Hide the P&L amounts")
         ui.space()
         with ui.icon("circle").classes("text-sm") as conn_dot:      # Upstox: green / red light, name in the tooltip
             conn_tip = ui.tooltip("")
@@ -549,7 +565,36 @@ def root():
         alert_tip.set_text("Alerts PAUSED: click to resume" if config.ALERTS_PAUSED else
                            "Pause alerts (toasts / notifications)")
 
+    def toggle_pnl_hidden():                                       # the Dashboard P&L card's hide setting
+        h = dict(app.storage.user.get("dash_hide") or {})
+        h["pnl"] = not h.get("pnl")
+        app.storage.user["dash_hide"] = h
+        refresh_pnl_chips()
+
+    def refresh_pnl_chips():
+        hid = bool((app.storage.user.get("dash_hide") or {}).get("pnl"))
+        hp = engine.header_pnl()
+        tag = {"dry": "DRY ", "sandbox": "SBX "}.get(hp["mode"], "")
+        pl_day_tag.set_text(tag + "Today")
+        pl_day_tag.classes(remove="text-orange-8 text-purple-6", add={"dry": "text-orange-8",
+                                                                   "sandbox": "text-purple-6"}.get(hp["mode"], ""))
+        trades = hp["trades"]
+        pl_open_chip.set_visibility(bool(trades))
+        pl_open_tag.set_text(trades[0][0] if len(trades) == 1 else f"Open ({len(trades)})")
+        for lbl, v in ((pl_day, hp["total"]), (pl_open, hp["open"])):
+            colour = "" if hid else ("text-green-8" if v >= 0 else "text-red-7")
+            lbl.classes(remove="text-green-8 text-red-7", add=colour)
+            lbl.set_text("••••••" if hid else rupee(v))
+        pl_day_tip.set_text("Hidden · 👁 to show" if hid else
+                            f"Today's P&L, {brokers.MODE_LABELS.get(hp['mode'], hp['mode'])} orders: booked + open, "
+                            "before charges" + (" (Upstox account figure)" if hp["mode"] == "live" else ""))
+        pl_open_tip.set_text("Hidden · 👁 to show" if hid else
+                             "\n".join(f"{n}: {rupee(v)}" for n, v in trades) or "No open trade")
+        pl_eye.props(f"icon={'visibility_off' if hid else 'visibility'}")
+        pl_eye_tip.set_text("Show the P&L amounts" if hid else "Hide the P&L amounts")
+
     ui.timer(1.0, refresh_header)
+    ui.timer(1.0, refresh_pnl_chips)
 
     with ui.left_drawer(value=True, bordered=True).props("width=270").classes("pt-4") as drawer:
         om_badges, support_badges = {}, {}
