@@ -90,6 +90,7 @@ class Engine:
         self.meeting = {}                                    # name -> CE / PE meeting points (refresh_meeting)
         self._meeting_slot = {}
         self._meeting_strikes = {}
+        self._sr_old = {}                                    # name -> strikes tracked earlier today (_sr_old_strikes)
         self.srlevels = {}                                   # name -> option support / resistance levels (sr_levels.py)
         self.sniper = {}                                     # name -> Sniper Levels state (refresh_sniper)
         self.near = {}                                       # name -> BEP Support > Near BEP state (refresh_near_bep)
@@ -2242,9 +2243,7 @@ class Engine:
                     atm = int(round(float(nc[0][1]) / step) * step)
                 fixed = self._meeting_strikes[name] = (day, atm)
             elif live:                                   # decision 115: follow live NIFTY, moving only past the midpoint + buffer
-                near = int(round(float(live) / step) * step)
-                if near != fixed[1] and abs(float(live) - fixed[1]) > step / 2 + config.MEETING_ATM_BUFFER:
-                    fixed = self._meeting_strikes[name] = (day, near)
+                fixed = self._meeting_strikes[name] = (day, meeting.follow_atm(fixed[1], live, step, config.MEETING_ATM_BUFFER))
             n_side = max(0, int(config.MEETING_STRIKES))
             strikes = [fixed[1] + i * step for i in range(-n_side, n_side + 1)]
             mapping, _ = market_utils.option_instrument_keys(self.client, mon.expiry, cfg.get("underlying_key"))
@@ -2264,12 +2263,43 @@ class Engine:
             self.meeting[name] = {"summary": summary, "log": log, "atm": fixed[1], "strikes": strikes, "at": now}
             self.bump("meeting")
             try:
+                old = await self._sr_old_strikes(name, day, fixed[1], strikes, mapping, now)
+                for key, cand in old.items():
+                    raw[key] = cand
+                    ltps[key] = self.option_ltp.get((name, *key)) or sr_levels.last_close(cand)
                 rows = sr_levels.build(raw, ltps, now.replace(tzinfo=None), config.SR_TOL, config.SR_MIN_TOUCHES,
-                                       config.SR_GAP_MIN, config.SR_TOL_PCT)
+                                       config.SR_GAP_MIN, config.SR_TOL_PCT, {k for k, _ in old})
                 self.srlevels[name] = {"rows": rows, "atm": fixed[1], "strikes": strikes, "at": now}
                 self.bump("srlevels")
             except Exception as ex:                      # display only: never stops the meeting table
                 self.log(f"Support / resistance levels: {ex}")
+
+    async def _sr_old_strikes(self, name, day, atm, strikes, mapping, now):
+        """{(strike, "CE" | "PE"): today's 1-minute candles} of the strikes tracked earlier today that are out of range now
+        (decision 119): their levels stay in "Earlier levels" until the end of the day. The day's ATMs are read once from
+        NIFTY's own candles, so a restart knows them too. The candles are read again only every 5 minutes (5-minute levels)."""
+        cfg = config.INDEXES[name]
+        step = cfg["strike_interval"]
+        st = self._sr_old.get(name)
+        if not st or st["day"] != day:
+            st = self._sr_old[name] = {"day": day, "atms": set(), "seeded": False, "raw": {}}
+        st["atms"].add(atm)
+        if not st["seeded"]:
+            nc, _err = await run.io_bound(self.client.fetch_intraday_candles, cfg["index_key"], 1)
+            if nc:
+                st["atms"].update(meeting.atms_today(nc, step, config.MEETING_ATM_BUFFER))
+                st["seeded"] = True
+        n_side = max(0, int(config.MEETING_STRIKES))
+        want = {a + i * step for a in st["atms"] for i in range(-n_side, n_side + 1)} - set(strikes)
+        st["raw"] = {key: c for key, c in st["raw"].items() if key[0] in want}
+        for k in sorted(want):
+            for o in ("CE", "PE"):
+                ik = ((mapping or {}).get(k) or {}).get(o)
+                if ik and ((k, o) not in st["raw"] or now.minute % 5 == 0):
+                    cand, _err = await run.io_bound(self.client.fetch_intraday_candles, ik, 1)
+                    if cand:
+                        st["raw"][(k, o)] = cand
+        return dict(st["raw"])
 
     ROUND_SLOW_SEC = 3.0          # a 2 s round longer than this is counted as slow
     ROUND_GAP_SEC = 4.0           # a gap between two LTP reads longer than this is reported

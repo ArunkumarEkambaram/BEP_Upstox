@@ -1339,7 +1339,7 @@ SR_BODY = """
 
 def sr_rows(st, main=True):
     """Engine.srlevels[name] -> table rows for the CE / PE meeting page: main=True = the one support and one resistance of
-    each option (most touches); main=False = the Earlier levels (weaker, older or broken). Sorted strike, CE first."""
+    each option (most touches); main=False = the Earlier levels (weaker, older, broken, or a strike that was in range earlier today). Sorted strike, CE first."""
     rows = []
     for i, r in enumerate([r for r in st.get("rows", []) if bool(r["main"]) == main]):
         kind = sr_levels.label(r)
@@ -1349,6 +1349,8 @@ def sr_rows(st, main=True):
                        f"touch{'es' if r['prior'] != 1 else ''})")
         if r["status"] == "Broken":
             kind += " (broken)"
+        if r.get("old"):
+            status += " \u00b7 strike out of range now"
         rows.append({"id": i, "who": f"{r['strike']} {r['opt']}", "level": f"{r['price']:.2f}", "level_n": r["price"], "type": kind,
                      "role": r["role"] or "", "touches": r["touches"], "times": r["last"],
                      "hits": "Touches: " + " \u00b7 ".join(f"{t} at {p:.2f}" for t, p in r["hits"]),
@@ -1459,8 +1461,8 @@ def meeting_page():
         ui.markdown(
             "- **Support / resistance levels (table at the bottom, small card on Manual Entry, header height icon):** for the CE "
             "and PE of the same strikes, the closed 5-minute candles are scanned for prices the option was rejected from again and again. "
-            "A **touch is a turn**: a candle whose high (resistance) or low (support) is the highest / lowest of the 2 candles "
-            "before and after it, so a touch shows 10 minutes after it happened; ordinary wicks on a trending option are not touches. "
+            "A **touch is a turn**: a candle whose high (resistance) or low (support) lies beyond the bodies of the 2 candles "
+            "before and after it (a spike next to it doesn't hide it), so a touch shows 10 minutes after it happened; ordinary wicks on a trending option are not touches. "
             "Turns within 'Level' points (or '% of price' when more) of one price are one level, and a new touch counts only when the "
             "price has pulled away from the level by two of those distances since the previous touch and 'minutes apart' have passed. "
             "A price with at least 'touches' touches is listed. A close more than that distance beyond it = **Broken**; "
@@ -1468,9 +1470,9 @@ def meeting_page():
             "the count starts again in the new role (the old count is shown as 'was resistance, 5 touches'), and the level is listed "
             "again once it has 'touches' touches in its new role. Hover the touches number to see each touch's time and price. "
             "**CE / PE agree** = the CE and PE of one strike have opposite levels at the same price (CE support + PE resistance). "
-            "One support and one resistance per option: the one with the most touches (a CE / PE agree level first); a new touch "
-            "near it adds to its count and updates its last touch time. The other levels (weaker, older or broken) are in the folded "
-            "'Earlier levels'. The small Manual Entry table shows only those main levels, nearest to the price first (6 rows). "
+            "One support and one resistance per option: the one with the most touches, less the candles that went past it in between (a CE / PE agree level first); a new touch "
+            "near it adds to its count and updates its last touch time. The other levels (weaker or broken) are in the folded "
+            "'Earlier levels', together with the levels of strikes that were in range earlier today (old ATMs), until the end of the day. The small Manual Entry table shows only those main levels, nearest to the price first (6 rows). "
             "Display only, no alerts.\n"
             "- **Meeting point** = the price at which the CE and PE of one strike become equal (NIFTY is near that strike).\n"
             "- **Strikes:** ATM and N strikes above and below (box above, default 1, 0\u20135, saved). ATM = the strike nearest NIFTY's live price (it moves only once NIFTY is 10 points past the midpoint); every strike shows its meetings from 09:15 "
@@ -1549,7 +1551,7 @@ def meeting_page():
             old = sr_rows(st, main=False)
             sr_t2.rows = old
             sr_t2.update()
-            sr_exp._props["label"] = f"Earlier levels ({len(old)}): weaker, older or broken"
+            sr_exp._props["label"] = f"Earlier levels ({len(old)}): weaker, broken, or strikes out of range now"
             sr_exp.update()
             sr_note.set_text("" if sr else "No price has turned back often enough yet today at these strikes.")
         render_sr()

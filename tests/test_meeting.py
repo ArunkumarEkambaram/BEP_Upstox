@@ -105,7 +105,7 @@ class EngineMeetingTest(unittest.TestCase):
         e = engine_mod.Engine.__new__(engine_mod.Engine)
         e.connected, e.client, e.monitors = True, Client(), {"NIFTY": Mon()}
         e.meeting, e._meeting_slot, e._meeting_strikes, e.srlevels = {}, {}, {}, {}
-        e.ltp = {}
+        e.ltp, e._sr_old = {}, {}
         e.option_ltp = {("NIFTY", 25000, "CE"): 148.0, ("NIFTY", 25000, "PE"): 152.0}
         e.active = lambda: ["NIFTY"]
         e.bump = lambda *k: None
@@ -149,6 +149,7 @@ class EngineMeetingTest(unittest.TestCase):
         e.connected, e.client = True, None
         e.monitors = {"NIFTY": type("M", (), {"expiry": "2026-12-31"})()}
         e.meeting, e._meeting_slot, e.srlevels = {}, {}, {}
+        e._sr_old = {"NIFTY": {"day": "2026-12-30", "atms": set(), "seeded": True, "raw": {}}}
         e._meeting_strikes = {"NIFTY": ("2026-12-30", 25000)}
         e.option_ltp, e.active, e.bump = {}, (lambda: ["NIFTY"]), (lambda *k: None)
         async def io_bound(fn, *a):
@@ -169,6 +170,53 @@ class EngineMeetingTest(unittest.TestCase):
         self.assertEqual(run_at(25034), 25000)
         self.assertEqual(run_at(25036), 25050)
         self.assertEqual(run_at(25020), 25050)           # no flip back until 35 points below 25050
+
+
+class OldStrikesTest(unittest.TestCase):
+    """Decision 119: strikes tracked earlier today keep their candles (levels) after the ATM moves, also after a restart."""
+
+    def test_atms_today(self):
+        import meeting
+        c = [[f"2027-01-01T09:{15 + i}:00+05:30", p, p, p, p, 0, 0] for i, p in enumerate([25190, 25230, 25236, 25280, 25290])]
+        self.assertEqual(meeting.atms_today(c[::-1], 50, 10), [25200, 25250, 25300])
+        self.assertEqual(meeting.atms_today([], 50, 10), [])
+
+    def test_old_strikes_read_after_restart_and_dropped_next_day(self):
+        import asyncio
+        from datetime import datetime
+        from unittest import mock
+        import config
+        import engine as engine_mod
+        reads = []
+
+        class Client:
+            def fetch_intraday_candles(self, ik, minutes):
+                reads.append(ik)
+                if ik == config.INDEXES["NIFTY"]["index_key"]:
+                    return [["2027-01-01T09:15:00+05:30", 25200, 25200, 25200, 25200, 0, 0],
+                            ["2027-01-01T09:16:00+05:30", 25300, 25300, 25300, 25300, 0, 0]], None
+                return [["2027-01-01T09:15:00+05:30", 1, 1, 1, 1, 0, 0]], None
+        e = engine_mod.Engine.__new__(engine_mod.Engine)
+        e.client, e._sr_old = Client(), {}
+        mapping = {k: {"CE": f"{k}CE", "PE": f"{k}PE"} for k in range(25000, 25500, 50)}
+
+        async def io_bound(fn, *a):
+            return fn(*a)
+
+        def go(day, minute):
+            with mock.patch.object(engine_mod.run, "io_bound", io_bound):
+                return asyncio.run(e._sr_old_strikes("NIFTY", day, 25300, [25250, 25300, 25350], mapping,
+                                                     datetime(2027, 1, 1, 12, minute)))
+        want = {(k, o) for k in (25150, 25200) for o in ("CE", "PE")}
+        self.assertEqual(set(go("2027-01-01", 1)), want)
+        n = len(reads)
+        self.assertEqual(set(go("2027-01-01", 2)), want)               # kept, not read again
+        self.assertEqual(len(reads), n)
+        go("2027-01-01", 5)                                            # read again on the 5-minute close
+        self.assertEqual(len(reads), n + 4)
+        e.client.fetch_intraday_candles = lambda ik, m: (None, "x")     # a failed read keeps the last candles
+        self.assertEqual(set(go("2027-01-01", 10)), want)
+        self.assertEqual(go("2027-01-02", 1), {})                       # a new day starts empty
 
 
 class RecentMeetingsTest(unittest.TestCase):

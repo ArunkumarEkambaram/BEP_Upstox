@@ -27,10 +27,48 @@ CE = mk("12:05", [(155, 148, 150), (152, 145, 147), (148, 138, 143), (147, 141, 
                   (149, 136.5, 141), (155, 141, 152), (170, 150, 168), (190, 160, 185)])
 
 
+def cand(bars_):
+    return [[b["t"].strftime("%Y-%m-%dT%H:%M:00+05:30"), b["o"], b["h"], b["l"], b["c"], 0, 0] for b in bars_]
+
+
+def mk4(start, rows):
+    """rows: (open, high, low, close)."""
+    return [{**b, "o": r[0]} for b, r in zip(mk(start, [r[1:] for r in rows]), rows)]
+
+
+# 1 Jan 2027, 25200 PE from 09:50 and CE from 09:55, read off the user's charts (his lines: PE 79.53, CE 180.54)
+PE_1JAN = mk4("09:50", [
+    (104, 107, 92, 95), (93.6, 102.7, 93.3, 96.9), (96.6, 102, 95.1, 97.7), (98, 98.9, 82, 82.3), (82.4, 96.55, 77, 94.85),
+    (94.5, 96.6, 89.4, 91.9), (92, 97.6, 88.2, 92.9), (91.1, 95.8, 83.3, 84.5), (84.2, 87.5, 81.3, 82), (82.2, 83.5, 78.8, 82.2),
+    (81.7, 88.2, 78.5, 80.1), (79.9, 83.1, 76, 79.9), (80.3, 87.6, 79.5, 85.8), (85.8, 87.3, 84.7, 87)])
+CE_1JAN = mk4("09:55", [
+    (150, 156, 146, 152), (156, 163, 148, 154), (153.6, 180.5, 152, 179.6), (179.6, 198, 154, 157.5),
+    (157.9, 166.15, 154.3, 161.65), (161.3, 165, 152, 160), (163.5, 175, 153, 173.2), (173.4, 180.5, 172, 178.7),
+    (179, 184.7, 176, 177.6), (178, 179.5, 164, 177.3), (178.3, 184.3, 164.4, 178), (177.6, 178.8, 166, 167), (166, 166.8, 163, 164.2)])
+
+
 class Levels(unittest.TestCase):
+    def test_1jan_lines_found_with_three_touches(self):
+        # decision 119: the 198 spike and the 184 wicks no longer hide the 180 touches
+        raw = {(25200, "CE"): cand(CE_1JAN), (25200, "PE"): cand(PE_1JAN)}
+        rows = sr_levels.build(raw, {}, datetime(2026, 12, 31, 14, 0), min_touches=3)
+        got = {(r["opt"], r["role"]): r for r in rows if r["main"]}
+        self.assertAlmostEqual(got[("CE", "R")]["price"], 180.54, delta=1)
+        self.assertEqual([h[0] for h in got[("CE", "R")]["hits"]], ["10:05", "10:30", "10:40"])
+        self.assertAlmostEqual(got[("PE", "S")]["price"], 79.53, delta=3)
+        self.assertEqual([h[0] for h in got[("PE", "S")]["hits"]], ["10:10", "10:35", "10:45"])
+
+    def test_old_strikes_go_to_earlier_levels(self):
+        raw = {(25200, "CE"): cand(CE_1JAN), (25200, "PE"): cand(PE_1JAN)}
+        rows = sr_levels.build(raw, {}, datetime(2026, 12, 31, 14, 0), 3.0, 3, 10, 1.5, {25200})
+        self.assertEqual({r["opt"] for r in rows}, {"CE", "PE"})
+        self.assertTrue(all(r["old"] and not r["main"] for r in rows))
+        self.assertEqual(sr_levels.short(rows), [])
+
     def test_pe_one_resistance_near_137(self):
-        r = [x for x in sr_levels.find(PE) if x["role"] == "R"]
-        self.assertEqual(len(r), 1)                                   # one level, not several nearby ones
+        rows = sr_levels.build({(25100, "PE"): cand(PE)}, {}, datetime(2026, 12, 31, 14, 0))
+        r = [x for x in rows if x["role"] == "R" and x["main"]]        # not the busier 134, which the 137 - 140 wicks went past
+        self.assertEqual(len(r), 1)
         self.assertTrue(136 <= r[0]["price"] <= 140.5)
         self.assertEqual(r[0]["touches"], 3)
         self.assertEqual([h[0] for h in r[0]["hits"]], ["11:35", "12:00", "12:30"])
@@ -67,17 +105,17 @@ class Levels(unittest.TestCase):
         rows = [(128, 120, 124), (130, 122, 126), (138, 124, 128), (130, 120, 124), (128, 118, 122), (129, 121, 125),
                 (131, 123, 127), (139, 125, 129), (130, 120, 124), (128, 119, 123), (130, 122, 126), (131, 121, 125),
                 (138.5, 126, 130), (131, 122, 126), (129, 121, 124), (150, 138, 148), (152, 146, 150)]
-        lv = [x for x in sr_levels.find(mk("10:00", rows), gap=5) if x["role"] == "R"]
+        lv = [x for x in sr_levels.find(mk("10:00", rows), gap=5) if x["role"] == "R" and x["price"] > 137]
         self.assertEqual(lv[0]["touches"], 3)
         self.assertEqual(lv[0]["status"], "Broken")
         self.assertEqual(lv[0]["at"], "11:15")
         back = rows + [(149, 139.5, 144), (150, 140, 148), (153, 146, 151), (158, 150, 156), (160, 154, 158)]
-        allv = sr_levels.find(mk("10:00", back), min_touches=1, gap=5)
-        fl = [x for x in allv if x["status"] == "Flipped" and x["prior"] == 3]
+        allv = sr_levels.find(mk("10:00", back), min_touches=1)
+        fl = [x for x in allv if x["status"] == "Flipped" and x["prior"] == 3 and x["price"] > 137]
         self.assertEqual(len(fl), 1)
         self.assertEqual((fl[0]["role"], fl[0]["prior"], fl[0]["prior_role"]), ("S", 3, "R"))
         self.assertEqual(fl[0]["touches"], 1)                          # only the retest: the old 3 are not support touches
-        self.assertFalse([x for x in sr_levels.find(mk("10:00", back), gap=5) if x["status"] == "Flipped"])   # not listed until 2 new touches
+        self.assertFalse([x for x in sr_levels.find(mk("10:00", back)) if x["status"] == "Flipped"])   # not listed until 2 new touches
 
     def test_flipped_level_breaks_again(self):
         rows = [(128, 120, 124), (130, 122, 126), (138, 124, 128), (130, 120, 124), (128, 118, 122), (129, 121, 125),
@@ -96,7 +134,7 @@ class Levels(unittest.TestCase):
                 (240.5, 230, 234), (231, 221, 225), (226, 216, 220)]
         two = [x for x in sr_levels.find(mk("13:25", rows), gap=5, pct=2.5) if x["role"] == "R"]
         self.assertEqual([x["touches"] for x in two], [2])
-        self.assertEqual(sr_levels.find(mk("13:25", rows), gap=5, pct=0), [])
+        self.assertEqual([x for x in sr_levels.find(mk("13:25", rows), gap=5, pct=0) if x["price"] > 235], [])
 
     def test_no_crash_when_a_turn_is_older_than_a_flip_retest(self):
         # regression (1 Jan 2027): after a level flipped, a turn confirmed later but older than the retest bar made
@@ -121,8 +159,6 @@ class Levels(unittest.TestCase):
         self.assertEqual(len(sr_levels.bars(c, datetime(2026, 12, 31, 9, 25, 5))), 2)
 
     def test_build_one_main_row_per_role_and_agree(self):
-        def cand(bars_):
-            return [[b["t"].strftime("%Y-%m-%dT%H:%M:00+05:30"), b["c"], b["h"], b["l"], b["c"], 0, 0] for b in bars_]
         # the CE and PE 137 levels at the same time window: CE support 137.25, PE resistance 139
         pe = mk("12:05", [(131, 123, 129), (133, 128, 132), (140, 130, 133), (135, 125, 127), (128, 118, 121),
                           (128, 119, 126), (130, 124, 129), (137.5, 124, 129), (131, 118, 122), (132, 120, 128)])

@@ -96,6 +96,27 @@ def trend(meet_price, ce_ltp, pe_ltp):
     return "up" if ce_ltp > pe_ltp else "down"
 
 
+def follow_atm(atm, price, step, buffer):
+    """The ATM strike for a NIFTY price (decision 115): the strike nearest it; an ATM already set moves only once the price
+    is `buffer` points past the midpoint."""
+    near = int(round(float(price) / step) * step)
+    if atm is not None and abs(float(price) - atm) <= step / 2 + buffer:
+        return atm
+    return near
+
+
+def atms_today(candles, step, buffer):
+    """Every ATM strike of the day so far, in the order they came, from NIFTY's 1-minute candles (decision 119: after a
+    restart the strikes tracked earlier today are known again)."""
+    out, atm = [], None
+    for c in sorted(candles or [], key=lambda x: str(x[0])):
+        for price in ([c[1]] if atm is None else []) + [c[4]]:
+            atm = follow_atm(atm, price, step, buffer)
+            if atm not in out:
+                out.append(atm)
+    return out
+
+
 def recent(log, now, minutes):
     """Meetings of `log` (rows of build(): "time" = start of the 1-minute candle that showed it, so the meeting is
     known when that candle closed) whose close was at most `minutes` ago; now = naive IST datetime.
