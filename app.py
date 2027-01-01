@@ -1975,6 +1975,9 @@ def card_state(r, order=None) -> str:
         return "EXPIRED"
     if os_ == "PENDING" and r.get("pending"):
         p = r["pending"]
+        if p.get("watch"):                                 # decision 114
+            w = p["watch"]
+            return f"PENDING \u00b7 {w['strike']}{w['opt']} " + ("\u2264 " if p["dir"] == "below" else "\u2265 ") + f"{p['price']:g}"
         return f"PENDING @ {p['price']:.2f} " + ("\u2193" if p["dir"] == "below" else "\u2191")
     if os_ == "sending":
         return "SENDING"
@@ -2711,6 +2714,12 @@ def entry_price_box(name, r, pending):
     price, direction = r.get("entry_price"), r.get("entry_dir")
     if pending:
         p = r["pending"]
+        if p.get("watch"):                                # decision 114: market order when another strike touches
+            w = p["watch"]
+            ui.label(f"waits for {w['strike']}{w['opt']} " + ("\u2264 " if p["dir"] == "below" else "\u2265 ")
+                     + f"{p['price']:g}").classes("text-sm font-bold text-amber-5")
+            ui.label(f"market order \u00b7 armed {p['armed_at']}").classes("text-xs text-amber-5")
+            return
         with ui.row().classes("items-center gap-1 no-wrap"):
             ui.label(f"{p['price']:.2f}").classes("text-lg font-bold text-amber-5")
             ui.icon("south" if p["dir"] == "below" else "north").classes("text-amber-5")
@@ -2726,6 +2735,12 @@ def entry_price_box(name, r, pending):
                 return
             engine.set_watch_mode(name, r["id"], e.value if e.value != "strategy" else None)
         tg.on_value_change(mode_changed)
+    w = r.get("entry_watch")
+    if w:                                             # decision 114: market entry when another strike touches
+        ui.label(f"{w['strike']}{w['opt']} " + ("\u2264 " if w["dir"] == "below" else "\u2265 ") + f"{w['level']:g}") \
+            .classes("text-lg font-bold text-amber-5")
+        ui.label("market order when it touches, armed by \u26a1").classes("text-xs text-amber-5")
+        return
     if engine.is_stop(r):                             # stop-limit (SL BUY at the exchange): trigger + limit
         t0, p0 = engine.stop_prices(r)
         lbl = ui.label(f"{t0:.2f} \u2192 {p0:.2f}" if t0 else "leg \u2192 +%g" % config.STOP_LIMIT_GAP) \
@@ -3192,6 +3207,10 @@ def make_place(name):
         async def do():
             if r.get("entry_mode") == "limit":
                 await engine.place_limit_order(name, row_id)
+                return
+            if r.get("entry_watch"):                    # decision 114: wait for another strike's touch
+                ok, msg = engine.arm_watch_entry(name, row_id)
+                ui.notify(msg, type="positive" if ok else "warning")
                 return
             if r.get("entry_price"):
                 if engine.row_live_ltp(name, r) is None and not r.get("entry_dir"):
@@ -3671,7 +3690,7 @@ def manual_form(name):
     step = config.INDEXES[name]["strike_interval"]
     # Labels sit above the controls (never as a placeholder inside); every box / dropdown 120 x 42 px, every
     # pill 42 px high (user, 31 Dec). Display only.
-    ui.add_css(".me-box { width: 120px; } .me-box .q-field__control, .me-box .q-field__native, "
+    ui.add_css(".me-box { width: 120px; } .me-box.me-wide { width: 160px; } .me-box .q-field__control, .me-box .q-field__native, "
                ".me-box .q-field__append { height: 42px; min-height: 42px; } "
                ".me-pill .q-btn { height: 42px; min-height: 42px; min-width: 60px; }")
 
@@ -3702,10 +3721,11 @@ def manual_form(name):
                          "square-off, or at the exit time on its expiry day. Higher margin. Opens on Intraday.")
             with lab("Order")[0]:
                 mode = ui.toggle({"price": "Price", "market": "Market", "limit": "Limit",
-                                  "stoplimit": "Stop-limit"}, value="stoplimit").props("no-caps").classes("me-pill") \
+                                  "stoplimit": "Stop-limit", "other": "Other strike"}, value="stoplimit").props("no-caps").classes("me-pill") \
                     .tooltip("Price: wait for your price, then buy at market. Market: buy now. Limit: limit order "
                              "at your price. Stop-limit (default): when the LTP rises to the Trigger, a limit order "
-                             "goes in at the Limit price.")   # default (PR #40)
+                             "goes in at the Limit price. Other strike (decision 114): a market order the moment ANOTHER "
+                             "strike's price touches your level.")   # default (PR #40)
             trigger_col, _ = lab("Trigger")
             with trigger_col:
                 trigger = ui.number(value=None, min=0, step=0.05).classes("me-box") \
@@ -3720,6 +3740,27 @@ def manual_form(name):
             price_col.bind_visibility_from(mode, "value", lambda v: v in ("price", "limit", "stoplimit"))
             mode.on_value_change(lambda e, lbl=price_lbl: lbl.set_text(
                 "Limit price" if e.value in ("limit", "stoplimit") else "Entry price"))
+            other_entry = lambda v: v == "other"                 # decision 114: entry on another strike's touch
+            w_strike_col, _ = lab("Watch strike")
+            with w_strike_col:
+                w_strike = ui.number(value=None, min=0, step=step, format="%.0f").classes("me-box") \
+                .tooltip("Other strike entry: the strike to watch. Empty = this card's own strike.")
+            w_opt_col, _ = lab("Watch CE / PE")
+            with w_opt_col:
+                w_opt = ui.select(["CE", "PE"], value="PE").classes("me-box") \
+                .tooltip("Other strike entry: which leg of the watched strike (starts on the opposite leg of the "
+                         "option you buy: watch 25200 PE, buy 25200 CE).")
+            w_dir_col, _ = lab("Touches")
+            with w_dir_col:
+                w_dir = ui.select({"above": "At or above", "below": "At or below"}, value="above").classes("me-box me-wide") \
+                .tooltip("Other strike entry: the order goes in when the watched price reaches the level from below "
+                         "(At or above) or from above (At or below). If it is already past the level it goes at once.")
+            w_level_col, _ = lab("Level")
+            with w_level_col:
+                w_level = ui.number(value=None, min=0, step=0.05).classes("me-box") \
+                .tooltip("Other strike entry: the price level of the watched option (e.g. 124.29).")
+            for c in (w_strike_col, w_opt_col, w_dir_col, w_level_col):
+                c.bind_visibility_from(mode, "value", other_entry)
 
             def trigger_set(_e=None, trigger=trigger, price=price):     # limit = trigger + gap, editable
                 if trigger.value:
@@ -3787,7 +3828,7 @@ def manual_form(name):
             tref_opt_col.bind_visibility_from(tgt_type, "value", touch)
             tdir_col, _ = lab("Touches")
             with tdir_col:
-                tgt_dir = ui.select({"above": "At or above", "below": "At or below"}, value="above").classes("me-box") \
+                tgt_dir = ui.select({"above": "At or above", "below": "At or below"}, value="above").classes("me-box me-wide") \
                 .tooltip("OTHER STRIKE touch target: exit when that strike's price reaches the value from below "
                          "(At or above) or from above (At or below). The moment it touches, no candle close.")
             tdir_col.bind_visibility_from(tgt_type, "value", touch)
@@ -3817,7 +3858,8 @@ def manual_form(name):
                     out.append(f"{what}: enter the value")
             return " · ".join(out)
 
-        def opp_leg(_e=None, opt=opt, ref_opt=ref_opt, tgt_ref_opt=tgt_ref_opt):
+        def opp_leg(_e=None, opt=opt, ref_opt=ref_opt, tgt_ref_opt=tgt_ref_opt, w_opt=w_opt):
+            w_opt.set_value("PE" if opt.value == "CE" else "CE")        # decision 114
             ref_opt.set_value("PE" if opt.value == "CE" else "CE")      # starts on the opposite leg (decision 96)
             tgt_ref_opt.set_value("PE" if opt.value == "CE" else "CE")
         opt.on_value_change(opp_leg)
@@ -3902,14 +3944,16 @@ def manual_form(name):
         for el, key in ((strike, "strike"), (opt, "opt"), (lots, "lots"), (mode, "mode"), (trigger, "trigger"),
                         (price, "price"), (sl_type, "sl_type"), (sl_val, "sl_val"), (tgt_type, "tgt_type"),
                         (tgt_val, "tgt_val"), (ref_strike, "ref_strike"), (ref_opt, "ref_opt"),
-                        (tgt_ref_strike, "tgt_ref_strike"), (tgt_ref_opt, "tgt_ref_opt"), (tgt_dir, "tgt_dir")):
+                        (tgt_ref_strike, "tgt_ref_strike"), (tgt_ref_opt, "tgt_ref_opt"), (tgt_dir, "tgt_dir"),
+                        (w_strike, "w_strike"), (w_opt, "w_opt"), (w_dir, "w_dir"), (w_level, "w_level")):
             page_memory.keep(el, mem, key)
         rule_labels()
         opt.on_value_change(get_ltp)
 
         def validated(name=name, step=step, strike=strike, opt=opt, lots=lots, mode=mode, price=price,
                       trigger=trigger, sl_type=sl_type, sl_val=sl_val, tgt_type=tgt_type, tgt_val=tgt_val,
-                      product=product, form_ref=form_ref, form_tref=form_tref, tgt_dir=tgt_dir):
+                      product=product, form_ref=form_ref, form_tref=form_tref, tgt_dir=tgt_dir,
+                      w_strike=w_strike, w_opt=w_opt, w_dir=w_dir, w_level=w_level):
             try:
                 k, q = int(strike.value), int(lots.value)
             except (TypeError, ValueError):
@@ -3919,6 +3963,18 @@ def manual_form(name):
                 ui.notify(f"Strike must be a multiple of {step}; lots 1 or more.", type="negative")
                 return None
             p = t = None
+            watch = None
+            if mode.value == "other":                 # decision 114: market entry when another strike touches a level
+                try:
+                    lvl = float(w_level.value)
+                    ws = int(w_strike.value or k)
+                except (TypeError, ValueError):
+                    ui.notify("Enter the level to watch.", type="negative")
+                    return None
+                if lvl <= 0 or ws <= 0 or ws % step:
+                    ui.notify(f"Level must be above 0; the watch strike a multiple of {step}.", type="negative")
+                    return None
+                watch = {"strike": ws, "opt": w_opt.value, "level": lvl, "dir": w_dir.value}
             if mode.value == "stoplimit":
                 try:
                     t = float(trigger.value)
@@ -3944,7 +4000,7 @@ def manual_form(name):
                 ui.notify(str(ex), type="negative")
                 return None
             return (k, opt.value, q, p, ("limit" if mode.value in ("limit", "stoplimit") else None), t, sl, tgt,
-                    "D" if product.value == "D" else None)
+                    "D" if product.value == "D" else None, watch)
 
         async def checked(name=name, validated=validated, ltp_lbl=ltp_lbl):
             """validated() + Stop-limit: the trigger must be above a fresh LTP (else it would trigger at once and
