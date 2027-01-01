@@ -28,6 +28,7 @@ import threading
 from datetime import datetime, timedelta
 
 import config
+import exit_rules
 import market_utils
 
 IST = market_utils.IST
@@ -176,9 +177,11 @@ class CommonWatch:
         if product == "D":                       # Delivery (decision 77); missing = Intraday
             row["product"] = "D"
         if watch:                                # decision 114: buy when ANOTHER strike touches a level
+            d = exit_rules.norm_dir(watch.get("dir"))        # above / below / close_above / close_below (115)
             row["entry_watch"] = {"strike": int(watch["strike"]), "opt": watch["opt"],
-                                  "level": round(float(watch["level"]), 2),
-                                  "dir": "below" if watch.get("dir") == "below" else "above"}
+                                  "level": round(float(watch["level"]), 2), "dir": d}
+            if d.startswith("close"):
+                row["entry_watch"]["tf"] = int(watch.get("tf") or 5)
         if sl:                                   # SL / Target typed on the form (user, 8 Dec); None = Setup default
             row["c_sl"] = sl
         if tgt:
@@ -836,7 +839,7 @@ class CommonWatch:
         if r.get("order_status") == "PENDING" and p:
             arrow = "\u2193" if p["dir"] == "below" else "\u2191"
             w = p.get("watch")
-            text += (f" \u00b7 Pending entry: {w['strike']}{w['opt']} {'at or below' if p['dir'] == 'below' else 'at or above'} {p['price']:.2f}"
+            text += (f" \u00b7 Pending entry: {w['strike']}{w['opt']} " + exit_rules.touch_text(p["dir"], p.get("tf")) + f"{p['price']:.2f}"
                      if w else f" \u00b7 Pending entry @ {p['price']:.2f} {arrow}")
         if r.get("expired"):                                # Engine.expire_cards (user, 1 Dec)
             text += f" \u00b7 expired {str(r['expired'])[:5]}: {r.get('expire_why') or 'not placed in time'}"

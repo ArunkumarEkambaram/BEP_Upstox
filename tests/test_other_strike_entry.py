@@ -90,7 +90,74 @@ class EntryTest(unittest.TestCase):
         e, cw = self._engine()
         r = self._card(e, cw)
         self.assertEqual(e._pending_watch_keys(), {("NIFTY", 25200, "PE")})
-        self.assertIn("25200PE at or above 124.29", common_watch.CommonWatch.status_text(r))
+        self.assertIn("25200PE \u2265 124.29", common_watch.CommonWatch.status_text(r))
+
+
+class CloseTest(EntryTest):
+    """Decision 115: Close above / Close below (a candle of the watched strike closes past the level)."""
+
+    def _at(self, e, hh, mm, sec=0):
+        import datetime as dt
+        t = engine_mod.market_utils.IST.localize(dt.datetime(2027, 1, 1, hh, mm, sec))
+        return mock.patch.object(engine_mod, "_now", lambda: t)
+
+    def _feed(self, e, price_before_boundary, boundary_hm):
+        import datetime as dt
+        b = engine_mod.market_utils.IST.localize(dt.datetime(2027, 1, 1, *boundary_hm)).timestamp()
+        e.feed = market_feed.MarketFeed(e.log, clock=lambda: b + 5)
+        e.feed.connected, e.feed.last_msg = True, b + 5
+        e.feed.store.add("NSE_FO|2", 100.0, int((b - 400) * 1000), b - 400)        # seen since before
+        e.feed.store.add("NSE_FO|2", price_before_boundary, int((b - 3) * 1000), b - 3)
+        e.feed.store.add("NSE_FO|2", 1.0, int((b + 2) * 1000), b + 2)              # a later trade decides the close
+        e.option_ik = {("NIFTY", 25200, "PE"): "NSE_FO|2"}
+
+    def _arm(self, e, cw, direction, at):
+        r = cw.add_manual(25200, "CE", 1, watch={**WATCH, "dir": direction, "tf": 5})
+        with self._at(e, *at):
+            e.arm_watch_entry("NIFTY", r["id"])
+        return r
+
+    def test_close_above_needs_a_candle_close(self):
+        e, cw = self._engine()
+        r = self._arm(e, cw, "close_above", (10, 2))            # armed inside the 10:00 candle
+        self.assertEqual(r["pending"]["tf"], 5)
+        e.option_ltp[("NIFTY", 25200, "PE")] = 130.0            # the price above the level does NOT fire it
+        with self._at(e, 10, 3):
+            asyncio.run(e.check_pending_entries())
+        self.assertEqual(e.placed, [])
+        self._feed(e, 124.0, (10, 5))                           # 10:05 candle closes below the level: no entry
+        with self._at(e, 10, 5, 6):
+            asyncio.run(e.check_pending_entries())
+        self.assertEqual(e.placed, [])
+        self._feed(e, 125.0, (10, 10))                          # 10:10 candle closes above: entry
+        with self._at(e, 10, 10, 6):
+            asyncio.run(e.check_pending_entries())
+            asyncio.run(e.check_pending_entries())
+        self.assertEqual(len(e.placed), 1)
+        self.assertIn("5m candle closed above 124.29", e.placed[0][1])
+
+    def test_close_below_and_the_candle_before_arming_is_ignored(self):
+        e, cw = self._engine()
+        self._arm(e, cw, "close_below", (10, 7))
+        self._feed(e, 100.0, (10, 5))                           # the 10:05 candle closed before arming: ignored
+        with self._at(e, 10, 7, 30):
+            asyncio.run(e.check_pending_entries())
+        self.assertEqual(e.placed, [])
+        self._feed(e, 100.0, (10, 10))
+        with self._at(e, 10, 10, 6):
+            asyncio.run(e.check_pending_entries())
+        self.assertEqual(len(e.placed), 1)
+
+    def test_rule_and_texts(self):
+        import exit_rules
+        r = exit_rules.form_rule("tgt", "OTHERTOUCH", 60, {"strike": 25500, "opt": "PE"}, "close_below", 3)
+        self.assertEqual((r["dir"], r["tf"]), ("close_below", 3))
+        self.assertFalse(exit_rules.touch_hit(r, 10))           # the live price never decides a close rule
+        self.assertTrue(exit_rules.candle_hit("close_below", 60, 59.9))
+        self.assertFalse(exit_rules.candle_hit("close_below", 60, 60))
+        self.assertIn("3m candle close below 60", exit_rules.describe(r))
+        self.assertEqual(exit_rules.touch_text("above"), "\u2265 ")
+        self.assertIsNone(exit_rules.form_rule("tgt", "OTHERTOUCH", 60, {"strike": 1, "opt": "PE"}, "below")["tf"])
 
 
 if __name__ == "__main__":

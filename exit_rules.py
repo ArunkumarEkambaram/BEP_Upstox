@@ -32,6 +32,36 @@ TIMEFRAMES = (1, 3, 5)
 TOUCH = "TOUCH"         # decision 104: Target = ANOTHER strike's live price touches the level (app-watched, Target only)
 
 
+# decision 115: how a touch rule / entry decides: the live price touches (above / below) or a candle CLOSES past it
+TOUCH_DIRS = {"above": "At or above", "below": "At or below", "close_above": "Close above",
+              "close_below": "Close below"}
+
+
+def norm_dir(direction) -> str:
+    d = str(direction or "above").lower()
+    return d if d in TOUCH_DIRS else "above"
+
+
+def is_close_dir(direction) -> bool:
+    return norm_dir(direction).startswith("close")
+
+
+def touch_text(direction, tf=None) -> str:
+    """Short text before the level: "\u2265 " / "\u2264 " for a touch, "5m close above " / "5m close below "."""
+    d = norm_dir(direction)
+    if d.startswith("close"):
+        return f"{int(tf or 5)}m close {d[6:]} "
+    return "\u2264 " if d == "below" else "\u2265 "
+
+
+def candle_hit(direction, level, close) -> bool:
+    """Decision 115: a candle of the other strike CLOSED above / below the level (strictly past it)."""
+    d = norm_dir(direction)
+    if close is None or not d.startswith("close"):
+        return False
+    return float(close) < float(level) if d == "close_below" else float(close) > float(level)
+
+
 def make_rule(kind: str, rtype: str, value: float, tf=None, set_at: str = "", custom: bool = True, ref=None,
               direction: str = "above") -> dict:
     """ref (decision 96, SL only): {"strike": 25500, "opt": "PE"} = a CANDLE SL that watches ANOTHER strike: exit when
@@ -40,8 +70,9 @@ def make_rule(kind: str, rtype: str, value: float, tf=None, set_at: str = "", cu
     if kind == "tgt" and rtype == TOUCH:
         if not ref:
             raise ValueError("Enter the other strike (and CE / PE).")
-        return {"kind": kind, "type": TOUCH, "value": float(value), "tf": None, "set_at": set_at, "custom": custom,
-                "dir": "below" if str(direction).lower() == "below" else "above",
+        d = norm_dir(direction)
+        return {"kind": kind, "type": TOUCH, "value": float(value), "tf": (int(tf or 5) if d.startswith("close") else None),
+                "set_at": set_at, "custom": custom, "dir": d,
                 "ref": {"strike": int(ref["strike"]), "opt": str(ref["opt"]).upper()}}
     if kind == "tgt" and rtype == NONE:
         return {"kind": kind, "type": NONE, "value": 0.0, "tf": None, "set_at": set_at, "custom": custom}
@@ -72,8 +103,8 @@ def is_touch(rule) -> bool:
 
 def touch_hit(rule, ltp) -> bool:
     """The other strike's price has touched the level: at or above (dir above) / at or below (dir below)."""
-    if not is_touch(rule) or ltp is None:
-        return False
+    if not is_touch(rule) or ltp is None or is_close_dir(rule.get("dir")):
+        return False                                   # a close rule is decided by candle_hit, not the live price
     return float(ltp) <= float(rule["value"]) if rule.get("dir") == "below" else float(ltp) >= float(rule["value"])
 
 
@@ -98,6 +129,8 @@ def describe(rule) -> str:
     v = f"{rule['value']:g}"
     if is_touch(rule):
         k, o = ref_of(rule)
+        if is_close_dir(rule.get("dir")):
+            return f"{k}{o} {int(rule.get('tf') or 5)}m candle {touch_text(rule.get('dir'), rule.get('tf'))[3:]}{v}"
         return f"{k}{o} touches {v} ({'at or below' if rule.get('dir') == 'below' else 'at or above'})"
     if rule["type"] == "CANDLE":
         if ref_of(rule):
@@ -116,7 +149,7 @@ FORM_TGT = {**_FORM_BASE, "OTHERTOUCH": "OTHER STRIKE touch", NONE: "None"}
 FORM_SL = {**_FORM_BASE, "OTHER3": "OTHER STRIKE 3m", "OTHER5": "OTHER STRIKE 5m"}
 
 
-def form_rule(kind: str, choice: str, value, ref=None, direction: str = "above"):
+def form_rule(kind: str, choice: str, value, ref=None, direction: str = "above", tf=None):
     """Rule from the Manual Entry form's type + value: None = Default (Setup). Raises ValueError with the text
     to show when a type needs a value above 0."""
     choice = (choice or "DEFAULT").upper()
@@ -143,7 +176,7 @@ def form_rule(kind: str, choice: str, value, ref=None, direction: str = "above")
             raise ValueError("Enter the other strike (and CE / PE).")
         if strike <= 0 or opt not in ("CE", "PE"):
             raise ValueError("Enter the other strike (and CE / PE).")
-        return make_rule(kind, TOUCH, v, ref={"strike": strike, "opt": opt}, direction=direction)
+        return make_rule(kind, TOUCH, v, tf=tf, ref={"strike": strike, "opt": opt}, direction=direction)
     if choice.startswith("OTHER"):
         if kind != "sl":
             raise ValueError("Other strike is for the SL only.")
