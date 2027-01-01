@@ -1082,6 +1082,11 @@ class Engine:
             if o.get("index") in self.monitors and (self.entry_open(o) or self.is_open(o)):
                 wanted.add((o["index"], int(float(o["strike"])), o["opt"]))
         wanted.update(self.form_options())           # the Manual Entry form's option (user, 8 Dec)
+        for name in self.card_indexes():             # decision 114: the strike a pending entry waits on
+            for r in self.watches[name].rows:
+                w = (r.get("pending") or {}).get("watch") if r.get("order_status") == "PENDING" else None
+                if w:
+                    wanted.add((name, int(w["strike"]), w["opt"]))
         for o in self.order_log:                     # decision 104: the other strike of an open Target-touch order
             ref = self._touch_key(o)
             if ref and self.is_open(o) and ref[0] in self.monitors:
@@ -1320,14 +1325,18 @@ class Engine:
         return r, True
 
     def add_manual(self, name, strike, opt, lots, entry_price=None, mode=None, trigger=None, sl=None, tgt=None,
-                   product=None):
+                   product=None, watch=None):
         """sl / tgt: rules typed on the Manual Entry form (None = the Setup default, as before). product "D" =
         Delivery (decision 77), else Intraday."""
         extra = {k: v for k, v in (("sl", sl), ("tgt", tgt), ("product", "D" if product == "D" else None)) if v}
+        if watch:
+            extra["watch"] = watch
         r = self.watches[name].add_manual(strike, opt, lots, entry_price, _now(), mode, trigger, **extra)
         rules = "".join(f", {w} {exit_rules.describe(x)}" for w, x in (("SL", sl), ("Target", tgt)) if x)
         self.log(f"{name} Manual Entry added: {strike}{opt}, {lots} lot(s), "
-                 + (f"STOP-LIMIT trigger {trigger:.2f} limit {entry_price:.2f}" if mode == "limit" and trigger else
+                 + (f"market when {watch['strike']}{watch['opt']} touches {float(watch['level']):g} "
+                    f"({'at or below' if watch.get('dir') == 'below' else 'at or above'})" if watch else
+                    f"STOP-LIMIT trigger {trigger:.2f} limit {entry_price:.2f}" if mode == "limit" and trigger else
                     f"LIMIT at {entry_price:.2f}" if mode == "limit" else
                     f"entry at {entry_price:.2f}" if entry_price else "market") + rules
                  + (", DELIVERY" if product == "D" else "") + ".")
@@ -1364,6 +1373,18 @@ class Engine:
         r = cw.get(row_id)
         if not r or r["status"] != "triggered" or r.get("order_status") in ORDER_LOCKED + ("PENDING",):
             return False, "Only a TRIGGERED card that is not ordered can be armed."
+        w = r.get("entry_watch")                      # decision 114: wait for ANOTHER strike's price
+        if w:
+            wk = (name, int(w["strike"]), w["opt"])
+            self.watch_form_option(name, wk[1], wk[2])
+            r.update(pending={"price": w["level"], "dir": w["dir"], "armed_at": _stamp(),
+                              "watch": {"strike": wk[1], "opt": wk[2]}}, order_status="PENDING")
+            cw.save()
+            what = f"{r['strike']}{r['opt']}"
+            self.log(f"{name} {what}: entry ARMED - market order when {wk[1]}{wk[2]} touches {w['level']:g} "
+                     f"({'at or below' if w['dir'] == 'below' else 'at or above'}; now {self.option_ltp.get(wk, '--')}).")
+            self.bump("watch")
+            return True, f"{what}: waiting for {wk[1]}{wk[2]} {'<=' if w['dir'] == 'below' else '>='} {w['level']:g}"
         price = r.get("entry_price")
         if not price:
             return False, "Set an entry price first."
@@ -1477,6 +1498,13 @@ class Engine:
         self.bump("watch")
         return True
 
+    def _watch_price(self, name, w):
+        """Live price of the strike a pending entry waits on (decision 114): feed trade, else the 2 s LTP batch."""
+        key = (name, int(w["strike"]), w["opt"])
+        ik = getattr(self, "option_ik", {}).get(key)
+        v = self.feed.ltp(ik) if ik else None
+        return v if v is not None else self.option_ltp.get(key)
+
     async def check_pending_entries(self, now=None):
         """Every OPTION_LTP_SECONDS: sends a pending card's order when its LTP reaches the price; cancels it when
         the card fails / exits, or at the exit time (Setup, decision 77)."""
@@ -1494,12 +1522,22 @@ class Engine:
                 if now >= eod:
                     self.cancel_watch_entry(name, r["id"], f"cancelled at {config.EOD_EXIT_TIME}")
                     continue
+                w = p.get("watch")
                 ltp = self.row_live_ltp(name, r)
-                if ltp is None:
+                seen = self._watch_price(name, w) if w else ltp          # decision 114: the OTHER strike's price
+                if seen is None:
+                    if w and not r.get("_watchwarn"):
+                        r["_watchwarn"] = True
+                        self.log(f"{name} {r['strike']}{r['opt']}: no live price for {w['strike']}{w['opt']} yet "
+                                 "(the entry cannot decide).")
                     continue
-                if (p["dir"] == "below" and ltp <= p["price"]) or (p["dir"] == "above" and ltp >= p["price"]):
+                if (p["dir"] == "below" and seen <= p["price"]) or (p["dir"] == "above" and seen >= p["price"]):
                     arrow = "\u2193" if p["dir"] == "below" else "\u2191"
-                    note = f"Entry at price {p['price']:.2f} {arrow} hit, LTP {ltp:.2f} (armed {p['armed_at']})"
+                    if w:
+                        note = (f"Entry: {w['strike']}{w['opt']} touched {p['price']:g} ({seen:.2f}) "
+                                f"(armed {p['armed_at']})")
+                    else:
+                        note = f"Entry at price {p['price']:.2f} {arrow} hit, LTP {ltp:.2f} (armed {p['armed_at']})"
                     res = await self.place_watch_order(name, r["id"], fill_ltp=ltp, entry_note=note)
                     if res:
                         self.notify(f"{name} {r['strike']}{r['opt']}: {note} - order {ORDER_STATUS.get(res['status'], res['status'].upper())}"
@@ -1635,6 +1673,10 @@ class Engine:
             return
         hit = set(keys)
         oik = getattr(self, "option_ik", {})
+        if any(oik.get(k) in hit for k in self._pending_watch_keys()) and self._pending_watch_hit():
+            self._fast_exit_busy = True                # decision 114: the watched strike touched the entry level
+            background_tasks.create(self._fast_exit())
+            return
         if not any((self._bk(o) or {}).get("ik") in hit or o.get("ik") in hit or
                    (self._touch_key(o) and oik.get(self._touch_key(o)) in hit)
                    for o in self.order_log if self._bk(o) and not self._bk(o).get("closed")):
@@ -1643,6 +1685,26 @@ class Engine:
             return
         self._fast_exit_busy = True
         background_tasks.create(self._fast_exit())
+
+    def _pending_watch_keys(self):
+        """(index, strike, opt) of every strike a pending entry waits on (decision 114)."""
+        out = set()
+        for name, cw in list(getattr(self, "watches", {}).items()):
+            for r in cw.rows:
+                w = (r.get("pending") or {}).get("watch") if r.get("order_status") == "PENDING" else None
+                if w:
+                    out.add((name, int(w["strike"]), w["opt"]))
+        return out
+
+    def _pending_watch_hit(self) -> bool:
+        for name, cw in list(getattr(self, "watches", {}).items()):
+            for r in cw.rows:
+                p = r.get("pending") or {}
+                w = p.get("watch") if r.get("order_status") == "PENDING" else None
+                v = self._watch_price(name, w) if w else None
+                if v is not None and ((p["dir"] == "below" and v <= p["price"]) or (p["dir"] == "above" and v >= p["price"])):
+                    return True
+        return False
 
     def _touch_key(self, o):
         """(index, strike, opt) of the other strike an open order's Target-touch rule (decision 104) watches, else None."""
@@ -1709,6 +1771,7 @@ class Engine:
                     k = self._opt_key(o)
                     if v is not None and k:
                         self.option_ltp[k] = v
+            await self.check_pending_entries()         # decision 114: entry on another strike's touch
             await self.check_ref_touch()
             await self.check_candle_rules_fast()
             await self.broker_tick()

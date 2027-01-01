@@ -158,7 +158,7 @@ class CommonWatch:
         return row
 
     def add_manual(self, strike: int, opt: str, lots: int, entry_price=None, now=None, mode: str = None,
-                   trigger=None, sl=None, tgt=None, product: str = None) -> dict:
+                   trigger=None, sl=None, tgt=None, product: str = None, watch=None) -> dict:
         """Manual Entry card (source "manual"): no trigger condition, ready to order at once. Entry price None =
         market at the click; a price = the app waits for the LTP (same as any card's entry price).
         mode "limit" = a Limit (or, with a trigger, Stop-limit) BUY at the exchange (positions.py)."""
@@ -175,6 +175,10 @@ class CommonWatch:
                "entry_trigger": round(float(trigger), 2) if trigger and mode == "limit" else None}  # stop-limit
         if product == "D":                       # Delivery (decision 77); missing = Intraday
             row["product"] = "D"
+        if watch:                                # decision 114: buy when ANOTHER strike touches a level
+            row["entry_watch"] = {"strike": int(watch["strike"]), "opt": watch["opt"],
+                                  "level": round(float(watch["level"]), 2),
+                                  "dir": "below" if watch.get("dir") == "below" else "above"}
         if sl:                                   # SL / Target typed on the form (user, 8 Dec); None = Setup default
             row["c_sl"] = sl
         if tgt:
@@ -831,7 +835,9 @@ class CommonWatch:
         p = r.get("pending")
         if r.get("order_status") == "PENDING" and p:
             arrow = "\u2193" if p["dir"] == "below" else "\u2191"
-            text += f" \u00b7 Pending entry @ {p['price']:.2f} {arrow}"
+            w = p.get("watch")
+            text += (f" \u00b7 Pending entry: {w['strike']}{w['opt']} {'at or below' if p['dir'] == 'below' else 'at or above'} {p['price']:.2f}"
+                     if w else f" \u00b7 Pending entry @ {p['price']:.2f} {arrow}")
         if r.get("expired"):                                # Engine.expire_cards (user, 1 Dec)
             text += f" \u00b7 expired {str(r['expired'])[:5]}: {r.get('expire_why') or 'not placed in time'}"
         return text
