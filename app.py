@@ -3792,22 +3792,22 @@ def manual_form(name):
                 if trigger.value:
                     price.set_value(round(float(trigger.value) + config.STOP_LIMIT_GAP, 2))
             trigger.on("blur", trigger_set)
-            with ui.row().classes("items-end gap-4 no-wrap"):     # LTP, BEP and Total stay together
-                with ui.column().classes("gap-1 items-start"):
-                    ui.label("LTP").classes("text-xs opacity-70")
-                    ltp_lbl = ui.label("--").classes("text-lg font-bold")
-                    ltp_lbl.tooltip("Last traded price of this strike, live.")
-                with ui.column().classes("gap-1 items-start"):     # PR #48: the strike's BEP, shown only (no check)
-                    ui.label("BEP").classes("text-xs opacity-70")
-                    with ui.row().classes("items-baseline gap-1 no-wrap"):
-                        bep_lbl = ui.label("--").classes("text-lg font-bold")
-                        gap_lbl = ui.label("").classes("text-sm")
-                        bep_lbl.tooltip("The strike's BEP (from the CSV, else calculated). Shown only, no check.")
-                        gap_lbl.tooltip("LTP minus BEP: green = LTP above the BEP, red = below.")
-                with ui.column().classes("gap-1 items-start"):     # total cost = price x lots x lot size (user, 28 Dec)
-                    ui.label("Total").classes("text-xs opacity-70")
-                    total_lbl = ui.label("--").classes("text-lg font-bold")
-                    total_lbl.tooltip("Price x lots x lot size. Price = the Limit / Entry price you typed, else the LTP.")
+        with ui.row().classes("items-end gap-6 no-wrap w-full"):     # LTP, BEP and Total: own line, never pushed (user, 1 Jan)
+            with ui.column().classes("gap-1 items-start").style("min-width: 90px"):
+                ui.label("LTP").classes("text-xs opacity-70")
+                ltp_lbl = ui.label("--").classes("text-lg font-bold")
+                ltp_lbl.tooltip("Last traded price of this strike, live.")
+            with ui.column().classes("gap-1 items-start").style("min-width: 190px"):     # PR #48: the strike's BEP, shown only (no check)
+                ui.label("BEP").classes("text-xs opacity-70")
+                with ui.row().classes("items-baseline gap-1 no-wrap"):
+                    bep_lbl = ui.label("--").classes("text-lg font-bold")
+                    gap_lbl = ui.label("").classes("text-sm")
+                    bep_lbl.tooltip("The strike's BEP (from the CSV, else calculated). Shown only, no check.")
+                    gap_lbl.tooltip("LTP minus BEP: green = LTP above the BEP, red = below.")
+            with ui.column().classes("gap-1 items-start").style("min-width: 120px"):     # total cost = price x lots x lot size (user, 28 Dec)
+                ui.label("Total").classes("text-xs opacity-70")
+                total_lbl = ui.label("--").classes("text-lg font-bold")
+                total_lbl.tooltip("Price x lots x lot size. Price = the Limit / Entry price you typed, else the LTP.")
         with ui.row().classes("items-end gap-4"):           # SL / Target on the form (user, 8 Dec)
             with lab("Stoploss")[0]:
                 sl_type = ui.select(exit_rules.FORM_SL, value="DEFAULT").classes("me-box") \
