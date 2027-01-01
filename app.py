@@ -156,6 +156,9 @@ CSS = """
   @keyframes om-glow { 0%, 100% { box-shadow: 0 0 0 0 rgba(34,197,94,0); }
                        50% { box-shadow: 0 0 16px 4px rgba(34,197,94,0.75); } }
   .om-fail { border: 2px solid #b91c1c !important; }
+  /* narrow window: tighter header, then only the logo, so every icon stays on screen (decision 123) */
+  @media (min-width: 600px) and (max-width: 1365px) { .bep-hrow { gap: 6px; } }
+  @media (min-width: 600px) and (max-width: 1100px) { .bep-hname { display: none; } }
   .bep-toast { max-width: 360px; min-width: 0; font-size: 13px; white-space: pre-line; padding: 4px 10px; }
   .bep-toast .q-notification__actions .q-btn { color: #fff !important; min-height: 0; padding: 0 4px; }
   .nav-sub { margin-left: 24px; min-height: 36px; white-space: nowrap; }
@@ -445,10 +448,10 @@ def root():
             exp.props("header-class=" + ("nav-group-active" if inside else '""'))
 
     with ui.header().classes("no-wrap p-0 bep-header"), ui.column().classes("w-full gap-0"):
-      with ui.row().classes("w-full items-center no-wrap gap-3 px-4 py-1"):
+      with ui.row().classes("w-full items-center no-wrap gap-3 px-4 py-1 bep-hrow"):
         ui.button(icon="menu", on_click=lambda: drawer.toggle(), color=None).props("flat round dense")
         ui.image("/static/logo.png").classes("bep-logo")      # the user's logo (static/logo.png, 2 Dec)
-        ui.label(config.APP_NAME).classes("text-lg font-bold tracking-wide whitespace-nowrap")
+        ui.label(config.APP_NAME).classes("text-lg font-bold tracking-wide whitespace-nowrap bep-hname")
         with ui.row().classes("items-center no-wrap bep-hchip rounded px-2 py-1") as clock_chip:
             ui.html('<span id="bep-clock" class="text-sm tabular-nums">--:--:--</span>', sanitize=False)
             clock_tt = ui.tooltip("")
