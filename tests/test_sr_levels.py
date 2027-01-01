@@ -152,6 +152,13 @@ class Levels(unittest.TestCase):
                 b["o"] = prev["c"]
             sr_levels.find(bars)
 
+    def test_small_table_newest_last_touch_first(self):
+        def row(strike, last, dist):
+            return {"strike": strike, "last": last, "dist": dist, "touches": 3, "main": True}
+        rows = [row(1, "10:45", 1.0), row(2, "13:30", 50.0), row(3, "12:00", 9.0), row(4, "12:00", -2.0), row(5, "09:50", None)]
+        self.assertEqual([r["strike"] for r in sr_levels.short(rows)], [2, 4, 3, 1, 5])
+        self.assertEqual([r["strike"] for r in sr_levels.short(rows, 2)], [2, 4])
+
     def test_small_table_shows_last_touch(self):
         import sr_float
         rows = sr_levels.build({(25200, "PE"): cand(PE_1JAN)}, {}, datetime(2026, 12, 31, 14, 0), min_touches=3)

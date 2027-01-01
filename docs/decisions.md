@@ -730,3 +730,6 @@ User, 1 Jan: his lines on 25200 CE (180.54) and 25200 PE (79.53) were not in the
 
 ### Decision 108 follow-up: last touch time on the small Support / resistance table (1 Jan 2027)
 User, 1 Jan: "instead of showing ATM and current time instead show in the last support or resistance time". The Manual Entry card and the header popup (`sr_float.py`) have a fourth column "Last" (start time of the 5-minute candle that touched the level last, as on the CE / PE meeting page); the "ATM 25250 · 13:53" footer is gone. Display only.
+
+### Decision 108 follow-up: the small Support / resistance table is sorted by last touch (1 Jan 2027)
+User, 1 Jan: "S/R table in manual entry in last time in desc". `sr_levels.short` (Manual Entry card + header popup) lists the newest "Last" first; same time = nearest to the option's price first. With more than 6 main levels the 6 newest show (was: the 6 nearest to the price). Display only.

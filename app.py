@@ -1472,7 +1472,7 @@ def meeting_page():
             "**CE / PE agree** = the CE and PE of one strike have opposite levels at the same price (CE support + PE resistance). "
             "One support and one resistance per option: the one with the most touches, less the candles that went past it in between (a CE / PE agree level first); a new touch "
             "near it adds to its count and updates its last touch time. The other levels (weaker or broken) are in the folded "
-            "'Earlier levels', together with the levels of strikes that were in range earlier today (old ATMs), until the end of the day. The small Manual Entry table shows only those main levels, nearest to the price first (6 rows). "
+            "'Earlier levels', together with the levels of strikes that were in range earlier today (old ATMs), until the end of the day. The small Manual Entry table shows only those main levels, newest last touch first (6 rows). "
             "Display only, no alerts.\n"
             "- **Meeting point** = the price at which the CE and PE of one strike become equal (NIFTY is near that strike).\n"
             "- **Strikes:** ATM and N strikes above and below (box above, default 1, 0\u20135, saved). ATM = the strike nearest NIFTY's live price (it moves only once NIFTY is 10 points past the midpoint); every strike shows its meetings from 09:15 "

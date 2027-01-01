@@ -2,7 +2,7 @@
 sr_float.py - the floating "Support / resistance" panel (user, 31 Dec 2026, decision 108). Same look and behaviour as
 the Recent meetings panel (CSS / drag script from near_float.CSS; header popup + fixed card on Manual Entry), but it lists the
 option-price levels of sr_levels.py (ATM -N .. ATM +N, CE and PE, 5-minute candles) that still matter: the main level of each option (one support, one
-resistance: most touches), nearest to the option's price first, at most config.SR_SHORT_ROWS. Strike / option, Level, S (support) or R (resistance)
+resistance: most touches), newest last touch first, at most config.SR_SHORT_ROWS. Strike / option, Level, S (support) or R (resistance)
 with the number of touches, the time of the last touch (no ATM / clock footer: user, 1 Jan 2027), and a "=" mark where the CE and PE agree (CE support = PE resistance at the same price).
 Data from Engine.srlevels (no Upstox calls of its own). Display only: no alerts, no auto-open, a row click does nothing.
 """
@@ -79,7 +79,7 @@ def build(engine, inline=False):
                 "How to use: option-price levels of ATM -1, ATM and ATM +1 (CE and PE, 5-minute candles) where the price turned back "
                 "at least twice today. S = support (held from above, green), R = resistance (turned back from below, red); "
                 "S(8) = support touched 8 times, R(2) = resistance touched twice, \u21c6 = broke and now holds from the other side, = means the CE and PE of that strike agree "
-                "(CE support and PE resistance at the same price). Last touch = the 5-minute candle that touched the level last. Nearest to the option's price first; a broken level is not "
+                "(CE support and PE resistance at the same price). Last touch = the 5-minute candle that touched the level last, newest on top. A broken level is not "
                 "shown here (it is on the CE / PE meeting page). Display only, no alerts.")
         body = ui.element("div")
         with body:

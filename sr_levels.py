@@ -193,9 +193,11 @@ def build(raw, ltps, now, tol=TOL, min_touches=MIN_TOUCHES, gap=GAP_MIN, pct=TOL
 
 
 def short(rows, limit=6):
-    """The small table: the main levels (one support and one resistance per option), nearest to the option's price first, at most `limit`."""
+    """The small table: the main levels (one support and one resistance per option), the latest last touch
+    first (user, 1 Jan 2027; same time: nearest to the option's price first), at most `limit`."""
     live = [r for r in rows if r["main"]]
     live.sort(key=lambda r: (abs(r["dist"]) if r["dist"] is not None else 1e9, -r["touches"]))
+    live.sort(key=lambda r: r["last"], reverse=True)               # stable: the order above stays within one time
     return live[:limit]
 
 
