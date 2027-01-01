@@ -37,6 +37,9 @@ CSS = """<style>
 .bep-mac.close { background: #ff5f57; } .bep-mac.min { background: #febc2e; } .bep-mac.zoom { background: #28c840; }
 .bep-float table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
 .bep-float td { padding: 4px 9px; }
+.bep-float table.bep-sr td { padding: 4px 3px; white-space: nowrap; } .bep-float table.bep-sr td:first-child { padding-left: 9px; }
+.bep-float table.bep-sr td:last-child { padding-right: 9px; }
+.bep-float:has(table.bep-sr) { min-width: 250px; }
 .bep-float td.d { text-align: right; font-weight: 700; }
 .bep-float td.a { text-align: right; font-weight: 600; }
 .bep-float tr.near td { background: rgba(245,158,11,.18); }

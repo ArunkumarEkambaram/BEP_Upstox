@@ -152,6 +152,14 @@ class Levels(unittest.TestCase):
                 b["o"] = prev["c"]
             sr_levels.find(bars)
 
+    def test_small_table_shows_last_touch(self):
+        import sr_float
+        rows = sr_levels.build({(25200, "PE"): cand(PE_1JAN)}, {}, datetime(2026, 12, 31, 14, 0), min_touches=3)
+        mini = sr_float.mini_rows(rows, 6)
+        self.assertEqual([(r["who"], r["last"]) for r in mini], [("25200PE", "10:45")])
+        self.assertIn(">Last<", sr_float.table_html(mini))
+        self.assertIn("10:45", sr_float.table_html(mini))
+
     def test_bars_closed_only(self):
         c = [[f"2026-12-31T09:{15 + i}:00+05:30", 100 + i, 101 + i, 99 + i, 100 + i, 0, 0] for i in range(7)]
         b = sr_levels.bars(c, datetime(2026, 12, 31, 9, 20, 5))
