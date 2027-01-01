@@ -114,12 +114,14 @@ def find(bar_list, tol=TOL, min_touches=MIN_TOUCHES, gap=GAP_MIN, pct=TOL_PCT, k
                 continue
             p = price(best)
             li, le = best["hits"][-1]
+            if i <= li:                                            # a flip's retest touch can be newer than this turn
+                continue
             far = 2 * zone(p, tol0, pct)
             if role == "R":
                 pulled = min(x["l"] for x in bar_list[li:i + 1]) <= le - far
             else:
                 pulled = max(x["h"] for x in bar_list[li:i + 1]) >= le + far
-            if pulled and i > li and _minutes(bar_list[li]["t"], bar_list[i]["t"]) >= gap:
+            if pulled and _minutes(bar_list[li]["t"], bar_list[i]["t"]) >= gap:
                 best["hits"].append((i, ext))
     out = []
     kept = []

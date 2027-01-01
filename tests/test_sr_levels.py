@@ -98,6 +98,22 @@ class Levels(unittest.TestCase):
         self.assertEqual([x["touches"] for x in two], [2])
         self.assertEqual(sr_levels.find(mk("13:25", rows), gap=5, pct=0), [])
 
+    def test_no_crash_when_a_turn_is_older_than_a_flip_retest(self):
+        # regression (1 Jan 2027): after a level flipped, a turn confirmed later but older than the retest bar made
+        # max() of an empty slice raise and blanked the whole table; 300 seeded random days must all run
+        import random
+        for seed in range(300):
+            random.seed(seed)
+            o, rows = 150.0, []
+            for _ in range(75):
+                c = o * (1 + random.gauss(0, 0.03))
+                rows.append((max(o, c) * (1 + abs(random.gauss(0, 0.015))), min(o, c) * (1 - abs(random.gauss(0, 0.015))), c))
+                o = c
+            bars = mk("09:15", rows)
+            for b, prev in zip(bars, [{"c": 150.0}] + bars):
+                b["o"] = prev["c"]
+            sr_levels.find(bars)
+
     def test_bars_closed_only(self):
         c = [[f"2026-12-31T09:{15 + i}:00+05:30", 100 + i, 101 + i, 99 + i, 100 + i, 0, 0] for i in range(7)]
         b = sr_levels.bars(c, datetime(2026, 12, 31, 9, 20, 5))
