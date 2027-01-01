@@ -471,6 +471,23 @@ class Engine:
         rows = [r for r in self.display_rows() if str(r.get("id")).split("-p")[0] in ids]
         return self.pnl_summary(rows)
 
+    def header_pnl(self) -> dict:
+        """The top bar's P&L chips (decision 118): today's total in the current mode (Live: Upstox's own figure
+        when read, else this app's orders) and the open trades of that mode, combined, with each one's name."""
+        mode = config.BROKER_MODE
+        mp = self.mode_pnl(mode)
+        acct = getattr(self, "acct_pnl", None) or {}
+        total = acct["pnl"] if mode == "live" and acct.get("pnl") is not None else mp["total"]
+        opens = []
+        for o in self.order_log:
+            if self.order_mode(o) != mode:
+                continue
+            x = self.open_pnl(o)
+            if x:
+                opens.append((f"{o.get('index', '')} {o.get('strike', '')}{o.get('opt', '')}".strip(), x[1]))
+        return {"mode": mode, "total": round(total, 2), "open": round(sum(v for _, v in opens), 2),
+                "trades": opens}
+
     def booked_pnl(self, o):
         """(P&L, lots) of an order's partial exits so far; None without any."""
         st = self._bk(o)
