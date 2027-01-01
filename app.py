@@ -471,6 +471,9 @@ def root():
             with ui.button(icon="visibility", on_click=lambda: toggle_pnl_hidden(), color=None) \
                     .props("flat round dense size=sm") as pl_eye:
                 pl_eye_tip = ui.tooltip("Hide the P&L amounts")
+        # shortcut to the Manual Entry page from any page (decision 123), same icon as in the left nav
+        ui.button(icon="edit_note", on_click=lambda: ui.navigate.to(OM_ROOT + "/manual-entry"), color=None) \
+            .props("flat round dense aria-label='Open Manual Entry'").tooltip("Open Manual Entry")
         ui.space()
         with ui.icon("circle").classes("text-sm") as conn_dot:      # Upstox: green / red light, name in the tooltip
             conn_tip = ui.tooltip("")
