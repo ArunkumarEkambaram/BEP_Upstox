@@ -16,11 +16,11 @@ FID = "srlevels"
 
 
 def mini_rows(rows: list, limit: int) -> list:
-    """Engine.srlevels[name]["rows"] -> the small table rows: [{"who", "price", "type", "n", "flip", "agree", "dist", "last"}]."""
+    """Engine.srlevels[name]["rows"] -> the small table rows: [{"who", "price", "type", "n", "flip", "agree", "dist", "early", "last"}]."""
     out = []
     for r in sr_levels.short(rows, limit):
         out.append({"who": f"{r['strike']}{r['opt']}", "price": f"{r['price']:.2f}", "type": r["role"], "n": r["touches"],
-                    "flip": r["status"] == "Flipped", "agree": r["agree"], "dist": r["dist"],
+                    "flip": r["status"] == "Flipped", "agree": r["agree"], "dist": r["dist"], "early": r.get("early", False),
                     "last": r["last"]})
     return out
 
@@ -32,7 +32,7 @@ def table_html(rows: list) -> str:
     def tr(r):
         cls = "up" if r["type"] == "S" else "dn"                 # support = green, resistance = red
         name = "S" if r["type"] == "S" else "R"
-        extra = (" \u21c6" if r["flip"] else "") + (" =" if r["agree"] else "")
+        extra = (" \u21c6" if r["flip"] else "") + (" =" if r["agree"] else "") + (" ?" if r.get("early") else "")
         return (f'<tr><td>{r["who"]}</td><td class="a">{r["price"]}</td>'
                 f'<td class="{cls}" style="font-weight:700">{name}({r["n"]}){extra}</td>'
                 f'<td class="a">{r["last"]}</td></tr>')
@@ -79,7 +79,7 @@ def build(engine, inline=False):
                 "How to use: option-price levels of ATM -1, ATM and ATM +1 (CE and PE, 5-minute candles) where the price turned back "
                 "at least twice today. S = support (held from above, green), R = resistance (turned back from below, red); "
                 "S(8) = support touched 8 times, R(2) = resistance touched twice, \u21c6 = broke and now holds from the other side, = means the CE and PE of that strike agree "
-                "(CE support and PE resistance at the same price). Last touch = the 5-minute candle that touched the level last, newest on top. A broken level is not "
+                "(CE support and PE resistance at the same price). Last touch = the 5-minute candle that touched the level last, newest on top. ? = the candle has not closed yet, so the level can still disappear. Levels touched in the last 30 minutes show here too. A broken level is not "
                 "shown here (it is on the CE / PE meeting page). Display only, no alerts.")
         body = ui.element("div")
         with body:
@@ -130,7 +130,7 @@ def build(engine, inline=False):
         names = engine.active()
         st = (engine.srlevels.get(names[0]) if names else None) or {}
         rows = mini_rows(st.get("rows", []), config.SR_SHORT_ROWS)
-        sig = (tuple((r["who"], r["price"], r["type"], r["n"], r["flip"], r["agree"], r["last"]) for r in rows), bool(st))
+        sig = (tuple((r["who"], r["price"], r["type"], r["n"], r["flip"], r["agree"], r["last"], r["early"]) for r in rows), bool(st))
         if sig != seen["sig"]:
             seen["sig"] = sig
             table.set_content(table_html(rows) if st else

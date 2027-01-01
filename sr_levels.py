@@ -4,7 +4,8 @@ sr_levels.py - option-price support / resistance levels (user, 31 Dec 2026, deci
 For the CE and PE of ATM -N .. ATM +N (the same strikes as the CE / PE meeting page) the CLOSED 5-minute candles of the
 day are scanned for prices the option was REJECTED from again and again (decision 108, rule reworked 31 Dec):
     a touch is a turn: a bar whose high (resistance) / low (support) lies beyond the BODIES of the 2 bars before and after it
-    (decision 119: not their wicks, so one spike next to it doesn't hide it);
+    (decision 119: not their wicks, so one spike next to it doesn't hide it). It counts at its own close when the bar closed back
+    from its tip by at least the zone, else 2 bars later (decision 121: the level must show right after the 2nd touch);
     turns within the zone of one price (TOL points or TOL_PCT % of the price, whichever is more) are one level, but a
     new touch counts only when price has pulled away from the level by 2 zones since the previous touch and the touches are
     at least GAP minutes apart. A level needs MIN_TOUCHES touches. A bar closing more than a zone beyond it BREAKS it; a later
@@ -20,14 +21,16 @@ from datetime import datetime, timedelta
 TOL = 3.0            # points: how close a wick must come to the level (defaults, boxes on the CE / PE meeting page)
 TOL_PCT = 1.5        # ... or this % of the level, whichever is larger (options at 200-300 need more than 3 points)
 MIN_TOUCHES = 2
-GAP_MIN = 10         # minutes between two counted touches
+GAP_MIN = 5          # minutes between two counted touches
 BAR_MIN = 5
+FRESH_MIN = 30       # a level touched within this many minutes shows in the tables next to the main ones (decision 121)
 PIVOT = 2            # a touch is a turn: the highest / lowest of this many bars before and after it
 
 
-def bars(candles, now=None, size=BAR_MIN):
+def bars(candles, now=None, size=BAR_MIN, forming=False):
     """1-minute candles [ts, o, h, l, c, ...] -> closed `size`-minute bars [{"time": "HH:MM", "t": datetime, "o", "h", "l", "c"}]
-    in time order. A bar is closed when its whole interval has passed (`now`, naive IST); minutes are rolled up as they come."""
+    in time order. A bar is closed when its whole interval has passed (`now`, naive IST); minutes are rolled up as they come.
+    forming=True also returns the bar still running, as it stands now."""
     groups = {}
     for c in candles or []:
         try:
@@ -41,7 +44,7 @@ def bars(candles, now=None, size=BAR_MIN):
     out = []
     n = now.replace(tzinfo=None) if now is not None else None
     for b0 in sorted(groups):
-        if n is not None and b0 + timedelta(minutes=size) > n:
+        if n is not None and not forming and b0 + timedelta(minutes=size) > n:
             continue
         g = sorted(groups[b0])
         out.append({"time": b0.strftime("%H:%M"), "t": b0, "o": g[0][1], "h": max(x[2] for x in g),
@@ -69,10 +72,11 @@ def _mean(xs):
 
 def find(bar_list, tol=TOL, min_touches=MIN_TOUCHES, gap=GAP_MIN, pct=TOL_PCT, k=PIVOT):
     """Levels of one option from its closed bars. A touch is a TURN: a bar whose high (resistance) or low (support) is
-    beyond the bodies of the k bars before and after it (so it is known k bars later), and price must have pulled away
+    beyond the bodies of the k bars before and after it . It is known at once when the
+    bar closed back from its tip by the zone (a quick rejection), else k bars later. Price must have pulled away
     from the level (2 zones) since the previous touch, else it is the same rejection, not a new one.
     -> [{"role": "R" | "S" (what it does now; the last role when broken), "price", "touches", "hits": [(time, price)],
-    "first", "last", "past": bars between the first and last touch whose wick went more than a zone past it, "status": "Holding" | "Broken" | "Flipped", "at", "flipped", "prior": touches it had in its old role,
+    "first", "last", "past": bars since the first touch whose wick went more than a zone past it, "status": "Holding" | "Broken" | "Flipped", "at", "flipped", "prior": touches it had in its old role,
     "prior_role"}], strongest first."""
     tol0 = tol
     levels = []
@@ -95,21 +99,21 @@ def find(bar_list, tol=TOL, min_touches=MIN_TOUCHES, gap=GAP_MIN, pct=TOL_PCT, k
                     lv["role"] = "S" if res else "R"
                     lv["hits"] = [(t, b["l"] if res else b["h"])]
                     lv["state"], lv["flipped"], lv["at"] = "live", True, b["time"]
-        i = t - k                                                  # the bar whose turn is confirmed now
-        if i < k:
-            continue
-        for role in ("R", "S"):
+        # the bar k back, confirmed by the bars since, and the newest bar when it turned back by itself (decision 121)
+        for i, role in [(x, r) for x in dict.fromkeys((t - k, t)) if x >= 1 for r in ("R", "S")]:
             # the wick tip against the neighbours' BODIES (decision 119): a spike on a bar next to it doesn't hide a touch
             body = max if role == "R" else min
             ext = bar_list[i]["h" if role == "R" else "l"]
-            before = [body(x["o"], x["c"]) for x in bar_list[i - k:i]]
+            before = [body(x["o"], x["c"]) for x in bar_list[max(0, i - k):i]]
             after = [body(x["o"], x["c"]) for x in bar_list[i + 1:i + k + 1]]
             if role == "R":
                 turn = all(x < ext for x in before) and all(x <= ext for x in after)
             else:
                 turn = all(x > ext for x in before) and all(x >= ext for x in after)
-            if not turn:
+            if not turn or (i == t and abs(ext - bar_list[i]["c"]) < zone(ext, tol0, pct)):
                 continue
+            if any(lv["role"] == role and any(j == i for j, _ in lv["hits"]) for lv in levels):
+                continue                                           # counted already at its own close
             best = None
             for lv in levels:
                 p = price(lv)
@@ -144,7 +148,7 @@ def find(bar_list, tol=TOL, min_touches=MIN_TOUCHES, gap=GAP_MIN, pct=TOL_PCT, k
     for lv in kept:
         hits = [(bar_list[i]["time"], round(e, 2)) for i, e in lv["hits"]]
         p, z = price(lv), zone(price(lv), tol0, pct)
-        span = bar_list[lv["hits"][0][0]:lv["hits"][-1][0] + 1]
+        span = bar_list[lv["hits"][0][0]:]
         past = sum(1 for x in span if (x["h"] > p + z if lv["role"] == "R" else x["l"] < p - z))
         status = "Broken" if lv["state"] == "broken" else ("Flipped" if lv["flipped"] else "Holding")
         out.append({"role": lv["role"], "price": round(round(price(lv) / 0.05) * 0.05, 2), "touches": len(hits),
@@ -164,15 +168,25 @@ def build(raw, ltps, now, tol=TOL, min_touches=MIN_TOUCHES, gap=GAP_MIN, pct=TOL
     """raw: {(strike, "CE" | "PE"): 1-minute candles}; ltps: {(strike, opt): ltp}. -> rows, one per level:
     {"strike", "opt", "kind", "role", "price", "touches", "first", "last", "status", "at", "agree", "ltp", "dist", "main"}.
     Per option at most ONE support and ONE resistance row has main = True: the standing (Holding / Flipped) level of that
-    role with the most touches, less the bars that went past it in between (a CE / PE agree level first; ties: more touches, then
-    the latest last touch). Strikes in `old` (tracked earlier today, now out of range) never get a main level. Every other level (weaker, older or broken) has main = False
+    role with the most touches, less the bars that went past it since its first touch (a CE / PE agree level first; ties: more touches, then
+    the latest last touch). Strikes in `old` (tracked earlier today, now out of range) never get a main level.
+    fresh = True: a standing level touched in the last FRESH_MIN minutes, shown next to the main ones (decision 121).
+    early = True: a level that reached its touches only through the candle still forming; it can vanish at the close. Every other level (weaker, older or broken) has main = False
     and goes to the page's folded "Earlier levels" list. Rows are sorted strike, CE before PE, resistance before support."""
     rows = []
     for (k, o), cand in raw.items():
         ltp = ltps.get((k, o))
         found = []
-        for lv in find(bars(cand, now), tol, min_touches, gap, pct):
-            found.append({"strike": k, "opt": o, "old": k in old, **{x: lv[x] for x in ("flipped", "prior", "prior_role", "hits", "past", "price", "touches", "first", "last", "status", "at")},
+        closed = find(bars(cand, now), tol, min_touches, gap, pct)
+        running = bars(cand, now, forming=True)
+        early = [lv for lv in find(running, tol, min_touches, gap, pct)
+                 if lv["status"] != "Broken" and lv["last"] == running[-1]["time"]
+                 and not any(c["role"] == lv["role"] and c["status"] != "Broken"
+                             and abs(c["price"] - lv["price"]) <= zone(max(c["price"], lv["price"]), tol, pct) for c in closed)]
+        for lv in closed + early:
+            ago = _minutes(datetime.combine(now.date(), datetime.strptime(lv["last"], "%H:%M").time()), now) - BAR_MIN
+            found.append({"strike": k, "opt": o, "old": k in old, "early": any(lv is e for e in early),
+                          "fresh": k not in old and lv["status"] != "Broken" and ago <= FRESH_MIN, **{x: lv[x] for x in ("flipped", "prior", "prior_role", "hits", "past", "price", "touches", "first", "last", "status", "at")},
                           "kind": lv["role"], "role": role(lv), "agree": False, "ltp": ltp, "main": False,
                           "dist": None if ltp is None else round(ltp - lv["price"], 2)})
         rows += found
@@ -185,7 +199,7 @@ def build(raw, ltps, now, tol=TOL, min_touches=MIN_TOUCHES, gap=GAP_MIN, pct=TOL
                 a["agree"] = b["agree"] = True
     for k_o in {(r["strike"], r["opt"]) for r in rows}:                 # one main level per role: agree first, then touches
         for r_ in ("R", "S"):
-            stand = [x for x in rows if (x["strike"], x["opt"]) == k_o and x["role"] == r_]
+            stand = [x for x in rows if (x["strike"], x["opt"]) == k_o and x["role"] == r_ and not x["early"]]
             if stand and k_o[0] not in old:
                 max(stand, key=lambda x: (x["agree"], x["touches"] - x["past"], x["touches"], x["last"]))["main"] = True
     rows.sort(key=lambda r: (r["strike"], r["opt"] != "CE", r["role"] != "R" if r["role"] else True, -r["touches"]))
@@ -193,9 +207,9 @@ def build(raw, ltps, now, tol=TOL, min_touches=MIN_TOUCHES, gap=GAP_MIN, pct=TOL
 
 
 def short(rows, limit=6):
-    """The small table: the main levels (one support and one resistance per option), the latest last touch
+    """The small table: the main levels (one support and one resistance per option) and the fresh ones, the latest last touch
     first (user, 1 Jan 2027; same time: nearest to the option's price first), at most `limit`."""
-    live = [r for r in rows if r["main"]]
+    live = [r for r in rows if r["main"] or r.get("fresh")]
     live.sort(key=lambda r: (abs(r["dist"]) if r["dist"] is not None else 1e9, -r["touches"]))
     live.sort(key=lambda r: r["last"], reverse=True)               # stable: the order above stays within one time
     return live[:limit]

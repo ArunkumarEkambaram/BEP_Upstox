@@ -733,3 +733,13 @@ User, 1 Jan: "instead of showing ATM and current time instead show in the last s
 
 ### Decision 108 follow-up: the small Support / resistance table is sorted by last touch (1 Jan 2027)
 User, 1 Jan: "S/R table in manual entry in last time in desc". `sr_levels.short` (Manual Entry card + header popup) lists the newest "Last" first; same time = nearest to the option's price first. With more than 6 main levels the 6 newest show (was: the 6 nearest to the price). Display only.
+
+### 121. Support / resistance shows right after the 2nd touch (1 Jan 2027)
+User, 1 Jan (25400 PE at 250): "if 2 touches happened then I need the strike to display in the table ... before 9:25 candle touched, I could have used this opportunity". Until now a touch was known only 2 candles later and touches had to be 10 min apart, so 250 showed at 09:55.
+- **Touch at once:** a 5-minute candle that closes back from its tip by the zone (3 points / 1.5 %) counts at its own close; slower turns count 2 candles later as before. The bar before the newest turn may be the day's first (only 1 bar before it is needed).
+- **Back-to-back candles count:** "Level: minutes apart" default 5 (was 10). New settings keys `sr_gap_min` / `sr_touch_n`, so a saved 10 min / 3 touches goes back to 5 / 2 once; both boxes work and are saved as before.
+- **Fresh levels:** a standing level of a current strike touched in the last 30 min (`FRESH_MIN`) shows in the page's main table and on Manual Entry (6 newest), next to the one support + one resistance per option.
+- **"?" = candle not closed:** a level that gets its last touch from the running candle shows at once as "R(2) ?" / "Forming ?" and can vanish at the close (about 1 in 4 on random data). Refreshed once a minute.
+- **Main level:** bars past it are counted from its first touch until now (was: until its last touch).
+- Checked on candles read off the user's charts: 25400 PE 250 at 09:30 and 209 at 10:25, 25300 CE 77 at 09:40, 25250 PE 121 at 13:55, 25100 PE 137 at 12:05. About 2 rows per option at a time on random data. No alerts.
+- **Parked (user: "keep my idea in the memory"):** his two-candle rule (each closed candle against the one before: earlier high / open / body close / wick at the new candle's high) finds 250 already at 09:25, but about 18 levels per option a day on random data against about 5.

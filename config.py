@@ -97,11 +97,11 @@ MEETING_STRIKES_MAX = 5
 MEETING_ATM_BUFFER = 10      # decision 115: the meeting ATM follows live NIFTY once it is this many points past the midpoint
 # Recent meetings panel (meeting_float.py, decision 101): meetings of the last N minutes; saved ("meeting_recent_min")
 MEETING_RECENT_MIN = 5
-# Support / resistance levels of the option prices (sr_levels.py, decision 108); saved ("sr_tol" / "sr_touches" / "sr_gap")
+# Support / resistance levels of the option prices (sr_levels.py, decision 108); saved ("sr_tol" / "sr_touch_n" / "sr_gap_min")
 SR_TOL = 3.0            # points a wick may be from the level
 SR_TOL_PCT = 1.5        # ... or this % of the level, whichever is larger (options at 200-300 need more)
 SR_MIN_TOUCHES = 2
-SR_GAP_MIN = 10         # minutes between two counted touches
+SR_GAP_MIN = 5          # minutes between two counted touches (5 = back-to-back candles count, decision 121)
 SR_SHORT_ROWS = 6       # rows of the small Manual Entry table
 
 # BEP Support strike chart popup (support_chart.py): click a strike on the Support board, BEP Pair cross or

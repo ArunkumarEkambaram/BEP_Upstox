@@ -47,6 +47,20 @@ CE_1JAN = mk4("09:55", [
     (179, 184.7, 176, 177.6), (178, 179.5, 164, 177.3), (178.3, 184.3, 164.4, 178), (177.6, 178.8, 166, 167), (166, 166.8, 163, 164.2)])
 
 
+# 1 Jan 2027, read off the user's charts: 25400 PE (250 and 209), 25300 CE (77), 25250 PE (121)
+PE400_1JAN = mk4("09:15", [
+    (224, 295, 222, 246.4), (247, 252.5, 236.3, 244.8), (246.2, 251.6, 231.4, 236.3), (236.3, 252.5, 231, 241.8),
+    (241.8, 256.5, 232.5, 234.7), (234.4, 249.2, 222, 246.2), (246.2, 248, 205, 214.8), (216.4, 223.8, 198, 202),
+    (201.4, 215.6, 198.6, 206.3), (204.4, 214.5, 203, 207.7), (208, 209.3, 185, 188), (188, 206.3, 186, 202.7),
+    (203, 206.8, 193.5, 198.4), (198.4, 208.7, 191, 200.3), (200.3, 206.6, 183, 186)])
+CE300_1JAN = mk4("09:15", [
+    (74.9, 93, 62, 85.8), (85.8, 91.2, 82.6, 85.2), (85.4, 90.6, 81.2, 87), (86.9, 88.9, 77.2, 83.6), (83.1, 86.4, 76, 85),
+    (85.2, 92, 76.6, 78.2), (78.1, 101, 77.5, 96.2), (96.4, 110, 90.25, 106.85)])
+PE250_1JAN = mk4("13:30", [
+    (75, 96, 72, 88.6), (88.5, 94, 82, 93.5), (93.1, 96, 81.7, 95.5), (95.45, 121.45, 93.9, 116.25), (116.2, 124, 108, 117.7),
+    (117.5, 122, 101.1, 103.9), (104, 109, 95, 100.7), (100.7, 103, 95.3, 98.5)])
+
+
 class Levels(unittest.TestCase):
     def test_1jan_lines_found_with_three_touches(self):
         # decision 119: the 198 spike and the 184 wicks no longer hide the 180 touches
@@ -54,9 +68,43 @@ class Levels(unittest.TestCase):
         rows = sr_levels.build(raw, {}, datetime(2026, 12, 31, 14, 0), min_touches=3)
         got = {(r["opt"], r["role"]): r for r in rows if r["main"]}
         self.assertAlmostEqual(got[("CE", "R")]["price"], 180.54, delta=1)
-        self.assertEqual([h[0] for h in got[("CE", "R")]["hits"]], ["10:05", "10:30", "10:40"])
+        self.assertEqual([h[0] for h in got[("CE", "R")]["hits"]], ["10:05", "10:30", "10:40", "10:50"])
         self.assertAlmostEqual(got[("PE", "S")]["price"], 79.53, delta=3)
-        self.assertEqual([h[0] for h in got[("PE", "S")]["hits"]], ["10:10", "10:35", "10:45"])
+        self.assertEqual([h[0] for h in got[("PE", "S")]["hits"]], ["10:10", "10:35", "10:45", "10:50"])
+
+    def at(self, bars_, hhmm, opt="PE", **kw):
+        """The levels as the page shows them at hh:mm (:05 s), from the bars closed by then."""
+        now = datetime(2026, 12, 31, int(hhmm[:2]), int(hhmm[3:]), 5)
+        rows = sr_levels.build({(1, opt): cand([b for b in bars_ if b["t"] + timedelta(minutes=5) <= now])}, {}, now, **kw)
+        return [r for r in rows if r["main"] or r["fresh"]]
+
+    def near(self, rows, role, price, pts=3):
+        return [r for r in rows if r["role"] == role and abs(r["price"] - price) <= pts]
+
+    def test_shown_right_after_the_second_touch(self):
+        # decision 121: his charts of 1 Jan, each level in time for the next touch
+        for bars_, role, price, before, shown in (
+                (PE400_1JAN, "R", 250, "09:25", "09:30"), (CE300_1JAN, "S", 77, "09:35", "09:40"),
+                (PE250_1JAN, "R", 121, "13:50", "13:55"), (PE400_1JAN, "R", 209, "10:20", "10:25"),
+                ([{**b, "o": p["c"]} for b, p in zip(PE, PE[:1] + PE)], "R", 139, "12:00", "12:05")):
+            self.assertEqual(self.near(self.at(bars_, before), role, price), [], price)
+            got = self.near(self.at(bars_, shown), role, price)
+            self.assertEqual([(r["touches"], r["early"]) for r in got], [(2, False)], price)
+
+    def test_early_level_while_the_candle_runs(self):
+        run = [b for b in PE400_1JAN if b["time"] <= "09:25"]           # 09:25 - 09:30 still running at 09:28
+        now = datetime(2026, 12, 31, 9, 28, 5)
+        rows = sr_levels.build({(1, "PE"): cand(run)}, {}, now)
+        self.assertEqual([(r["early"], r["fresh"], r["main"]) for r in self.near(rows, "R", 250)], [(True, True, False)])
+        import sr_float
+        self.assertIn("R(2) ?", sr_float.table_html(sr_float.mini_rows(rows, 6)))
+        run[-1] = {**run[-1], "h": 262, "c": 261}                       # it went through instead: no level
+        self.assertEqual(self.near(sr_levels.build({(1, "PE"): cand(run)}, {}, now), "R", 250), [])
+
+    def test_fresh_level_leaves_the_table_after_30_minutes(self):
+        quiet = mk4("09:30", [(236, 238, 234, 236)] * 12)
+        self.assertTrue(self.near(self.at(PE400_1JAN[:3] + quiet, "09:55"), "R", 250)[0]["fresh"])
+        self.assertFalse(self.near(self.at(PE400_1JAN[:3] + quiet, "10:05"), "R", 250)[0]["fresh"])   # stays as the main one only
 
     def test_old_strikes_go_to_earlier_levels(self):
         raw = {(25200, "CE"): cand(CE_1JAN), (25200, "PE"): cand(PE_1JAN)}
@@ -70,16 +118,16 @@ class Levels(unittest.TestCase):
         r = [x for x in rows if x["role"] == "R" and x["main"]]        # not the busier 134, which the 137 - 140 wicks went past
         self.assertEqual(len(r), 1)
         self.assertTrue(136 <= r[0]["price"] <= 140.5)
-        self.assertEqual(r[0]["touches"], 3)
-        self.assertEqual([h[0] for h in r[0]["hits"]], ["11:35", "12:00", "12:30"])
+        self.assertEqual(r[0]["touches"], 4)
+        self.assertEqual([h[0] for h in r[0]["hits"]], ["11:35", "12:00", "12:30", "12:35"])
         self.assertEqual(r[0]["status"], "Holding")
-        self.assertEqual(r[0]["last"], "12:30")
+        self.assertEqual(r[0]["last"], "12:35")
 
     def test_ce_support_137_two_touches(self):
         s = [x for x in sr_levels.find(CE) if x["role"] == "S"]
         self.assertEqual(len(s), 1)
         self.assertTrue(136 <= s[0]["price"] <= 139)
-        self.assertEqual([h[0] for h in s[0]["hits"]], ["12:15", "12:30"])
+        self.assertEqual([h[0] for h in s[0]["hits"]], ["12:15", "12:20", "12:30"])
         self.assertEqual(s[0]["status"], "Holding")
 
     def test_plain_wicks_are_not_levels(self):
@@ -97,8 +145,8 @@ class Levels(unittest.TestCase):
         self.assertEqual([x["touches"] for x in lv if x["role"] == "R"], [2])
 
     def test_min_touches_and_gap(self):
-        self.assertEqual([x for x in sr_levels.find(CE, min_touches=3) if x["role"] == "S"], [])
-        self.assertEqual([x for x in sr_levels.find(CE, gap=20) if x["role"] == "S"], [])      # 15 min apart < 20
+        self.assertEqual([x for x in sr_levels.find(CE, min_touches=4) if x["role"] == "S"], [])
+        self.assertEqual([x for x in sr_levels.find(CE, gap=20) if x["role"] == "S"], [])      # 15 min at most < 20
 
     def test_break_flip_restarts_count(self):
         # resistance at 137-140 with 3 touches (10:10, 10:30, 10:50), a close above it at 11:00, a retest from above
@@ -110,12 +158,12 @@ class Levels(unittest.TestCase):
         self.assertEqual(lv[0]["status"], "Broken")
         self.assertEqual(lv[0]["at"], "11:15")
         back = rows + [(149, 139.5, 144), (150, 140, 148), (153, 146, 151), (158, 150, 156), (160, 154, 158)]
-        allv = sr_levels.find(mk("10:00", back), min_touches=1)
+        allv = sr_levels.find(mk("10:00", back), min_touches=1, gap=10)
         fl = [x for x in allv if x["status"] == "Flipped" and x["prior"] == 3 and x["price"] > 137]
         self.assertEqual(len(fl), 1)
         self.assertEqual((fl[0]["role"], fl[0]["prior"], fl[0]["prior_role"]), ("S", 3, "R"))
         self.assertEqual(fl[0]["touches"], 1)                          # only the retest: the old 3 are not support touches
-        self.assertFalse([x for x in sr_levels.find(mk("10:00", back)) if x["status"] == "Flipped"])   # not listed until 2 new touches
+        self.assertFalse([x for x in sr_levels.find(mk("10:00", back), gap=10) if x["status"] == "Flipped"])   # not listed until 2 new touches
 
     def test_flipped_level_breaks_again(self):
         rows = [(128, 120, 124), (130, 122, 126), (138, 124, 128), (130, 120, 124), (128, 118, 122), (129, 121, 125),
@@ -163,9 +211,9 @@ class Levels(unittest.TestCase):
         import sr_float
         rows = sr_levels.build({(25200, "PE"): cand(PE_1JAN)}, {}, datetime(2026, 12, 31, 14, 0), min_touches=3)
         mini = sr_float.mini_rows(rows, 6)
-        self.assertEqual([(r["who"], r["last"]) for r in mini], [("25200PE", "10:45")])
+        self.assertEqual([(r["who"], r["last"]) for r in mini], [("25200PE", "10:50"), ("25200PE", "10:25")])
         self.assertIn(">Last<", sr_float.table_html(mini))
-        self.assertIn("10:45", sr_float.table_html(mini))
+        self.assertIn("10:50", sr_float.table_html(mini))
 
     def test_bars_closed_only(self):
         c = [[f"2026-12-31T09:{15 + i}:00+05:30", 100 + i, 101 + i, 99 + i, 100 + i, 0, 0] for i in range(7)]
