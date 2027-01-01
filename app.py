@@ -3690,7 +3690,7 @@ def manual_form(name):
     step = config.INDEXES[name]["strike_interval"]
     # Labels sit above the controls (never as a placeholder inside); every box / dropdown 120 x 42 px, every
     # pill 42 px high (user, 31 Dec). Display only.
-    ui.add_css(".me-box { width: 120px; } .me-box .q-field__control, .me-box .q-field__native, "
+    ui.add_css(".me-box { width: 120px; } .me-box.me-wide { width: 160px; } .me-box .q-field__control, .me-box .q-field__native, "
                ".me-box .q-field__append { height: 42px; min-height: 42px; } "
                ".me-pill .q-btn { height: 42px; min-height: 42px; min-width: 60px; }")
 
@@ -3752,7 +3752,7 @@ def manual_form(name):
                          "option you buy: watch 25200 PE, buy 25200 CE).")
             w_dir_col, _ = lab("Touches")
             with w_dir_col:
-                w_dir = ui.select({"above": "At or above", "below": "At or below"}, value="above").classes("me-box") \
+                w_dir = ui.select({"above": "At or above", "below": "At or below"}, value="above").classes("me-box me-wide") \
                 .tooltip("Other strike entry: the order goes in when the watched price reaches the level from below "
                          "(At or above) or from above (At or below). If it is already past the level it goes at once.")
             w_level_col, _ = lab("Level")
@@ -3828,7 +3828,7 @@ def manual_form(name):
             tref_opt_col.bind_visibility_from(tgt_type, "value", touch)
             tdir_col, _ = lab("Touches")
             with tdir_col:
-                tgt_dir = ui.select({"above": "At or above", "below": "At or below"}, value="above").classes("me-box") \
+                tgt_dir = ui.select({"above": "At or above", "below": "At or below"}, value="above").classes("me-box me-wide") \
                 .tooltip("OTHER STRIKE touch target: exit when that strike's price reaches the value from below "
                          "(At or above) or from above (At or below). The moment it touches, no candle close.")
             tdir_col.bind_visibility_from(tgt_type, "value", touch)
